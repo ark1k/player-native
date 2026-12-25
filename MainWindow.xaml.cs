@@ -6,6 +6,8 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Microsoft.Data.Sqlite;
+using Velopack;
+using Velopack.Sources;
 using NAudio.Wave;
 
 namespace MusicPlayerNative;
@@ -21,6 +23,7 @@ public sealed class Track : INotifyPropertyChanged
     public double? CueEndSecs { get; init; }
     public bool IsMissing { get; init; }
     public string SearchText { get; init; } = "";
+    public string IndexText { get; set; } = "";
 
     public string RealPath
     {
@@ -70,16 +73,23 @@ public partial class MainWindow : Window
     private Track? _current;
     private bool _manualStop;
     private bool _seekDragging;
+    private DateTime _seekSuppressUntil = DateTime.MinValue;
+    private ThemePalette _theme = Themes.All[0];
+    private HashSet<string>? _navFilter; // null=全部歌曲
+    private readonly List<(string Id, string Name, List<string> Paths)> _playlists = new();
     private readonly DispatcherTimer _timer;
 
     public MainWindow()
     {
+        _theme = Themes.LoadSaved();
+        Themes.Apply(_theme, save: false);
         InitializeComponent();
+        ThemeButtonText.Text = $"主題：{_theme.Name}";
         TrackList.ItemsSource = _visible;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _timer.Tick += Timer_Tick;
         _timer.Start();
-        Loaded += (_, _) => LoadLibrary();
+        Loaded += (_, _) => { LoadLibrary(); _ = CheckForUpdatesAsync(manual: false); };
         Closed += (_, _) => StopPlayback(manual: true);
     }
 
@@ -123,11 +133,9 @@ public partial class MainWindow : Window
                 return;
             }
         }
+        for (int i = 0; i < _all.Count; i++) _all[i].IndexText = (i + 1).ToString();
+        BuildPlaylistNav();
         ApplyFilter();
-        int missing = _all.Count(t => t.IsMissing);
-        StatusText.Text = missing > 0
-            ? $"全部歌曲 {_all.Count} 首（{missing} 首檔案不存在）· 原生試用版 beta1.1"
-            : $"全部歌曲 {_all.Count} 首 · 原生試用版 beta1.1";
     }
 
     private void ReadTracks(string dbPath, bool readOnly)
@@ -165,18 +173,40 @@ public partial class MainWindow : Window
                 Title = title,
                 Artist = artist,
                 Album = album,
-                SearchText = NormalizeForSearch($"{title} {artist} {album} {realPath}"),
+                SearchText = NormalizeForSearch($"{StripBrackets(title)} {StripBrackets(artist)} {StripBrackets(album)}"),
                 DurationSecs = reader.IsDBNull(4) ? 0 : reader.GetDouble(4),
                 CueStartSecs = reader.IsDBNull(5) ? null : reader.GetDouble(5),
                 CueEndSecs = reader.IsDBNull(6) ? null : reader.GetDouble(6),
                 IsMissing = !File.Exists(realPath),
             });
         }
+        _playlists.Clear();
+        try
+        {
+            using var pcmd = conn.CreateCommand();
+            pcmd.CommandText = "SELECT p.id, p.name, pt.track_path FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id ORDER BY p.name, pt.position";
+            using var pr = pcmd.ExecuteReader();
+            while (pr.Read())
+            {
+                string id = pr.GetString(0);
+                string name = pr.IsDBNull(1) ? "" : pr.GetString(1);
+                var entry = _playlists.FirstOrDefault(p => p.Id == id);
+                if (entry.Id == null) { entry = (id, name, new List<string>()); _playlists.Add(entry); }
+                if (!pr.IsDBNull(2)) entry.Paths.Add(pr.GetString(2));
+            }
+        }
+        catch { /* 冇播放清單表就當冇 */ }
     }
 
     // 搜尋比對前統一正規化：全形/半形、unicode 組合字（例如日文濁點
     // 分開定合埋）唔同寫法都對得上；DB 入面歌手/專輯欄有啲歌可能係空，
     // 所以連檔案路徑（通常包含歌手/專輯資料夾名）一齊搜，保證搵到。
+    // 標題/歌手/專輯括號入面嘅內容唔計入搜尋比對，免得搵到其他歌；
+    // 路徑亦唔再搜（資料夾名會造成假命中），歌手/專輯欄本身已足夠。
+    private static string StripBrackets(string text)
+        => System.Text.RegularExpressions.Regex.Replace(
+            text, @"\([^)]*\)|\[[^\]]*\]|（[^）]*）|【[^】]*】|「[^」]*」", " ");
+
     private static string NormalizeForSearch(string? text)
         => (text ?? "").Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
 
@@ -187,9 +217,14 @@ public partial class MainWindow : Window
         _visible.Clear();
         foreach (var t in _all)
         {
+            if (_navFilter != null && !_navFilter.Contains(t.Path)) continue;
             if (tokens.Length == 0 || tokens.All(tok => t.SearchText.Contains(tok)))
                 _visible.Add(t);
         }
+        int missing = _visible.Count(t => t.IsMissing);
+        StatusText.Text = missing > 0
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.2"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.2";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -229,8 +264,7 @@ public partial class MainWindow : Window
         NowTitleText.Text = track.Title;
         NowArtistText.Text = track.Subtitle;
         PlayButton.Content = "⏸";
-        TrackList.SelectedItem = track;
-        TrackList.ScrollIntoView(track);
+        // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
     }
 
     private void StopPlayback(bool manual)
@@ -350,7 +384,7 @@ public partial class MainWindow : Window
         double pos = CurrentRelSecs();
         TimeCurText.Text = Track.FormatTime(pos);
         TimeDurText.Text = Track.FormatTime(dur);
-        if (!_seekDragging && dur > 0)
+        if (!_seekDragging && DateTime.Now >= _seekSuppressUntil && dur > 0)
             SeekSlider.Value = Math.Clamp(pos / dur * 1000, 0, 1000);
     }
 
@@ -392,12 +426,143 @@ public partial class MainWindow : Window
         double dur = CurrentRelDuration();
         if (dur <= 0) return;
         double target = SeekSlider.Value / 1000.0 * dur + (_current.CueStartSecs ?? 0);
-        try { _reader.CurrentTime = TimeSpan.FromSeconds(target); }
-        catch { /* 部分格式 seek 失敗就忽略 */ }
+        SeekTo(target);
     }
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_output != null) _output.Volume = (float)(e.NewValue / 100.0);
+    }
+
+    // MediaFoundationReader 播緊嗰陣直接設 CurrentTime 經常唔生效（撳位淨閃唔跳）：
+    // 先暫停 output、按 byte 位置對齊 block 設定，再恢復播放。
+    private void SeekTo(double targetSecs)
+    {
+        if (_reader == null) return;
+        bool wasPlaying = _output?.PlaybackState == PlaybackState.Playing;
+        try
+        {
+            _output?.Pause();
+            long bytes = (long)(targetSecs * _reader.WaveFormat.AverageBytesPerSecond);
+            int block = Math.Max(1, _reader.WaveFormat.BlockAlign);
+            bytes -= bytes % block;
+            _reader.Position = Math.Clamp(bytes, 0, _reader.Length);
+            _seekSuppressUntil = DateTime.Now.AddMilliseconds(600);
+            TimeCurText.Text = Track.FormatTime(Math.Max(0, targetSecs - (_current?.CueStartSecs ?? 0)));
+            if (wasPlaying) _output?.Play();
+        }
+        catch { /* seek 失敗就保持原位 */ }
+    }
+
+    // ---------- 側欄導覽 / 主題 / 更新 ----------
+
+    private void BuildPlaylistNav()
+    {
+        AllCountText.Text = _all.Count.ToString("N0");
+        var liked = _playlists.FirstOrDefault(p => p.Name.Contains("讚好"));
+        LikedCountText.Text = (liked.Paths?.Count ?? 0).ToString("N0");
+        PlaylistPanel.Children.Clear();
+        foreach (var p in _playlists.Where(p => !p.Name.Contains("讚好")))
+        {
+            var btn = new Button
+            {
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 2),
+                Tag = p,
+            };
+            var grid = new Grid();
+            grid.Children.Add(new TextBlock
+            {
+                Text = p.Name, FontSize = 14,
+                Foreground = (System.Windows.Media.Brush)FindResource("SubBrush"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            grid.Children.Add(new TextBlock
+            {
+                Text = p.Paths.Count.ToString("N0"), FontSize = 12,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Foreground = (System.Windows.Media.Brush)FindResource("FaintBrush"),
+            });
+            btn.Content = grid;
+            btn.Click += (_, _) => SetNav(p.Name, new HashSet<string>(p.Paths));
+            PlaylistPanel.Children.Add(btn);
+        }
+    }
+
+    private void SetNav(string title, HashSet<string>? filter)
+    {
+        _navFilter = filter;
+        PageTitleText.Text = title;
+        ApplyFilter();
+    }
+
+    private void NavAll_Click(object sender, RoutedEventArgs e) => SetNav("全部歌曲", null);
+
+    private void NavLiked_Click(object sender, RoutedEventArgs e)
+    {
+        var liked = _playlists.FirstOrDefault(p => p.Name.Contains("讚好"));
+        SetNav("讚好過的歌曲", new HashSet<string>(liked.Paths ?? new List<string>()));
+    }
+
+    private void ThemeButton_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+        foreach (var theme in Themes.All)
+        {
+            var item = new MenuItem
+            {
+                Header = (theme.Id == _theme.Id ? "✓ " : "　") + theme.Name,
+                Tag = theme,
+            };
+            item.Click += (_, _) =>
+            {
+                _theme = theme;
+                Themes.Apply(theme);
+                ThemeButtonText.Text = $"主題：{theme.Name}";
+                BuildPlaylistNav();
+            };
+            menu.Items.Add(item);
+        }
+        menu.PlacementTarget = ThemeButton;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+        menu.IsOpen = true;
+    }
+
+    private async void UpdateButton_Click(object sender, RoutedEventArgs e)
+        => await CheckForUpdatesAsync(manual: true);
+
+    private async System.Threading.Tasks.Task CheckForUpdatesAsync(bool manual)
+    {
+        try
+        {
+            var mgr = new UpdateManager(new GithubSource(
+                "https://github.com/ark1k/player-native", null, true));
+            if (!mgr.IsInstalled)
+            {
+                if (manual) UpdateStatusText.Text = "開發版不支援自動更新";
+                return;
+            }
+            if (manual) UpdateStatusText.Text = "檢查更新中…";
+            var update = await mgr.CheckForUpdatesAsync();
+            if (update == null)
+            {
+                if (manual) UpdateStatusText.Text = "已是最新版本";
+                return;
+            }
+            UpdateStatusText.Text = $"下載更新 {update.TargetFullRelease.Version} 中…";
+            await mgr.DownloadUpdatesAsync(update);
+            UpdateStatusText.Text = "更新已下載，重開程式後套用";
+            var answer = MessageBox.Show(
+                $"新版本 {update.TargetFullRelease.Version} 已下載，現在重開套用？",
+                "Music Player Native", MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (answer == MessageBoxResult.Yes)
+                mgr.ApplyUpdatesAndRestart(update);
+        }
+        catch
+        {
+            // 更新失敗唔彈錯誤阻使用
+            if (manual) UpdateStatusText.Text = "檢查更新失敗，稍後再試";
+        }
     }
 }

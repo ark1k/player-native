@@ -3,40 +3,145 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              StartupUri="MainWindow.xaml">
     <Application.Resources>
-        <SolidColorBrush x:Key="BgBrush" Color="#14101F"/>
-        <SolidColorBrush x:Key="PanelBrush" Color="#1E1830"/>
-        <SolidColorBrush x:Key="PanelBrush2" Color="#282040"/>
-        <SolidColorBrush x:Key="TextBrush" Color="#F2EEFA"/>
-        <SolidColorBrush x:Key="MutedBrush" Color="#A79FC0"/>
-        <SolidColorBrush x:Key="AccentBrush" Color="#E879A6"/>
+        <!-- 主題色板：預設炭灰＋燒陶土橙，執行時由程式碼整套換走 -->
+        <SolidColorBrush x:Key="BaseBrush" Color="#18181B"/>
+        <SolidColorBrush x:Key="SideBrush" Color="#141416"/>
+        <SolidColorBrush x:Key="BorderBrush" Color="#27272A"/>
+        <SolidColorBrush x:Key="TextBrush" Color="#E4E4E7"/>
+        <SolidColorBrush x:Key="SubBrush" Color="#D4D4D8"/>
+        <SolidColorBrush x:Key="MutedBrush" Color="#9C9CA4"/>
+        <SolidColorBrush x:Key="FaintBrush" Color="#71717A"/>
+        <SolidColorBrush x:Key="AccentBrush" Color="#C85A32"/>
+        <SolidColorBrush x:Key="AccentTextBrush" Color="#E8A183"/>
+        <SolidColorBrush x:Key="OnAccentBrush" Color="#FFF7F2"/>
+        <SolidColorBrush x:Key="HoverBrush" Color="#1F1F22"/>
+        <SolidColorBrush x:Key="SelectedBrush" Color="#26262A"/>
+        <SolidColorBrush x:Key="PlayingRowBrush" Color="#1E1B19"/>
+        <SolidColorBrush x:Key="InputBrush" Color="#1D1D20"/>
+        <SolidColorBrush x:Key="TrackBrush" Color="#2E2E33"/>
+
         <Style TargetType="Button">
-            <Setter Property="Background" Value="{StaticResource PanelBrush2}"/>
-            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource SubBrush}"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="12,7"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}" CornerRadius="16" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.82"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#372B57"/>
-                </Trigger>
-            </Style.Triggers>
         </Style>
+
         <Style TargetType="TextBox">
-            <Setter Property="Background" Value="{StaticResource PanelBrush2}"/>
-            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
-            <Setter Property="CaretBrush" Value="{StaticResource TextBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource TextBrush}"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Padding" Value="12,8"/>
-            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+
+        <!-- 平滑桿：主色已播段、圓形把手，無光暈 -->
+        <Style x:Key="FlatSlider" TargetType="Slider">
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid Height="20">
+                            <Border Height="3" CornerRadius="2" Background="{DynamicResource TrackBrush}"
+                                    VerticalAlignment="Center"/>
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="3" CornerRadius="2"
+                                                        Background="{DynamicResource AccentBrush}"
+                                                        VerticalAlignment="Center"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Background="Transparent"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Width="12" Height="12">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Ellipse Fill="{DynamicResource TextBrush}"/>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="FlatSliderMuted" TargetType="Slider" BasedOn="{StaticResource FlatSlider}"/>
+
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Background="Transparent"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Border CornerRadius="5" Margin="2,0"
+                                                        Background="{DynamicResource TrackBrush}"/>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Background="Transparent"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </Application.Resources>
 </Application>
