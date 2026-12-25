@@ -20,6 +20,7 @@ public sealed class Track : INotifyPropertyChanged
     public double? CueStartSecs { get; init; }
     public double? CueEndSecs { get; init; }
     public bool IsMissing { get; init; }
+    public string SearchText { get; init; } = "";
 
     public string RealPath
     {
@@ -125,8 +126,8 @@ public partial class MainWindow : Window
         ApplyFilter();
         int missing = _all.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"全部歌曲 {_all.Count} 首（{missing} 首檔案不存在）· 原生試用版 beta1.0"
-            : $"全部歌曲 {_all.Count} 首 · 原生試用版 beta1.0";
+            ? $"全部歌曲 {_all.Count} 首（{missing} 首檔案不存在）· 原生試用版 beta1.1"
+            : $"全部歌曲 {_all.Count} 首 · 原生試用版 beta1.1";
     }
 
     private void ReadTracks(string dbPath, bool readOnly)
@@ -153,14 +154,18 @@ public partial class MainWindow : Window
             string realPath = path;
             int cueIdx = path.IndexOf("#cue:", StringComparison.Ordinal);
             if (cueIdx >= 0) realPath = path[..cueIdx];
+            string title = reader.IsDBNull(1) || string.IsNullOrWhiteSpace(reader.GetString(1))
+                ? Path.GetFileNameWithoutExtension(realPath)
+                : reader.GetString(1);
+            string artist = reader.IsDBNull(2) ? "" : reader.GetString(2);
+            string album = reader.IsDBNull(3) ? "" : reader.GetString(3);
             _all.Add(new Track
             {
                 Path = path,
-                Title = reader.IsDBNull(1) || string.IsNullOrWhiteSpace(reader.GetString(1))
-                    ? Path.GetFileNameWithoutExtension(realPath)
-                    : reader.GetString(1),
-                Artist = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                Album = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                Title = title,
+                Artist = artist,
+                Album = album,
+                SearchText = NormalizeForSearch($"{title} {artist} {album} {realPath}"),
                 DurationSecs = reader.IsDBNull(4) ? 0 : reader.GetDouble(4),
                 CueStartSecs = reader.IsDBNull(5) ? null : reader.GetDouble(5),
                 CueEndSecs = reader.IsDBNull(6) ? null : reader.GetDouble(6),
@@ -169,19 +174,21 @@ public partial class MainWindow : Window
         }
     }
 
+    // 搜尋比對前統一正規化：全形/半形、unicode 組合字（例如日文濁點
+    // 分開定合埋）唔同寫法都對得上；DB 入面歌手/專輯欄有啲歌可能係空，
+    // 所以連檔案路徑（通常包含歌手/專輯資料夾名）一齊搜，保證搵到。
+    private static string NormalizeForSearch(string? text)
+        => (text ?? "").Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
+
     private void ApplyFilter()
     {
-        string q = SearchBox.Text.Trim();
+        string[] tokens = NormalizeForSearch(SearchBox.Text)
+            .Split(new[] { ' ', '\t', '　' }, StringSplitOptions.RemoveEmptyEntries);
         _visible.Clear();
         foreach (var t in _all)
         {
-            if (q.Length == 0
-                || t.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || t.Artist.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || t.Album.Contains(q, StringComparison.OrdinalIgnoreCase))
-            {
+            if (tokens.Length == 0 || tokens.All(tok => t.SearchText.Contains(tok)))
                 _visible.Add(t);
-            }
         }
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -347,11 +354,40 @@ public partial class MainWindow : Window
             SeekSlider.Value = Math.Clamp(pos / dur * 1000, 0, 1000);
     }
 
-    private void SeekSlider_PreviewMouseDown(object sender, MouseButtonEventArgs e) => _seekDragging = true;
+    // WPF Slider 預設撳軌道只會逐格移動、唔係跳去撳嗰點，而且
+    // PreviewMouseUp 讀 Value 嗰陣 Slider 未更新，舊版因此跳返起點。
+    // 改為自己按滑鼠位置計比例：撳落即去嗰點，拖動跟住走，放手先 seek。
+    private double SeekFractionFromMouse(MouseEventArgs e)
+    {
+        double width = SeekSlider.ActualWidth;
+        if (width <= 0) return 0;
+        double x = e.GetPosition(SeekSlider).X;
+        return Math.Clamp(x / width, 0, 1);
+    }
+
+    private void SeekSlider_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _seekDragging = true;
+        SeekSlider.Value = SeekFractionFromMouse(e) * 1000;
+        SeekSlider.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void SeekSlider_PreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_seekDragging) return;
+        SeekSlider.Value = SeekFractionFromMouse(e) * 1000;
+        double dur = CurrentRelDuration();
+        if (dur > 0) TimeCurText.Text = Track.FormatTime(SeekSlider.Value / 1000.0 * dur);
+    }
 
     private void SeekSlider_PreviewMouseUp(object sender, MouseButtonEventArgs e)
     {
+        if (!_seekDragging) return;
         _seekDragging = false;
+        SeekSlider.Value = SeekFractionFromMouse(e) * 1000;
+        SeekSlider.ReleaseMouseCapture();
+        e.Handled = true;
         if (_reader == null || _current == null) return;
         double dur = CurrentRelDuration();
         if (dur <= 0) return;

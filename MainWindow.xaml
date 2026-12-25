@@ -1,7 +1,7 @@
 <Window x:Class="MusicPlayerNative.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Music Player Native（原生試用版 beta1.0）"
+        Title="Music Player Native"
         Width="1080" Height="720" MinWidth="760" MinHeight="520"
         Background="{StaticResource BgBrush}"
         FontFamily="Microsoft JhengHei UI, Segoe UI"
@@ -111,7 +111,9 @@
                     <TextBlock Grid.Column="0" x:Name="TimeCurText" Text="0:00" Width="44" TextAlignment="Right"
                                Foreground="{StaticResource MutedBrush}" FontSize="12" VerticalAlignment="Center"/>
                     <Slider Grid.Column="1" x:Name="SeekSlider" Margin="10,0" Minimum="0" Maximum="1000" Value="0"
+                            IsMoveToPointEnabled="True"
                             PreviewMouseDown="SeekSlider_PreviewMouseDown"
+                            PreviewMouseMove="SeekSlider_PreviewMouseMove"
                             PreviewMouseUp="SeekSlider_PreviewMouseUp"/>
                     <TextBlock Grid.Column="2" x:Name="TimeDurText" Text="0:00" Width="44"
                                Foreground="{StaticResource MutedBrush}" FontSize="12" VerticalAlignment="Center"/>
@@ -138,6 +140,7 @@
                     <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                         <TextBlock Text="🔊" FontSize="14" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
                         <Slider x:Name="VolumeSlider" Width="130" Margin="8,0,0,0" Minimum="0" Maximum="100" Value="80"
+                                IsMoveToPointEnabled="True"
                                 ValueChanged="VolumeSlider_ValueChanged" ToolTip="音量"/>
                     </StackPanel>
                 </Grid>

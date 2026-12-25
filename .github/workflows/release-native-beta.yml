@@ -32,25 +32,26 @@ jobs:
       - name: Pack installer
         shell: pwsh
         run: |
-          $version = "0.1.0-beta1"
+          $version = "0.1.1-beta1"
           vpk pack --packId MusicPlayerNative --packVersion $version `
             --packDir publish --mainExe MusicPlayerNative.exe `
             --packTitle "Music Player Native" --outputDir releases
           $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe not produced" }
-          Copy-Item $setup.FullName "Music-Player-Native-beta1.0-Setup.exe"
+          Copy-Item $setup.FullName "Music-Player-Native-beta1.1-Setup.exe"
           Get-ChildItem releases
 
       - name: Create prerelease
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Music Player Native 原生試用版 beta1.0
+          name: Music Player Native 原生試用版 beta1.1
           prerelease: true
           body: |
-            WPF 原生試用版（beta1.0），與現有版分開安裝、互不覆蓋。
+            WPF 原生試用版（beta1.1），與現有版分開安裝、互不覆蓋。
             讀取現有音樂庫（%APPDATA%\Music Player\library.db，只讀），不用重新加歌。
-            包含：歌曲清單（虛擬化）、搜尋、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界。
+            包含：歌曲清單（虛擬化）、搜尋（歌名/歌手/專輯）、雙擊播放、播放/暫停/上一首/下一首、進度條（撳邊度去邊度）、音量（撳邊度去邊度）、CUE 分曲邊界。
+            beta1.1 修復：進度條撳一下跳返起點、音量撳唔到想要位置、搜尋歌手/專輯搵唔到、視窗標題去掉括號。
             未包含：歌詞、封面、播放清單、隨機/循環、EQ、Discord、設定、三個介面版本、自動更新。
           files: |
-            Music-Player-Native-beta1.0-Setup.exe
+            Music-Player-Native-beta1.1-Setup.exe
