@@ -1,0 +1,53 @@
+name: Release native beta
+
+on:
+  push:
+    tags:
+      - "native-beta*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Publish (self-contained win-x64)
+        run: >
+          dotnet publish MusicPlayerNative.csproj -c Release -r win-x64
+          --self-contained true -p:PublishSingleFile=false -o publish
+
+      - name: Install Velopack CLI
+        run: dotnet tool install -g vpk
+
+      - name: Pack installer
+        shell: pwsh
+        run: |
+          $version = "0.1.0-beta1"
+          vpk pack --packId MusicPlayerNative --packVersion $version `
+            --packDir publish --mainExe MusicPlayerNative.exe `
+            --packTitle "Music Player Native" --outputDir releases
+          $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Setup.exe not produced" }
+          Copy-Item $setup.FullName "Music-Player-Native-beta1.0-Setup.exe"
+          Get-ChildItem releases
+
+      - name: Create prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Music Player Native 原生試用版 beta1.0
+          prerelease: true
+          body: |
+            WPF 原生試用版（beta1.0），與現有版分開安裝、互不覆蓋。
+            讀取現有音樂庫（%APPDATA%\Music Player\library.db，只讀），不用重新加歌。
+            包含：歌曲清單（虛擬化）、搜尋、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界。
+            未包含：歌詞、封面、播放清單、隨機/循環、EQ、Discord、設定、三個介面版本、自動更新。
+          files: |
+            Music-Player-Native-beta1.0-Setup.exe
