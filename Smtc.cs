@@ -136,7 +136,7 @@ public sealed class SmtcControls
                     updater.Thumbnail = !string.IsNullOrEmpty(coverPath)
                         && File.Exists(coverPath)
                         ? RandomAccessStreamReference.CreateFromUri(
-                            new Windows.Foundation.Uri(FileUri(coverPath)))
+                            new System.Uri(FileUri(coverPath)))
                         : null;
                 }
                 catch { try { updater.Thumbnail = null; } catch { } }
