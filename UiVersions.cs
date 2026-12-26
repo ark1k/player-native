@@ -9,11 +9,11 @@ using System.Windows.Threading;
 
 namespace MusicPlayerNative;
 
-// 三個介面版本（設定切換、記住）：
-// ui_V1 現代清單（預設，主 UI 未經用戶揀預覽唔改）；
-// ui_V2 foobar2000 式專輯分組（歌手–專輯標題+大封面）；
-// ui_V3 XP/WMP9 銀藍金屬 + 視覺效果（ui_V3 專屬）。
-// 功能（播放/隨機/循環/讚好/歌詞/序列）三個版本共用同一套邏輯。
+// 兩個介面版本（設定切換、記住，beta1.16 合併改名）：
+// ui_V1 合成版：全部歌曲專輯分組大封面排版＋右邊正在播放面板；
+//      轉播放清單/讚好變返清單形式，右邊面板保留。
+// ui_V2 XP/WMP9 銀藍金屬 + 視覺效果（ui_V2 專屬）。
+// 舊設定遷移：舊 ui_V1/ui_V2 -> 新 ui_V1，舊 ui_V2 -> 新 ui_V2。
 public partial class MainWindow
 {
     private int _uiVersion = 1;
@@ -27,7 +27,17 @@ public partial class MainWindow
 
     private void InitUiVersions()
     {
-        _uiVersion = Math.Clamp((int)AppSettings.GetDouble("uiVersion", 1), 1, 3);
+        string? migrated = AppSettings.Get("uiVersionV16");
+        if (migrated != null)
+        {
+            _uiVersion = Math.Clamp((int)AppSettings.GetDouble("uiVersionV16", 1), 1, 2);
+        }
+        else
+        {
+            int old = (int)AppSettings.GetDouble("uiVersion", 1);
+            _uiVersion = old >= 3 ? 2 : 1;
+            AppSettings.SetDouble("uiVersionV16", _uiVersion);
+        }
         UiVersionBox.SelectedIndex = _uiVersion - 1;
         OnlineLyricsCheck.IsChecked = AppSettings.Get("onlineLyrics") != "0";
         ApplyUiVersion(save: false);
@@ -50,17 +60,22 @@ public partial class MainWindow
 
     private void ApplyUiVersion(bool save)
     {
-        if (save) AppSettings.SetDouble("uiVersion", _uiVersion);
-        // 先回復主題配色，ui_V3 再覆寫銀藍金屬
+        if (save) AppSettings.SetDouble("uiVersionV16", _uiVersion);
+        // 先回復主題配色，ui_V2 再覆寫銀藍金屬
         Themes.Apply(_theme, save: false);
-        FontFamily = new FontFamily(_uiVersion == 3
+        FontFamily = new FontFamily(_uiVersion == 2
             ? "Tahoma, Microsoft JhengHei UI"
             : "Microsoft JhengHei UI, Segoe UI");
-        if (_uiVersion == 3) ApplyXpPalette();
-        VisualiserButton.Visibility = _uiVersion == 3
+        if (_uiVersion == 2) ApplyXpPalette();
+        VisualiserButton.Visibility = _uiVersion == 2
             ? Visibility.Visible : Visibility.Collapsed;
-        if (_uiVersion != 3) SetVisualiserVisible(false);
+        if (_uiVersion != 2) SetVisualiserVisible(false);
         ApplyAlbumGrouping();
+        ApplyTitleBarStyle();
+        // ui_V2 底欄顯示目前歌曲：確保底欄同歌名區可見（舊版 XP
+        // 底欄冇 show 歌），切換即同步一次。
+        BottomBar.Visibility = Visibility.Visible;
+        SyncNowPlayingPanel(animate: false);
     }
 
     private void ApplyXpPalette()
@@ -86,37 +101,38 @@ public partial class MainWindow
         Set("TrackBrush", "#A8BCE0");
     }
 
-    // ui_V2 專輯分組：CollectionView 按「歌手 – 專輯」分組，
-    // 標題行大封面+專輯名+首數；其他版本清除分組。
+    // ui_V1 全部歌曲專輯分組：CollectionView 按「歌手 – 專輯」分組，
+    // 標題行大封面+專輯名+首數；播放清單/讚好/搜尋以外清單形式，
+    // ui_V2 亦清單形式。
     private void ApplyAlbumGrouping()
     {
         var view = CollectionViewSource.GetDefaultView(TrackList.ItemsSource);
         if (view == null) return;
         view.GroupDescriptions.Clear();
         TrackList.GroupStyle.Clear();
-        if (_uiVersion != 2) { view.Refresh(); return; }
+        if (_uiVersion != 1 || _navOrder != null) { view.Refresh(); return; }
         view.GroupDescriptions.Add(
             new PropertyGroupDescription(nameof(Track.AlbumGroup)));
         var headerTemplate = new DataTemplate();
         var border = new FrameworkElementFactory(typeof(Border));
         border.SetValue(Border.BackgroundProperty,
             new DynamicResourceExtension("SelectedBrush"));
-        border.SetValue(Border.PaddingProperty, new Thickness(28, 10, 28, 10));
+        border.SetValue(Border.PaddingProperty, new Thickness(28, 18, 28, 14));
         border.SetValue(Border.BorderBrushProperty,
             new DynamicResourceExtension("BorderBrush"));
         border.SetValue(Border.BorderThicknessProperty, new Thickness(0, 0, 0, 1));
         var grid = new FrameworkElementFactory(typeof(Grid));
         var col1 = new FrameworkElementFactory(typeof(ColumnDefinition));
-        col1.SetValue(ColumnDefinition.WidthProperty, new GridLength(72));
+        col1.SetValue(ColumnDefinition.WidthProperty, new GridLength(164));
         var col2 = new FrameworkElementFactory(typeof(ColumnDefinition));
         col2.SetValue(ColumnDefinition.WidthProperty,
             new GridLength(1, GridUnitType.Star));
         grid.AppendChild(col1);
         grid.AppendChild(col2);
         var coverBorder = new FrameworkElementFactory(typeof(Border));
-        coverBorder.SetValue(Border.WidthProperty, 60.0);
-        coverBorder.SetValue(Border.HeightProperty, 60.0);
-        coverBorder.SetValue(Border.CornerRadiusProperty, new CornerRadius(4));
+        coverBorder.SetValue(Border.WidthProperty, 148.0);
+        coverBorder.SetValue(Border.HeightProperty, 148.0);
+        coverBorder.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
         coverBorder.SetValue(Border.BackgroundProperty,
             new DynamicResourceExtension("HoverBrush"));
         var cover = new FrameworkElementFactory(typeof(Image));
@@ -128,7 +144,7 @@ public partial class MainWindow
         stack.SetValue(StackPanel.VerticalAlignmentProperty, VerticalAlignment.Center);
         var title = new FrameworkElementFactory(typeof(TextBlock));
         title.SetBinding(TextBlock.TextProperty, new Binding("Name"));
-        title.SetValue(TextBlock.FontSizeProperty, 16.0);
+        title.SetValue(TextBlock.FontSizeProperty, 19.0);
         title.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
         title.SetValue(TextBlock.ForegroundProperty,
             new DynamicResourceExtension("TextBrush"));
@@ -205,7 +221,7 @@ public partial class MainWindow
         _queue = new List<Track>(_visible);
         SaveCustomOrder();
         ApplyAlbumGrouping();
-        StatusText.Text = $"已重新排序（{moving.Count} 首）· 原生試用版 beta1.15";
+        StatusText.Text = $"已重新排序（{moving.Count} 首）· 原生試用版 beta1.16";
         e.Handled = true;
     }
 
@@ -264,11 +280,11 @@ public partial class MainWindow
         catch { /* 次序檔壞就用 DB 次序 */ }
     }
 
-    // ---------- 視覺效果（ui_V3 專屬） ----------
+    // ---------- 視覺效果（ui_V2 專屬） ----------
     // projectM 路線：libprojectM 係原生 OpenGL 函式庫，WPF 嵌入要
     // 原生 DLL+OpenGL host+preset 包，今批先做音訊反應引擎（FFT 頻帶
     // 由 TapSampleProvider 供應）+ preset 輪換，介面同操作跟舊版：
-    // 下一個 preset 掣、15 秒自動輪換、暫停/離開 ui_V3 即停、約 30fps。
+    // 下一個 preset 掣、15 秒自動輪換、暫停/離開 ui_V2 即停、約 30fps。
     // 之後換 libprojectM 渲染唔使改操作方式。唔冒充已嵌入 projectM。
     private void VisualiserButton_Click(object sender, RoutedEventArgs e)
         => SetVisualiserVisible(!_visualiserVisible);
@@ -282,7 +298,7 @@ public partial class MainWindow
 
     private void SetVisualiserVisible(bool visible)
     {
-        _visualiserVisible = visible && _uiVersion == 3;
+        _visualiserVisible = visible && _uiVersion == 2;
         VisualiserPanel.Visibility = _visualiserVisible
             ? Visibility.Visible : Visibility.Collapsed;
         if (_visualiserVisible)
@@ -304,7 +320,7 @@ public partial class MainWindow
 
     private void VisualTimer_Tick(object? sender, EventArgs e)
     {
-        if (!_visualiserVisible || _uiVersion != 3)
+        if (!_visualiserVisible || _uiVersion != 2)
         {
             _visualTimer?.Stop();
             return;

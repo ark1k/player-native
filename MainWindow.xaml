@@ -1,12 +1,20 @@
 <Window x:Class="MusicPlayerNative.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="Music Player Native"
         Width="1220" Height="740" MinWidth="820" MinHeight="520"
         Background="{DynamicResource BaseBrush}"
         FontFamily="Microsoft JhengHei UI, Segoe UI"
-        WindowStartupLocation="CenterScreen">
-    <Grid>
+        WindowStyle="None" ResizeMode="CanResize"
+        WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="Window_PreviewKeyDown">
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="38" ResizeBorderThickness="6"
+                      GlassFrameThickness="0" CornerRadius="0"
+                      UseAeroCaptionButtons="False"/>
+    </shell:WindowChrome.WindowChrome>
+    <Grid x:Name="RootGrid">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="210"/>
             <ColumnDefinition Width="*"/>
@@ -14,10 +22,34 @@
             <ColumnDefinition Width="0" x:Name="QueueColumn"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
+            <RowDefinition Height="38"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <Border Grid.Column="0" Grid.Row="0" Background="{DynamicResource SideBrush}"
+        <!-- 自家標題列：拖動/雙擊最大化由 WindowChrome caption 區處理，
+             掣要 IsHitTestVisibleInChrome 先撳得到；XP 版換藍色漸變 -->
+        <Border x:Name="TitleBar" Grid.Column="0" Grid.ColumnSpan="4" Grid.Row="0"
+                Background="{DynamicResource SideBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
+            <Grid>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                    <Ellipse x:Name="TitleDot" Width="9" Height="9" Fill="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
+                               Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.16" FontSize="11.5"
+                               Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
+                    <Button x:Name="MinButton" Content="—" Width="46" FontSize="13" Click="MinButton_Click"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="最小化"/>
+                    <Button x:Name="MaxButton" Content="▢" Width="46" FontSize="12" Click="MaxButton_Click"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="最大化／還原"/>
+                    <Button x:Name="CloseButton" Content="✕" Width="46" FontSize="13" Click="CloseButton_Click"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="關閉"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+        <Border Grid.Column="0" Grid.Row="1" Background="{DynamicResource SideBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
             <DockPanel Margin="12,18,12,14">
                 <StackPanel DockPanel.Dock="Bottom">
@@ -57,7 +89,7 @@
                 </ScrollViewer>
             </DockPanel>
         </Border>
-        <DockPanel Grid.Column="1" Grid.Row="0">
+        <DockPanel Grid.Column="1" Grid.Row="1">
             <Grid DockPanel.Dock="Top" Margin="28,22,28,14">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -155,7 +187,7 @@
             </ListBox>
         </DockPanel>
 
-        <Border x:Name="VisualiserPanel" Grid.Column="1" Grid.Row="0" Visibility="Collapsed" Background="#0B1020">
+        <Border x:Name="VisualiserPanel" Grid.Column="1" Grid.Row="1" Visibility="Collapsed" Background="#0B1020">
             <DockPanel>
                 <Grid DockPanel.Dock="Top" Margin="16,12,16,8">
                     <TextBlock Text="視覺效果" FontSize="15" FontWeight="SemiBold" Foreground="#D6DFF7"/>
@@ -170,7 +202,7 @@
         </Border>
 
         <!-- 設定面板：覆蓋主清單區，照 preview 風格（邊框分層、無陰影） -->
-        <Border x:Name="SettingsPanel" Grid.Column="1" Grid.Row="0" Visibility="Collapsed"
+        <Border x:Name="SettingsPanel" Grid.Column="1" Grid.Row="1" Visibility="Collapsed"
                 Background="{DynamicResource BaseBrush}">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="28,22,28,28" MaxWidth="640" HorizontalAlignment="Left">
@@ -181,9 +213,8 @@
                     <TextBlock Text="介面" FontSize="15" FontWeight="SemiBold" Margin="0,26,0,6" Foreground="{DynamicResource TextBrush}"/>
                     <TextBlock Text="介面版本" FontSize="13" Margin="0,10,0,6" Foreground="{DynamicResource MutedBrush}"/>
                     <ComboBox x:Name="UiVersionBox" FontSize="13" Padding="10,7" SelectionChanged="UiVersionBox_SelectionChanged">
-                        <ComboBoxItem Content="ui_V1 現代清單"/>
-                        <ComboBoxItem Content="ui_V2 專輯分組"/>
-                        <ComboBoxItem Content="ui_V3 XP / WMP9"/>
+                        <ComboBoxItem Content="ui_V1 專輯分組＋正在播放"/>
+                        <ComboBoxItem Content="ui_V2 XP / WMP9"/>
                     </ComboBox>
                     <TextBlock Text="歌詞" FontSize="15" FontWeight="SemiBold" Margin="0,26,0,6" Foreground="{DynamicResource TextBrush}"/>
                     <CheckBox x:Name="OnlineLyricsCheck" Content="線上搜尋歌詞" FontSize="14" Margin="0,10,0,0"
@@ -234,11 +265,23 @@
                 </StackPanel>
             </ScrollViewer>
         </Border>
-        <Border Grid.Column="2" Grid.Row="0" Background="{DynamicResource SideBrush}"
+        <Border x:Name="NowPanel" Grid.Column="2" Grid.Row="1" Background="{DynamicResource SideBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0">
-            <DockPanel Margin="20,22,20,14">
-                <TextBlock DockPanel.Dock="Top" Text="歌詞" FontSize="15" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextBrush}" Margin="0,0,0,12"/>
+            <DockPanel Margin="20,18,20,14">
+                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+                    <TextBlock Text="正在播放" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource FaintBrush}" Margin="0,0,0,12"/>
+                    <Border Width="248" Height="248" CornerRadius="10" HorizontalAlignment="Center"
+                            Background="{DynamicResource SelectedBrush}">
+                        <Image x:Name="PanelCoverImage" Stretch="UniformToFill"/>
+                    </Border>
+                    <TextBlock x:Name="PanelTitleText" Text="未播放" FontSize="19" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" TextAlignment="Center" Margin="0,16,0,0"
+                               Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="PanelArtistText" Text="" FontSize="13" HorizontalAlignment="Center"
+                               TextAlignment="Center" Margin="0,4,0,0"
+                               Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
                 <ListBox x:Name="LyricsList" Background="Transparent" BorderThickness="0"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
@@ -257,8 +300,8 @@
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <TextBlock x:Name="LineText" Text="{Binding Text}" FontSize="14" LineHeight="22"
-                                           TextWrapping="Wrap" Margin="0,3" Foreground="{DynamicResource MutedBrush}"/>
+                                <TextBlock x:Name="LineText" Text="{Binding Text}" FontSize="14.5" LineHeight="23"
+                                           TextWrapping="Wrap" TextAlignment="Center" Margin="0,4" Foreground="{DynamicResource MutedBrush}"/>
                                 <DataTemplate.Triggers>
                                     <DataTrigger Binding="{Binding IsActive}" Value="True">
                                         <Setter TargetName="LineText" Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
@@ -271,7 +314,7 @@
             </DockPanel>
         </Border>
 
-        <Border Grid.Column="3" Grid.Row="0" Background="{DynamicResource SideBrush}"
+        <Border x:Name="QueuePanel" Grid.Column="3" Grid.Row="1" Background="{DynamicResource SideBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0">
             <DockPanel Margin="20,22,20,14">
                 <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
@@ -337,7 +380,7 @@
                 </ListBox>
             </DockPanel>
         </Border>
-        <Border Grid.Column="0" Grid.ColumnSpan="4" Grid.Row="1" Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="28,14,28,16">
+        <Border x:Name="BottomBar" Grid.Column="0" Grid.ColumnSpan="4" Grid.Row="2" Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="28,14,28,16">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="270"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/>
@@ -368,8 +411,9 @@
                     </Button>
                     <Button Content="⏭" FontSize="16" Width="42" Height="42" Click="NextButton_Click" ToolTip="下一首"/>
                     <Button x:Name="LyricsButton" Content="歌詞" FontSize="13" Width="52" Height="42" Margin="8,0,0,0" Click="LyricsButton_Click" ToolTip="顯示／隱藏歌詞"/>
-                    <Button x:Name="VisualiserButton" Content="視覺效果" FontSize="13" Width="72" Height="42" Margin="8,0,0,0" Visibility="Collapsed" Click="VisualiserButton_Click" ToolTip="視覺效果（ui_V3）"/>
+                    <Button x:Name="VisualiserButton" Content="視覺效果" FontSize="13" Width="72" Height="42" Margin="8,0,0,0" Visibility="Collapsed" Click="VisualiserButton_Click" ToolTip="視覺效果（ui_V2）"/>
                     <Button x:Name="QueueButton" Content="序列" FontSize="13" Width="52" Height="42" Margin="8,0,0,0" Click="QueueButton_Click" ToolTip="接下來播放"/>
+                    <Button x:Name="FullscreenButton" Content="全螢幕" FontSize="13" Width="64" Height="42" Margin="8,0,0,0" Click="FullscreenButton_Click" ToolTip="全螢幕播放（Esc 退出）"/>
                     <Button x:Name="NowHeartButton" Content="♡" FontSize="16" Width="42" Height="42" Margin="8,0,0,0" Click="NowHeartButton_Click" ToolTip="加入「讚好過的歌曲」"/>
                     <Button x:Name="ShuffleButton" Content="🔀" FontSize="15" Width="42" Height="42" Click="ShuffleButton_Click" ToolTip="隨機播放：關"/>
                     <Button x:Name="RepeatButton" Content="🔁" FontSize="15" Width="42" Height="42" Click="RepeatButton_Click" ToolTip="循環：關"/>
@@ -397,6 +441,107 @@
                 </Grid>
                 <Slider Grid.Column="3" x:Name="VolumeSlider" Style="{StaticResource FlatSliderMuted}" Minimum="0" Maximum="100" Value="80" IsMoveToPointEnabled="True" ValueChanged="VolumeSlider_ValueChanged" ToolTip="音量"/>
             </Grid>
+        </Border>
+    
+        <!-- 全螢幕播放：大封面＋大歌詞同步捲動，Esc 或右上掣退出 -->
+        <Border x:Name="FullscreenPanel" Grid.Column="0" Grid.ColumnSpan="4"
+                Grid.Row="0" Grid.RowSpan="3" Visibility="Collapsed"
+                Background="{DynamicResource BaseBrush}">
+            <DockPanel Margin="56,36,56,36">
+                <Grid DockPanel.Dock="Top">
+                    <TextBlock Text="正在播放" FontSize="13" FontWeight="SemiBold"
+                               Foreground="{DynamicResource FaintBrush}" VerticalAlignment="Center"/>
+                    <Button Content="退出全螢幕" HorizontalAlignment="Right" Padding="14,7" FontSize="13"
+                            Click="FullscreenButton_Click" ToolTip="退出全螢幕（Esc）"/>
+                </Grid>
+                <StackPanel DockPanel.Dock="Bottom" Margin="0,24,0,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBlock x:Name="FsTimeCurText" Text="0:00" FontSize="13" Width="48" TextAlignment="Right"
+                                   Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+                        <Grid Grid.Column="1" x:Name="FsSeekBar" Margin="14,0" Height="22" Background="Transparent"
+                              MouseLeftButtonDown="FsSeekBar_MouseDown" MouseMove="SeekBar_MouseMove"
+                              MouseLeftButtonUp="SeekBar_MouseUp">
+                            <Border Height="4" CornerRadius="2" Background="{DynamicResource TrackBrush}" VerticalAlignment="Center"/>
+                            <Border x:Name="FsSeekFill" Height="4" CornerRadius="2" HorizontalAlignment="Stretch"
+                                    Background="{DynamicResource AccentBrush}" VerticalAlignment="Center"
+                                    RenderTransformOrigin="0,0.5">
+                                <Border.RenderTransform><ScaleTransform x:Name="FsSeekFillScale" ScaleX="0"/></Border.RenderTransform>
+                            </Border>
+                            <Ellipse x:Name="FsSeekThumb" Width="14" Height="14" HorizontalAlignment="Left"
+                                     Fill="{DynamicResource TextBrush}" VerticalAlignment="Center">
+                                <Ellipse.RenderTransform><TranslateTransform x:Name="FsSeekThumbShift"/></Ellipse.RenderTransform>
+                            </Ellipse>
+                        </Grid>
+                        <TextBlock x:Name="FsTimeDurText" Grid.Column="2" Text="0:00" FontSize="13" Width="48"
+                                   Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
+                        <Button Content="⏮" FontSize="20" Width="56" Height="56" Click="PrevButton_Click" ToolTip="上一首"/>
+                        <Button x:Name="FsPlayButton" Content="▶" FontSize="18" Width="64" Height="64" Margin="14,0"
+                                Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentBrush}"
+                                Click="PlayButton_Click" ToolTip="播放／暫停">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="32">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.85"/></Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+                        <Button Content="⏭" FontSize="20" Width="56" Height="56" Click="NextButton_Click" ToolTip="下一首"/>
+                    </StackPanel>
+                </StackPanel>
+                <Grid Margin="0,28,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.05*"/><ColumnDefinition Width="1.25*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,24,48,0">
+                        <Border Width="430" Height="430" CornerRadius="14" HorizontalAlignment="Center"
+                                Background="{DynamicResource SelectedBrush}">
+                            <Image x:Name="FsCoverImage" Stretch="UniformToFill"/>
+                        </Border>
+                        <TextBlock x:Name="FsTitleText" Text="未播放" FontSize="30" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" TextAlignment="Center" Margin="0,28,0,0"
+                                   Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="FsArtistText" Text="" FontSize="16" HorizontalAlignment="Center"
+                                   TextAlignment="Center" Margin="0,7,0,0"
+                                   Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                    <ListBox x:Name="FsLyricsList" Grid.Column="1" Background="Transparent" BorderThickness="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                             VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Focusable" Value="False"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <ContentPresenter/>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock x:Name="FsLineText" Text="{Binding Text}" FontSize="23" LineHeight="36"
+                                           TextWrapping="Wrap" Margin="0,9" Foreground="{DynamicResource MutedBrush}"/>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                        <Setter TargetName="FsLineText" Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
+                                        <Setter TargetName="FsLineText" Property="FontWeight" Value="SemiBold"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </DockPanel>
         </Border>
     </Grid>
 </Window>

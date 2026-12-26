@@ -229,6 +229,8 @@ public partial class MainWindow : Window
         InitQueuePanel();
         InitSettingsPanel();
         InitUiVersions();
+        InitFrameless();
+        InitMotion();
         _shuffle = AppSettings.Get("shuffle") == "1";
         _repeatMode = Math.Clamp((int)AppSettings.GetDouble("repeatMode", 0), 0, 2);
         UpdateShuffleRepeatButtons();
@@ -459,8 +461,8 @@ public partial class MainWindow : Window
         TrackList.ItemsSource = _visible;
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.15"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.15";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.16"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.16";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         PreloadCoversAround(0);
         ApplyAlbumGrouping();
@@ -590,6 +592,7 @@ public partial class MainWindow : Window
         NowTitleText.Text = track.Title;
         NowArtistText.Text = track.Subtitle;
         NowCoverImage.Source = track.CoverThumb;
+        SyncNowPlayingPanel(animate: !sameTrack);
         UpdateNowHeart();
         if (!sameTrack)
         {
@@ -600,7 +603,7 @@ public partial class MainWindow : Window
         {
             _activeLyricIndex = -1; // 歌詞唔重載，timer 會由頭高亮
         }
-        PlayButton.Content = autoplay ? "⏸" : "▶";
+        PlayButton.Content = FsPlayButton.Content = autoplay ? "⏸" : "▶";
         if (!sameTrack) RefreshQueuePanel();
         UpdateIntegrations(trackChanged: !sameTrack);
         // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
@@ -664,7 +667,7 @@ public partial class MainWindow : Window
             StatusText.Text = $"播放失敗：{track.Title}（{error?.Message}）";
             try { output?.Dispose(); } catch { }
             try { reader?.Dispose(); } catch { }
-            PlayButton.Content = "▶";
+            PlayButton.Content = FsPlayButton.Content = "▶";
             return;
         }
         _reader = reader;
@@ -825,7 +828,7 @@ public partial class MainWindow : Window
         _pendingRandomNext = null; // 抽咗就用，下一首再重新抽
         if (next == null)
         {
-            if (auto) PlayButton.Content = "▶";
+            if (auto) PlayButton.Content = FsPlayButton.Content = "▶";
             return;
         }
         PlayTrack(next);
@@ -1082,8 +1085,8 @@ public partial class MainWindow : Window
     {
         _queueVisible = panel == "queue";
         _lyricsVisible = panel == "lyrics";
-        QueueColumn.Width = new GridLength(_queueVisible ? 300 : 0);
-        LyricsColumn.Width = new GridLength(_lyricsVisible ? 300 : 0);
+        AnimateColumn(QueueColumn, _queueVisible ? 300 : 0, QueuePanel);
+        AnimateColumn(LyricsColumn, _lyricsVisible ? 320 : 0, NowPanel);
         if (save) AppSettings.Set("rightPanel", panel);
         if (_queueVisible) RefreshQueuePanel(scrollToCurrent: true);
         if (_lyricsVisible)
@@ -1169,7 +1172,7 @@ public partial class MainWindow : Window
         {
             // 背景預備緊 seek 管線：記低意願，換入嗰陣照做，唔好誤觸切歌
             _pendingAutoplay = !_pendingAutoplay;
-            PlayButton.Content = _pendingAutoplay ? "⏸" : "▶";
+            PlayButton.Content = FsPlayButton.Content = _pendingAutoplay ? "⏸" : "▶";
             return;
         }
         if (_output == null || _reader == null)
@@ -1181,12 +1184,12 @@ public partial class MainWindow : Window
         if (_output.PlaybackState == PlaybackState.Playing)
         {
             _output.Pause();
-            PlayButton.Content = "▶";
+            PlayButton.Content = FsPlayButton.Content = "▶";
         }
         else
         {
             _output.Play();
-            PlayButton.Content = "⏸";
+            PlayButton.Content = FsPlayButton.Content = "⏸";
         }
         UpdateIntegrations();
     }
@@ -1315,8 +1318,10 @@ public partial class MainWindow : Window
         // 文字冇變唔寫，免每 100ms 觸發排版
         string cur = Track.FormatTime(pos);
         if (TimeCurText.Text != cur) TimeCurText.Text = cur;
+        if (FsTimeCurText.Text != cur) FsTimeCurText.Text = cur;
         string durText = Track.FormatTime(dur);
         if (TimeDurText.Text != durText) TimeDurText.Text = durText;
+        if (FsTimeDurText.Text != durText) FsTimeDurText.Text = durText;
         if (!_seekDragging && DateTime.Now >= _seekSuppressUntil && dur > 0)
             SetSeekVisual(pos / dur);
         // 跳轉診斷：1 秒後報告實際位置，截圖可判斷跳咗未
@@ -1337,6 +1342,8 @@ public partial class MainWindow : Window
         fraction = Math.Clamp(fraction, 0, 1);
         SeekFillScale.ScaleX = fraction;
         SeekThumbShift.X = Math.Max(0, SeekBar.ActualWidth * fraction - 6);
+        FsSeekFillScale.ScaleX = fraction;
+        FsSeekThumbShift.X = Math.Max(0, FsSeekBar.ActualWidth * fraction - 7);
     }
 
     private void SeekBar_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -1346,10 +1353,13 @@ public partial class MainWindow : Window
     }
 
     private double SeekFractionFromMouse(MouseEventArgs e)
+        => SeekFractionFromMouse(e, SeekBar);
+
+    private double SeekFractionFromMouse(MouseEventArgs e, FrameworkElement bar)
     {
-        double width = SeekBar.ActualWidth;
+        double width = bar.ActualWidth;
         if (width <= 0) return 0;
-        return Math.Clamp(e.GetPosition(SeekBar).X / width, 0, 1);
+        return Math.Clamp(e.GetPosition(bar).X / width, 0, 1);
     }
 
     private void SeekBar_MouseDown(object sender, MouseButtonEventArgs e)
@@ -1364,19 +1374,26 @@ public partial class MainWindow : Window
     private void SeekBar_MouseMove(object sender, MouseEventArgs e)
     {
         if (!_seekDragging) return;
-        _seekFraction = SeekFractionFromMouse(e);
+        _seekFraction = SeekFractionFromMouse(e,
+            sender is FrameworkElement fe && fe.Name == "FsSeekBar" ? FsSeekBar : SeekBar);
         SetSeekVisual(_seekFraction);
         double dur = CurrentRelDuration();
-        if (dur > 0) TimeCurText.Text = Track.FormatTime(_seekFraction * dur);
+        if (dur > 0)
+        {
+            TimeCurText.Text = Track.FormatTime(_seekFraction * dur);
+            FsTimeCurText.Text = TimeCurText.Text;
+        }
     }
 
     private void SeekBar_MouseUp(object sender, MouseButtonEventArgs e)
     {
         if (!_seekDragging) return;
         _seekDragging = false;
-        _seekFraction = SeekFractionFromMouse(e);
+        _seekFraction = SeekFractionFromMouse(e,
+            sender is FrameworkElement fe2 && fe2.Name == "FsSeekBar" ? FsSeekBar : SeekBar);
         SetSeekVisual(_seekFraction);
         SeekBar.ReleaseMouseCapture();
+        FsSeekBar.ReleaseMouseCapture();
         e.Handled = true;
         if (_current == null)
         {
@@ -1525,7 +1542,7 @@ public partial class MainWindow : Window
             {
                 _theme = theme;
                 Themes.Apply(theme);
-                if (_uiVersion == 3) ApplyXpPalette();
+                if (_uiVersion == 2) ApplyXpPalette();
                 ThemeButtonText.Text = $"主題：{theme.Name}";
                 BuildPlaylistNav();
                 UpdateShuffleRepeatButtons();
@@ -1705,8 +1722,10 @@ public partial class MainWindow : Window
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
+        bool openingSettings = SettingsPanel.Visibility != Visibility.Visible;
         SettingsPanel.Visibility = SettingsPanel.Visibility == Visibility.Visible
             ? Visibility.Collapsed : Visibility.Visible;
+        if (openingSettings) FadeSlideIn(SettingsPanel, fromY: 10);
         if (SettingsPanel.Visibility == Visibility.Visible && !_deviceListReady)
         {
             // 裝置枚舉（winmm 逐個裝置查）延到第一次開設定先做，

@@ -209,7 +209,15 @@ public partial class MainWindow
                 if (_current == track)
                     _ = Dispatcher.BeginInvoke(() =>
                     {
-                        if (_current == track) NowCoverImage.Source = bmp;
+                        if (_current == track)
+                        {
+                            NowCoverImage.Source = bmp;
+                            if (_largeCoverTrack != track)
+                            {
+                                PanelCoverImage.Source = bmp;
+                                FsCoverImage.Source = bmp;
+                            }
+                        }
                     });
             }
         }
@@ -629,11 +637,12 @@ public partial class MainWindow
     private void InitLyricsPanel()
     {
         LyricsList.ItemsSource = _lyricLines;
+            FsLyricsList.ItemsSource = _lyricLines;
         // 舊設定 lyricsVisible 遷移到 rightPanel
         string panel = AppSettings.Get("rightPanel")
-            ?? (AppSettings.Get("lyricsVisible") == "1" ? "lyrics" : "none");
+            ?? (AppSettings.Get("lyricsVisible") == "0" ? "none" : "lyrics");
         _lyricsVisible = panel == "lyrics";
-        LyricsColumn.Width = new GridLength(_lyricsVisible ? 300 : 0);
+        LyricsColumn.Width = new GridLength(_lyricsVisible ? 320 : 0);
     }
 
     private Track? _lyricsPendingTrack;
@@ -642,7 +651,7 @@ public partial class MainWindow
     {
         // 面板收起唔載歌詞（讀檔+解析+逐行入集合都係切歌成本），
         // 開面板嗰陣先載目前嗰首。
-        if (!_lyricsVisible)
+        if (!_lyricsVisible && !_fullscreen)
         {
             _lyricsPendingTrack = track;
             return;
@@ -661,6 +670,7 @@ public partial class MainWindow
             _lyricLines = new List<LyricLine>
                 { new() { Text = "線上搜尋歌詞中…" } };
             LyricsList.ItemsSource = _lyricLines;
+            FsLyricsList.ItemsSource = _lyricLines;
             try
             {
                 var (online, source, _) =
@@ -683,6 +693,7 @@ public partial class MainWindow
         // 舊版 ItemsControl 非虛擬化，成首歌詞行全部實體化排版。
         _lyricLines = parsed;
         LyricsList.ItemsSource = _lyricLines;
+            FsLyricsList.ItemsSource = _lyricLines;
         if (_lyricLines.Count > 0) LyricsList.ScrollIntoView(_lyricLines[0]);
         UpdateActiveLyric(force: true);
     }
@@ -825,20 +836,39 @@ public partial class MainWindow
         if (idx >= 0)
         {
             _lyricLines[idx].IsActive = true;
-            if (_lyricsVisible)
+            if (_lyricsVisible) CenterLyricLine(LyricsList, idx);
+            if (_fullscreen) CenterLyricLine(FsLyricsList, idx);
+        }
+    }
+
+    private void CenterLyricLine(ListBox list, int idx)
+    {
+        // 虛擬化清單：先 ScrollIntoView 令行實體化，再平滑置中
+        list.ScrollIntoView(_lyricLines[idx]);
+        if (list.ItemContainerGenerator.ContainerFromIndex(idx)
+                is FrameworkElement el
+            && FindScrollViewer(list) is ScrollViewer sv)
+        {
+            double y = el.TranslatePoint(new Point(0, 0), sv).Y
+                     + sv.VerticalOffset
+                     - sv.ViewportHeight / 2 + el.ActualHeight / 2;
+            double target = Math.Max(0, y);
+            double from = sv.VerticalOffset;
+            if (Math.Abs(target - from) < 2) return;
+            var timer = new System.Windows.Threading.DispatcherTimer
             {
-                // 虛擬化清單：先 ScrollIntoView 令行實體化，再置中
-                LyricsList.ScrollIntoView(_lyricLines[idx]);
-                if (LyricsList.ItemContainerGenerator
-                        .ContainerFromIndex(idx) is FrameworkElement el
-                    && FindScrollViewer(LyricsList) is ScrollViewer sv)
-                {
-                    double y = el.TranslatePoint(new Point(0, 0), sv).Y
-                             + sv.VerticalOffset
-                             - sv.ViewportHeight / 2 + el.ActualHeight / 2;
-                    sv.ScrollToVerticalOffset(Math.Max(0, y));
-                }
-            }
+                Interval = TimeSpan.FromMilliseconds(16),
+            };
+            var start = DateTime.Now;
+            timer.Tick += (_, _) =>
+            {
+                double t = Math.Min(1,
+                    (DateTime.Now - start).TotalMilliseconds / 320);
+                double eased = 1 - Math.Pow(1 - t, 3);
+                sv.ScrollToVerticalOffset(from + (target - from) * eased);
+                if (t >= 1) timer.Stop();
+            };
+            timer.Start();
         }
     }
 }
