@@ -23,6 +23,22 @@ public sealed class Track : INotifyPropertyChanged
     public double? CueEndSecs { get; init; }
     public bool IsMissing { get; init; }
     public string SearchText { get; init; } = "";
+    public string? CoverPath { get; init; }
+    public string? PinnedCover { get; init; }
+    public string? LyricsText { get; init; }
+    public double? LyricsOffset { get; init; }
+
+    private System.Windows.Media.Imaging.BitmapImage? _coverThumb;
+    public System.Windows.Media.Imaging.BitmapImage? CoverThumb
+    {
+        get => _coverThumb;
+        set
+        {
+            if (_coverThumb == value) return;
+            _coverThumb = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CoverThumb)));
+        }
+    }
     public string IndexText { get; set; } = "";
 
     public string RealPath
@@ -145,6 +161,7 @@ public partial class MainWindow : Window
         _volumeReady = true;
         RestoreWindowBounds();
         TrackList.ItemsSource = _visible;
+        InitLyricsPanel();
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _timer.Tick += Timer_Tick;
         _timer.Start();
@@ -252,7 +269,8 @@ public partial class MainWindow : Window
         conn.Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT path, title, artist, album, duration_secs, cue_start_secs, cue_end_secs
+            SELECT path, title, artist, album, duration_secs, cue_start_secs, cue_end_secs,
+                   cover_path, pinned_cover, lyrics_text, lyrics_offset
             FROM tracks
             ORDER BY COALESCE(sort_order, 9223372036854775807), COALESCE(added_at, 0), title
             """;
@@ -279,6 +297,10 @@ public partial class MainWindow : Window
                 DurationSecs = reader.IsDBNull(4) ? 0 : reader.GetDouble(4),
                 CueStartSecs = reader.IsDBNull(5) ? null : reader.GetDouble(5),
                 CueEndSecs = reader.IsDBNull(6) ? null : reader.GetDouble(6),
+                CoverPath = reader.IsDBNull(7) ? null : reader.GetString(7),
+                PinnedCover = reader.IsDBNull(8) ? null : reader.GetString(8),
+                LyricsText = reader.IsDBNull(9) ? null : reader.GetString(9),
+                LyricsOffset = reader.IsDBNull(10) ? null : reader.GetDouble(10),
                 IsMissing = !File.Exists(realPath),
             });
         }
@@ -375,6 +397,9 @@ public partial class MainWindow : Window
         _current.IsCurrent = true;
         NowTitleText.Text = track.Title;
         NowArtistText.Text = track.Subtitle;
+        NowCoverImage.Source = track.CoverThumb;
+        _ = EnsureCoverAsync(track);
+        _ = LoadLyricsAsync(track);
         PlayButton.Content = autoplay ? "⏸" : "▶";
         // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
         return true;
@@ -495,6 +520,7 @@ public partial class MainWindow : Window
         }
         double dur = CurrentRelDuration();
         double pos = CurrentRelSecs();
+        UpdateActiveLyric();
         TimeCurText.Text = Track.FormatTime(pos);
         TimeDurText.Text = Track.FormatTime(dur);
         if (!_seekDragging && DateTime.Now >= _seekSuppressUntil && dur > 0)

@@ -10,6 +10,7 @@
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="210"/>
             <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="0" x:Name="LyricsColumn"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition Height="*"/>
@@ -72,13 +73,13 @@
             </Grid>
             <Grid DockPanel.Dock="Top" Margin="28,0,28,0" Height="28">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="34"/><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="60"/>
+                    <ColumnDefinition Width="34"/><ColumnDefinition Width="44"/><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="60"/>
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" Text="#" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
-                <TextBlock Grid.Column="1" Text="歌名" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
-                <TextBlock Grid.Column="2" Text="歌手" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
-                <TextBlock Grid.Column="3" Text="專輯" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
-                <TextBlock Grid.Column="4" Text="時長" FontSize="11" FontWeight="SemiBold" TextAlignment="Right" Foreground="{DynamicResource FaintBrush}"/>
+                <TextBlock Grid.Column="2" Text="歌名" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
+                <TextBlock Grid.Column="3" Text="歌手" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
+                <TextBlock Grid.Column="4" Text="專輯" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
+                <TextBlock Grid.Column="5" Text="時長" FontSize="11" FontWeight="SemiBold" TextAlignment="Right" Foreground="{DynamicResource FaintBrush}"/>
             </Grid>
             <Border DockPanel.Dock="Top" Height="1" Background="{DynamicResource BorderBrush}"/>
             <ListBox x:Name="TrackList" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource TextBrush}"
@@ -108,16 +109,19 @@
                     <DataTemplate>
                         <Grid Height="42">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="34"/><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="60"/>
+                                <ColumnDefinition Width="34"/><ColumnDefinition Width="44"/><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="60"/>
                             </Grid.ColumnDefinitions>
                             <Grid Grid.Column="0" VerticalAlignment="Center">
                                 <TextBlock x:Name="IdxText" Text="{Binding IndexText}" FontSize="13" Foreground="{DynamicResource FaintBrush}"/>
                                 <TextBlock x:Name="PlayMark" Text="▶" FontSize="11" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}"/>
                             </Grid>
-                            <TextBlock x:Name="TitleText" Grid.Column="1" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,14,0" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Grid.Column="2" Text="{Binding Artist}" FontSize="14" VerticalAlignment="Center" Margin="0,0,14,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Grid.Column="3" Text="{Binding Album}" FontSize="14" VerticalAlignment="Center" Margin="0,0,14,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-                            <StackPanel Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Border Grid.Column="1" Width="34" Height="34" CornerRadius="4" Background="{DynamicResource SelectedBrush}" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                <Image Source="{Binding CoverThumb}" Stretch="UniformToFill" Loaded="CoverImage_Loaded"/>
+                            </Border>
+                            <TextBlock x:Name="TitleText" Grid.Column="2" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,14,0" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="3" Text="{Binding Artist}" FontSize="14" VerticalAlignment="Center" Margin="0,0,14,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="4" Text="{Binding Album}" FontSize="14" VerticalAlignment="Center" Margin="0,0,14,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                            <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <TextBlock Text="檔案不存在" FontSize="11" Foreground="#C85A32" Margin="0,0,8,0" Visibility="{Binding MissingVisibility}"/>
                                 <TextBlock Text="{Binding DurationText}" FontSize="13" Foreground="{DynamicResource FaintBrush}"/>
                             </StackPanel>
@@ -134,15 +138,44 @@
                 </ListBox.ItemTemplate>
             </ListBox>
         </DockPanel>
-        <Border Grid.Column="0" Grid.ColumnSpan="2" Grid.Row="1" Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="28,14,28,16">
+        <Border Grid.Column="2" Grid.Row="0" Background="{DynamicResource SideBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0">
+            <DockPanel Margin="20,22,20,14">
+                <TextBlock DockPanel.Dock="Top" Text="歌詞" FontSize="15" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextBrush}" Margin="0,0,0,12"/>
+                <ScrollViewer x:Name="LyricsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl x:Name="LyricsList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock x:Name="LineText" Text="{Binding Text}" FontSize="14" LineHeight="22"
+                                           TextWrapping="Wrap" Margin="0,3" Foreground="{DynamicResource MutedBrush}"/>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                        <Setter TargetName="LineText" Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
+                                        <Setter TargetName="LineText" Property="FontWeight" Value="SemiBold"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+        <Border Grid.Column="0" Grid.ColumnSpan="3" Grid.Row="1" Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="28,14,28,16">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="270"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/>
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,22,0">
+                <Grid Grid.Column="0" VerticalAlignment="Center" Margin="0,0,22,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="52"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border Width="44" Height="44" CornerRadius="5" Background="{DynamicResource SelectedBrush}" VerticalAlignment="Center" HorizontalAlignment="Left">
+                        <Image x:Name="NowCoverImage" Stretch="UniformToFill"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
                     <TextBlock x:Name="NowTitleText" Text="未播放" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
                     <TextBlock x:Name="NowArtistText" Text="" FontSize="12.5" Margin="0,2,0,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-                </StackPanel>
+                    </StackPanel>
+                </Grid>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,22,0">
                     <Button Content="⏮" FontSize="16" Width="42" Height="42" Click="PrevButton_Click" ToolTip="上一首"/>
                     <Button x:Name="PlayButton" Content="▶" FontSize="15" Width="42" Height="42" Margin="8,0" Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentBrush}" Click="PlayButton_Click" ToolTip="播放／暫停">
@@ -158,6 +191,7 @@
                         </Button.Template>
                     </Button>
                     <Button Content="⏭" FontSize="16" Width="42" Height="42" Click="NextButton_Click" ToolTip="下一首"/>
+                    <Button x:Name="LyricsButton" Content="歌詞" FontSize="13" Width="52" Height="42" Margin="8,0,0,0" Click="LyricsButton_Click" ToolTip="顯示／隱藏歌詞"/>
                 </StackPanel>
                 <Grid Grid.Column="2" VerticalAlignment="Center" Margin="0,0,22,0">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
