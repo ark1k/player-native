@@ -236,7 +236,7 @@ public partial class MainWindow
         try
         {
             Directory.CreateDirectory(NativeDataDir);
-            File.WriteAllLines(Path.Combine(NativeDataDir, "order.txt"),
+            File.WriteAllLines(System.IO.Path.Combine(NativeDataDir, "order.txt"),
                 _all.Select(t => t.Path));
         }
         catch { /* 存唔到唔阻使用 */ }
@@ -246,7 +246,7 @@ public partial class MainWindow
     {
         try
         {
-            string p = Path.Combine(NativeDataDir, "order.txt");
+            string p = System.IO.Path.Combine(NativeDataDir, "order.txt");
             if (!File.Exists(p)) return;
             var rank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             string[] lines = File.ReadAllLines(p);
