@@ -613,7 +613,7 @@ public static class Appearance
                     { EasingMode = EasingMode.EaseInOut };
                     double secs = 34 / Motion.Speed;
                     void Drift(DependencyProperty prop, double from, double to,
-                        DependencyObject target)
+                        Animatable target)
                     {
                         var a = new DoubleAnimation(from, to,
                             TimeSpan.FromSeconds(secs))

@@ -318,7 +318,7 @@ public partial class MainWindow
         if (_navKind == "playlist")
         {
             var pl = _playlists.FirstOrDefault(p => p.Name == _navTitle);
-            if (pl != null)
+            if (pl.Id != null)
             {
                 var visiblePaths = _visible.Select(t => t.Path).ToList();
                 var restPaths = pl.Paths

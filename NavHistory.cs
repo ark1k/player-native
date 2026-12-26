@@ -111,12 +111,13 @@ public partial class MainWindow
     private string? ResolveCurrentPlaylistId()
     {
         var byName = _playlists.Where(p => p.Name == _navTitle).ToList();
-        if (byName.Count <= 1) return byName.FirstOrDefault()?.Id;
+        if (byName.Count == 0) return null;
+        if (byName.Count == 1) return byName[0].Id;
         if (_navOrder != null)
         {
             var exact = byName.FirstOrDefault(
                 p => p.Paths.SequenceEqual(_navOrder));
-            if (exact != null) return exact.Id;
+            if (exact.Id != null) return exact.Id;
         }
         return byName[0].Id;
     }
@@ -226,11 +227,12 @@ public partial class MainWindow
             {
                 // Id 優先（改名都去得返啱嗰個），冇 Id 先用名；
                 // 清單俾人刪走就退返全部歌曲（照舊版）
-                var pl = (st.PlaylistId != null
-                        ? _playlists.FirstOrDefault(p => p.Id == st.PlaylistId)
-                        : null)
-                    ?? _playlists.FirstOrDefault(p => p.Name == title);
-                if (pl == null)
+                var pl = st.PlaylistId != null
+                    ? _playlists.FirstOrDefault(p => p.Id == st.PlaylistId)
+                    : default;
+                if (pl.Id == null)
+                    pl = _playlists.FirstOrDefault(p => p.Name == title);
+                if (pl.Id == null)
                 {
                     kind = "all";
                     title = "全部歌曲";
