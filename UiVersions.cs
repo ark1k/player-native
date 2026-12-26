@@ -88,7 +88,11 @@ public partial class MainWindow
         if (SettingsExtraPanel.Children.Count > 0) BuildCategorizedSettings();
         SyncNowPlayingPanel(animate: false);
         HookScrollbarMotion();
-        RefreshOverhaulBackground();
+        // 轉 UI 即刻重套外觀：ui_V2 拎走自訂背景用返 XP 底色，
+        // 返 ui_V1 還原自訂背景。啟動早期（InitUiVersions，
+        // _batch20Ready 未真）建構子尾會再叫一次，唔使喺度叫。
+        if (_batch20Ready) ApplyAppearanceSettings();
+        else RefreshOverhaulBackground();
     }
 
     private void ApplyXpPalette()

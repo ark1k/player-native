@@ -27,6 +27,7 @@ public partial class MainWindow
     private int _xpLyricGen;
     private readonly Dictionary<string, Color?> _coverAccentCache = new();
     private int _playerAccentGen;
+    private ControlTemplate? _modernPlayTemplate;
 
     private static Color C(string hex)
         => (Color)ColorConverter.ConvertFromString(hex);
@@ -55,6 +56,26 @@ public partial class MainWindow
         g.GradientStops.Add(new GradientStop(Colors.White, 0));
         g.GradientStops.Add(new GradientStop(C("#D7E1EE"), 0.55));
         g.GradientStops.Add(new GradientStop(C("#AEBFD4"), 1));
+        g.Freeze();
+        return g;
+    }
+    // 舊版 ui-v3 .ctl-btn.active：淺藍漸變底（隨機/循環開住嗰陣）
+    private static LinearGradientBrush XpActiveMetal()
+        => Grad(("#BFE0FF", 0), ("#6FA8DC", 1));
+    // 播放掣橢圓金屬（舊版 radial ellipse，唔係藍色 orb）
+    private static RadialGradientBrush MetalPlay()
+    {
+        var g = new RadialGradientBrush
+        {
+            Center = new Point(0.34, 0.24),
+            GradientOrigin = new Point(0.34, 0.24),
+            RadiusX = 0.9,
+            RadiusY = 0.9,
+        };
+        g.GradientStops.Add(new GradientStop(Colors.White, 0));
+        g.GradientStops.Add(new GradientStop(C("#E6EEF7"), 0.42));
+        g.GradientStops.Add(new GradientStop(C("#B9C9DC"), 0.78));
+        g.GradientStops.Add(new GradientStop(C("#93A9C2"), 1));
         g.Freeze();
         return g;
     }
@@ -123,6 +144,7 @@ public partial class MainWindow
         // 銀藍側欄＋深藍清單面板（主區 scoped 資源，白字唔影響側欄/設定）
         SidebarPanel.Background = Grad(("#F2F6FB", 0), ("#C3D2E3", 1));
         SidebarPanel.BorderBrush = B("#7D95B2");
+        SidebarPanel.CornerRadius = new CornerRadius(0); // XP 直角
         MainPanel.Background = Grad(("#1D4E89", 0), ("#123A6B", 0.55), ("#0B2A52", 1));
         MainPanel.Margin = new Thickness(10, 10, 10, 10);
         SetPanelScope(MainPanel);
@@ -134,6 +156,7 @@ public partial class MainWindow
         FullscreenPanel.Background = Grad(("#E8EFF7", 0), ("#B9C9DC", 0.55), ("#93A9C2", 1));
         QueueTitleText.Text = "正在播放清單";
         NowPanel.Background = Grad(("#1D4E89", 0), ("#0B2A52", 1));
+        NowPanel.CornerRadius = new CornerRadius(0); // XP 直角
         SetPanelScope(NowPanel);
 
         // 底欄銀藍金屬＋綠色 LCD＋圓形金屬掣
@@ -153,18 +176,31 @@ public partial class MainWindow
         NowCoverBorder.Width = 46; // 舊版底欄封面 52／XP 原本 40 中間值
         NowCoverBorder.Height = 46;
         NowCoverBorder.CornerRadius = new CornerRadius(3);
+        // 底欄 WMP 金屬圓掣＋舊版線條圖示：真圓模板（預設模板
+        // 圓角 10 又唔綁邊框，之前係圓角方形金屬嚿，好核突），
+        // 圖示色照舊版 #245EDB，播放掣橢圓金屬配 #17365D。
+        var metalRound = (Style)FindResource("XpMetalRoundButton");
         foreach (var b in new[]
                  {
                      ShuffleButton, PrevButton, NextButton, RepeatButton,
                      LyricsButton, QueueButton, VisualiserButton, MiniButton,
-                     FullscreenButton, NowHeartButton,
+                     FullscreenButton, MuteButton, NowHeartButton,
                  })
         {
+            b.Style = metalRound;
             b.Background = Metal();
-            b.Foreground = B("#17365D");
+            b.Foreground = B("#245EDB");
             b.BorderBrush = B("#7D95B2");
             b.BorderThickness = new Thickness(1);
         }
+        _modernPlayTemplate ??= PlayButton.Template;
+        PlayButton.Template =
+            (ControlTemplate)FindResource("XpMetalPlayTemplate");
+        PlayButton.Width = 44;
+        PlayButton.Height = 40;
+        PlayButton.Margin = new Thickness(8, 0, 8, 0);
+        PlayButton.BorderBrush = B("#7D95B2");
+        PlayButton.BorderThickness = new Thickness(1);
         TimeCurText.Foreground = B("#1C2F4A");
         TimeDurText.Foreground = B("#1C2F4A");
         TimeCurText.FontFamily = new FontFamily("Courier New");
@@ -173,6 +209,10 @@ public partial class MainWindow
         SeekFill.Height = 5;
         StyleXpTabs();
         SyncXpNowInfo();
+        // 上面覆寫咗隨機/循環/心形前景色，套返 active 狀態
+        UpdateShuffleRepeatButtons();
+        UpdateNowHeart();
+        RefreshPlayerAccent();
     }
 
     private static void StyleXpCaptionButton(Button b, Brush bg)
@@ -229,6 +269,7 @@ public partial class MainWindow
         }
         SidebarPanel.SetResourceReference(Border.BackgroundProperty, "SideBrush");
         SidebarPanel.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+        SidebarPanel.CornerRadius = new CornerRadius(0, 8, 0, 0);
         MainPanel.Background = Brushes.Transparent;
         MainPanel.Margin = new Thickness(0);
         MainPanel.Resources.Clear();
@@ -240,6 +281,7 @@ public partial class MainWindow
         FullscreenPanel.SetResourceReference(Border.BackgroundProperty, "BaseBrush");
         QueueTitleText.Text = "佇列";
         NowPanel.SetResourceReference(Border.BackgroundProperty, "SideBrush");
+        NowPanel.CornerRadius = new CornerRadius(8, 0, 0, 0);
         BottomBar.SetResourceReference(Border.BackgroundProperty, "SideBrush");
         BottomBar.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
         NowPlayingArea.Background = NowPlayingHoverBrush;
@@ -262,9 +304,10 @@ public partial class MainWindow
                  {
                      ShuffleButton, PrevButton, NextButton, RepeatButton,
                      LyricsButton, QueueButton, VisualiserButton, MiniButton,
-                     FullscreenButton, NowHeartButton,
+                     FullscreenButton, MuteButton, NowHeartButton,
                  })
         {
+            b.ClearValue(Button.StyleProperty);
             b.ClearValue(Button.BackgroundProperty);
             b.ClearValue(Button.ForegroundProperty);
             b.ClearValue(Button.BorderBrushProperty);
@@ -274,6 +317,13 @@ public partial class MainWindow
         TimeDurText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
         TimeCurText.ClearValue(TextBlock.FontFamilyProperty);
         TimeDurText.ClearValue(TextBlock.FontFamilyProperty);
+        if (_modernPlayTemplate != null)
+            PlayButton.Template = _modernPlayTemplate;
+        PlayButton.Width = 36;
+        PlayButton.Height = 36;
+        PlayButton.Margin = new Thickness(10, 0, 10, 0);
+        PlayButton.ClearValue(Button.BorderBrushProperty);
+        PlayButton.BorderThickness = new Thickness(0);
         PlayButton.ClearValue(Button.BackgroundProperty);
         PlayButton.SetResourceReference(Button.BackgroundProperty, "PlayerAccentBrush");
     }
@@ -601,7 +651,7 @@ public partial class MainWindow
         // XP 播放掣平時銀色金屬，跟封面嗰陣先用封面色
         if (_uiVersion == 2 && !(_fullscreen && CoverAccentEnabled))
         {
-            PlayButton.Background = Metal();
+            PlayButton.Background = MetalPlay();
             PlayIcon.Fill = B("#17365D");
             PauseIcon.Fill = B("#17365D");
         }

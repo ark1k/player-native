@@ -1020,8 +1020,10 @@ public partial class MainWindow
         AppSettings.Set("bgMode", "image");
         AppSettings.Set("bgImage", dlg.FileName);
         ApplyAppearanceSettings(); // 揀完即生效，唔等 watcher 去抖
-        StatusText.Text = Appearance.LastError.Length > 0
-            ? Appearance.LastError : "自訂背景已套用";
+        StatusText.Text = _uiVersion == 2
+            ? "自訂背景已儲存（ui_V2 唔顯示，返 ui_V1 先顯示）"
+            : Appearance.LastError.Length > 0
+                ? Appearance.LastError : "自訂背景已套用";
     }
 
     private void PickAppIcon()
@@ -1038,19 +1040,34 @@ public partial class MainWindow
     internal void ApplyAppearanceSettings()
     {
         AppearanceSettings settings = Appearance.Reload();
+        bool xp = _uiVersion == 2;
         // 先還原主題底先再覆寫：清除自訂背景/主色嗰陣先返得去主題，
-        // 唔會留住舊圖/舊色（舊版清除冇反應根源）。ui_V2 再疊 XP 配色，
-        // 自訂背景/主色先喺最面（用戶明確設定贏過年代配色）。
+        // 唔會留住舊圖/舊色（舊版清除冇反應根源）。ui_V2 再疊 XP 配色。
         Themes.Apply(_theme, save: false);
-        if (_uiVersion == 2) ApplyXpPalette();
-        Appearance.ApplyAll(this, RootGrid, _theme, settings);
-        bool customBg =
-            (settings.Mode == BackgroundMode.Image
+        if (xp) ApplyXpPalette();
+        // ui_V2 唔顯示自訂背景（圖/純色/窗口材質都唔透），保留 XP
+        // 原本底色；存低嘅設定唔郁，返 ui_V1 即刻照顯示。主色/圖標
+        // 照舊跟設定，淨係背景層改行主題（XP BaseBrush）。
+        AppearanceSettings effective = xp
+            ? new AppearanceSettings
+            {
+                Mode = BackgroundMode.Theme,
+                BackgroundOpacity = 1,
+                Material = WindowMaterial.None,
+                AccentColorHex = settings.AccentColorHex,
+                AccentFromCover = settings.AccentFromCover,
+                CustomIconPath = settings.CustomIconPath,
+                Discord = settings.Discord,
+            }
+            : settings;
+        Appearance.ApplyAll(this, RootGrid, _theme, effective);
+        bool customBg = !xp &&
+            ((settings.Mode == BackgroundMode.Image
                 && settings.BackgroundImagePath.Trim().Length > 0
                 && File.Exists(settings.BackgroundImagePath.Trim()))
             || (settings.Mode == BackgroundMode.SolidColor
                 && Appearance.TryParseColor(
-                    settings.BackgroundColorHex, out _));
+                    settings.BackgroundColorHex, out _)));
         // 磨砂玻璃：面板半透明透出背景（WPF 冇 backdrop-filter，
         // 背景層本身已模糊，效果接近；冇自訂背景嗰陣透出主題底）。
         double scale = Math.Clamp(AppSettings.GetDouble("uiScale", 1.0), 0.8, 1.4);
@@ -1060,14 +1077,33 @@ public partial class MainWindow
         RefreshOverhaulBackground();
         // 磨砂/自訂背景半透明最後套，唔俾 RefreshOverhaulBackground
         // 嘅側欄底色覆寫返（之前磨砂開咗都冇反應根源之一）。
-        ApplyPanelTranslucency(customBg || FrostedGlassEnabled);
+        // ui_V2 連磨砂半透明都唔套，唔好透出自訂背景/整走 XP 樣；
+        // 半透明還原嗰步會將側欄/底欄等寫返資源色，最後重套
+        // StyleXpChrome 先至係 XP 銀藍漸變原本樣。
+        ApplyPanelTranslucency(customBg || (!xp && FrostedGlassEnabled));
+        if (xp) StyleXpChrome();
     }
 
-    // 背景層喺 RootGrid 最底，主清單區透明透到；側欄/底欄/歌詞/佇列/
-    // 設定面板係不透明 Side/Base 色，會遮住背景。自訂背景開住嗰陣將
-    // 呢啲面板轉半透明（保留主題色調、透出背景），清除即還原資源引用。
+    // 背景層喺 RootGrid 最底，主清單區透明透到；側欄/底欄/歌詞/佇列
+    // 係不透明 Side 色，會遮住背景。自訂背景開住嗰陣將呢啲面板轉
+    // 半透明（保留主題色調、透出背景），清除即還原資源引用。
+    // 設定頁例外：佢疊喺歌單上面，半透明會睇穿後面歌名/封面，
+    // 文字同控件全部糊埋一齊。無論磨砂定自訂背景，設定面板同
+    // 分類卡永遠用不透明主題底色，磨砂效果只套其他面板。
     private void ApplyPanelTranslucency(bool customBg)
     {
+        SettingsPanel.SetResourceReference(
+            Border.BackgroundProperty, "BaseBrush");
+        foreach (Border card in new[]
+        {
+            SettingsCatLibrary, SettingsCatPlaylists, SettingsCatPlayback,
+            SettingsCatLyrics, SettingsCatAppearance, SettingsCatAudio,
+            SettingsCatDiscord, SettingsCatPerformance,
+            SettingsCatDiagnostics,
+        })
+            card.SetResourceReference(
+                Border.BackgroundProperty, "SideBrush");
+
         // 磨砂要明顯：之前 alpha 0xC8（78% 不透明）透出嚟嘅又係
         // 同色主題底，肉眼等於冇開。磨砂用 55% 不透明，透出
         // 漸變光暈/自訂背景；淨自訂背景維持 78% 保文字清晰。
@@ -1080,17 +1116,6 @@ public partial class MainWindow
             (NowPanel, "SideBrush", _theme.Side),
             (QueuePanel, "SideBrush", _theme.Side),
             (BottomBar, "SideBrush", _theme.Side),
-            (SettingsPanel, "BaseBrush", _theme.Base),
-            // 設定分類卡本身不透明會遮住磨砂，一齊半透明
-            (SettingsCatLibrary, "SideBrush", _theme.Side),
-            (SettingsCatPlaylists, "SideBrush", _theme.Side),
-            (SettingsCatPlayback, "SideBrush", _theme.Side),
-            (SettingsCatLyrics, "SideBrush", _theme.Side),
-            (SettingsCatAppearance, "SideBrush", _theme.Side),
-            (SettingsCatAudio, "SideBrush", _theme.Side),
-            (SettingsCatDiscord, "SideBrush", _theme.Side),
-            (SettingsCatPerformance, "SideBrush", _theme.Side),
-            (SettingsCatDiagnostics, "SideBrush", _theme.Side),
         };
         foreach (var (panel, resource, hex) in panels)
         {

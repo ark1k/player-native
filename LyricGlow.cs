@@ -219,12 +219,13 @@ public partial class MainWindow
     private StackPanel BuildGlowPreview()
     {
         var panel = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
-        panel.Children.Add(new TextBlock
+        var glowCaption = new TextBlock
         {
             Text = "光暈預覽（調整上面四項即時預覽）",
             FontSize = 13, Margin = new Thickness(0, 0, 0, 6),
-            Foreground = (Brush)FindResource("MutedBrush"),
-        });
+        };
+        glowCaption.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        panel.Children.Add(glowCaption);
         _glowPreview = new Grid
         {
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -262,11 +263,12 @@ public partial class MainWindow
         Action? onChanged = null)
     {
         var panel = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
-        panel.Children.Add(new TextBlock
+        var selectCaption = new TextBlock
         {
-            Text = label, FontSize = 13, Margin = new Thickness(0, 0, 0, 6),
-            Foreground = (Brush)FindResource("MutedBrush"),
-        });
+            Text = label, FontSize = 13.5, Margin = new Thickness(0, 0, 0, 6),
+        };
+        selectCaption.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
+        panel.Children.Add(selectCaption);
         var box = new ComboBox { FontSize = 13, Padding = new Thickness(10, 7, 10, 7) };
         string current = AppSettings.Get(key) ?? def;
         foreach ((string value, string text) in options)

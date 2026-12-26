@@ -55,7 +55,7 @@
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="Thumb">
                                                 <Border x:Name="ThumbBd" CornerRadius="4"
-                                                        Margin="3,2,3,2" Opacity="0.55"
+                                                        Margin="4,2,4,2" Opacity="0.5"
                                                         Background="{DynamicResource MutedBrush}"/>
                                                 <ControlTemplate.Triggers>
                                                     <Trigger Property="IsMouseOver" Value="True">
@@ -79,11 +79,11 @@
                                                             <BeginStoryboard>
                                                                 <Storyboard>
                                                                     <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
-                                                                                        To="3,2,3,2" Duration="0:0:0.24">
+                                                                                        To="4,2,4,2" Duration="0:0:0.24">
                                                                         <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
                                                                     </ThicknessAnimation>
                                                                     <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
-                                                                                     To="0.55" Duration="0:0:0.24"/>
+                                                                                     To="0.5" Duration="0:0:0.24"/>
                                                                 </Storyboard>
                                                             </BeginStoryboard>
                                                         </Trigger.ExitActions>
@@ -96,7 +96,7 @@
                                                                 <Storyboard>
                                                                     <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
                                                                         <SplineThicknessKeyFrame KeyTime="0:0:0.14" Value="0,2,0,2" KeySpline="0.16,1 0.3,1"/>
-                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.26" Value="0.5,2,0.5,2" KeySpline="0.25,0.8 0.35,1"/>
+                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.26" Value="0,2,0,2" KeySpline="0.25,0.8 0.35,1"/>
                                                                     </ThicknessAnimationUsingKeyFrames>
                                                                     <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
                                                                                      To="0.95" Duration="0:0:0.15"/>
@@ -208,7 +208,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.23" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.24" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -303,17 +303,20 @@
         </Border>
 
         <!-- 左側欄：照預覽（音樂庫導覽、專輯列表、配色圓點、設定） -->
+        <!-- 右上角少少圓角（8px）：主區左上角跟住圓，唔好太圓；
+             ui_V2 XP 由 StyleXpChrome 蓋返直角 -->
         <Border x:Name="SidebarPanel" Grid.Column="0" Grid.Row="2" Background="{DynamicResource SideBrush}"
-                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0"
+                CornerRadius="0,8,0,0">
             <DockPanel Margin="16,16,12,14">
                 <StackPanel DockPanel.Dock="Bottom">
-                    <TextBlock Text="配色" FontSize="11" Margin="4,0,0,8" Foreground="{DynamicResource FaintBrush}"/>
-                    <StackPanel x:Name="ThemeDotsPanel" Orientation="Horizontal" Margin="4,0,0,8"/>
-                    <TextBlock x:Name="ThemeNameText" Text="炭灰陶土（預設）" FontSize="12" Margin="4,0,0,12"
+                    <TextBlock Text="配色" FontSize="11" Margin="0,0,0,8" Foreground="{DynamicResource FaintBrush}"/>
+                    <StackPanel x:Name="ThemeDotsPanel" Orientation="Horizontal" Margin="0,0,0,8"/>
+                    <TextBlock x:Name="ThemeNameText" Text="炭灰陶土（預設）" FontSize="12" Margin="0,0,0,12"
                                Foreground="{DynamicResource MutedBrush}"/>
                     <Button x:Name="UpdateButton" Click="UpdateButton_Click" Content="檢查更新" FontSize="13.5"
                             Height="38" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"/>
-                    <TextBlock x:Name="UpdateStatusText" FontSize="11" Margin="4,6,0,0"
+                    <TextBlock x:Name="UpdateStatusText" FontSize="11" Margin="0,6,0,0"
                                Foreground="{DynamicResource FaintBrush}" TextWrapping="Wrap"/>
                 </StackPanel>
                 <Grid>
@@ -354,7 +357,7 @@
                              SelectionChanged="AlbumNavList_SelectionChanged">
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
-                                <Setter Property="Padding" Value="6,5"/>
+                                <Setter Property="Padding" Value="0,5"/>
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                                 <Setter Property="Template">
                                     <Setter.Value>
@@ -498,6 +501,9 @@
             <Grid>
                 <!-- 專輯分組：照預覽逐個專輯區塊（大封面左、曲目右） -->
                 <ListBox x:Name="AlbumList" Background="Transparent" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Visible"
+                         PreviewMouseLeftButtonDown="AlbumList_PreviewMouseLeftButtonDown"
+                         PreviewMouseMove="AlbumList_PreviewMouseMove"
+                         PreviewMouseLeftButtonUp="AlbumList_PreviewMouseLeftButtonUp"
                          Foreground="{DynamicResource TextBrush}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
@@ -801,19 +807,18 @@
                     </Grid>
                     <TextBlock Text="分類橫排，選擇分類只顯示該類設定。" FontSize="12.5" Margin="0,4,0,14"
                                Foreground="{DynamicResource MutedBrush}"/>
-                    <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
-                    <StackPanel x:Name="SettingsCatBar" Orientation="Horizontal">
-                        <Button Tag="library" Content="音樂庫" Height="38" Padding="16,0" FontSize="13.5" Margin="0,0,8,8" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
-                        <Button Tag="playlists" Content="播放清單" Height="38" Padding="16,0" FontSize="13.5" Margin="0,0,8,8" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
-                        <Button Tag="playback" Content="播放" Height="38" Padding="16,0" FontSize="13.5" Margin="0,0,8,8" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
-                        <Button Tag="lyrics" Content="歌詞" Height="38" Padding="16,0" FontSize="13.5" Margin="0,0,8,8" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
-                        <Button Tag="appearance" Content="外觀" Height="38" Padding="16,0" FontSize="13.5" Margin="0,0,8,8" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
-                        <Button Tag="audio" Content="音訊" Height="38" Padding="16,0" FontSize="13.5" Margin="0,0,8,8" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
-                        <Button Tag="discord" Content="Discord" Height="38" Padding="16,0" FontSize="13.5" Margin="0,0,8,8" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
-                        <Button Tag="performance" Content="效能" Height="38" Padding="16,0" FontSize="13.5" Margin="0,0,8,8" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
-                        <Button Tag="diagnostics" Content="診斷" Height="38" Padding="16,0" FontSize="13.5" Margin="0,0,8,8" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
-                    </StackPanel>
-                    </ScrollViewer>
+                    <!-- 分類掣拉橫均分成行闊度、大粒啲字唔迫（九格均分） -->
+                    <UniformGrid x:Name="SettingsCatBar" Rows="1">
+                        <Button Tag="library" Content="音樂庫" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
+                        <Button Tag="playlists" Content="播放清單" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
+                        <Button Tag="playback" Content="播放" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
+                        <Button Tag="lyrics" Content="歌詞" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
+                        <Button Tag="appearance" Content="外觀" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
+                        <Button Tag="audio" Content="音訊" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
+                        <Button Tag="discord" Content="Discord" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
+                        <Button Tag="performance" Content="效能" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
+                        <Button Tag="diagnostics" Content="診斷" Height="46" Padding="10,0" FontSize="15" Margin="0,0,0,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
+                    </UniformGrid>
                     <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,2,0,16"/>
                 </StackPanel>
                 <ScrollViewer x:Name="SettingsScrollViewer" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
@@ -950,8 +955,11 @@
         </Border>
         <!-- 右邊正在播放面板：照預覽（大封面、歌名、歌詞、格式標籤）；
              收起/展開用底欄「歌詞」掣（原本做法，唔改） -->
+        <!-- 左上角少少圓角（8px）同主區左邊對稱，唔好太圓；
+             ui_V2 XP 由 StyleXpChrome 蓋返直角 -->
         <Border x:Name="NowPanel" Grid.Column="2" Grid.Row="2" Background="{DynamicResource SideBrush}"
-                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0">
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0"
+                CornerRadius="8,0,0,0">
             <DockPanel Margin="22,16,22,16">
                 <StackPanel DockPanel.Dock="Top">
                     <TextBlock Text="正在播放" FontSize="12" HorizontalAlignment="Center"
@@ -983,7 +991,7 @@
 <!-- 編輯/重新搜尋/偏移留返全螢幕歌詞頁，右面板唔放 -->
                 </StackPanel>
                 <ListBox x:Name="LyricsList" Background="Transparent" BorderThickness="0"
-                         MouseLeftButtonUp="LyricsList_MouseLeftButtonUp" ToolTip="點按歌詞行跳至該句"
+                         MouseLeftButtonUp="LyricsList_MouseLeftButtonUp"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          ScrollViewer.VerticalScrollBarVisibility="Hidden"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
@@ -1146,8 +1154,8 @@
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="16,0" MaxWidth="720" HorizontalAlignment="Stretch">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                         <Button x:Name="ShuffleButton" Width="32" Height="32"
-                                Click="ShuffleButton_Click" ToolTip="隨機播放：關"><Path Data="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="20" Height="20" Stretch="Uniform"/></Button>
-                        <Button x:Name="PrevButton" Width="32" Height="32" Click="PrevButton_Click" ToolTip="上一首"><Path Data="M6 5v14M18 5l-9 7 9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="21" Height="21" Stretch="Uniform"/></Button>
+                                Click="ShuffleButton_Click" ToolTip="隨機播放：關"><Path Data="M2 18h4l10-12h4M18 4l2 2-2 2M2 6h4l2.5 3M13.5 15L16 18h4M18 16l2 2-2 2" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="20" Height="20" Stretch="Uniform"/></Button>
+                        <Button x:Name="PrevButton" Width="32" Height="32" Click="PrevButton_Click" ToolTip="上一首"><Path Data="M19 20L9 12L19 4Z M5 5h2.4v14H5Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Width="20" Height="20" Stretch="Uniform"/></Button>
                         <Button x:Name="PlayButton" Width="36" Height="36" Margin="10,0"
                                 Background="{DynamicResource PlayerAccentBrush}" Foreground="{DynamicResource PlayerOnAccentBrush}"
                                 Click="PlayButton_Click" ToolTip="播放／暫停">
@@ -1166,7 +1174,7 @@
                                 </ControlTemplate>
                             </Button.Template>
                         </Button>
-                        <Button x:Name="NextButton" Width="32" Height="32" Click="NextButton_Click" ToolTip="下一首"><Path Data="M18 5v14M6 5l9 7-9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="21" Height="21" Stretch="Uniform"/></Button>
+                        <Button x:Name="NextButton" Width="32" Height="32" Click="NextButton_Click" ToolTip="下一首"><Path Data="M5 4l10 8-10 8Z M16.6 5H19v14h-2.4Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Width="20" Height="20" Stretch="Uniform"/></Button>
                         <Button x:Name="RepeatButton" Width="32" Height="32"
                                 Click="RepeatButton_Click" ToolTip="循環：關"><Grid><Path Data="M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="20" Height="20" Stretch="Uniform"/><TextBlock x:Name="RepeatOneBadge" Text="1" FontSize="10" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}"/></Grid></Button>
                     </StackPanel>
@@ -1199,14 +1207,14 @@
                             Click="LyricsButton_Click"
                             ToolTip="歌詞：顯示／隱藏右邊正在播放面板">
                         <Path Data="M12,2 A3,3 0 0 0 9,5 L9,12 A3,3 0 0 0 15,12 L15,5 A3,3 0 0 0 12,2 M19,10 L19,12 A7,7 0 0 1 5,12 L5,10 M12,19 L12,22"
-                              Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.8"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"
                               Width="21" Height="21" Stretch="Uniform"/>
                     </Button>
                     <Button x:Name="QueueButton" Width="32" Height="32" Margin="4,0,0,0"
                             Click="QueueButton_Click" ToolTip="佇列（接下來播放）">
                         <Path Data="M8,6 L21,6 M8,12 L21,12 M8,18 L21,18 M3,6 L3.01,6 M3,12 L3.01,12 M3,18 L3.01,18"
-                              Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.8"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"
                               Width="21" Height="21" Stretch="Uniform"/>
                     </Button>
@@ -1214,15 +1222,19 @@
                             Margin="8,0,0,0" Visibility="Collapsed" Click="VisualiserButton_Click" ToolTip="視覺效果（ui_V2）"><Path Data="M5 10v4M10 6v12M15 8v8M20 11v2" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="20" Height="20" Stretch="Uniform"/></Button>
                     <Button x:Name="MiniButton" Width="32" Height="32"
                             Margin="4,0,0,0" Click="MiniButton_Click" ToolTip="迷你播放器">
-                        <Path Data="M4,5 L20,5 L20,19 L4,19 Z M13.5,13.5 L17.5,13.5 L17.5,16.5 L13.5,16.5 Z"
-                              Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.8"
-                              StrokeLineJoin="Round" Fill="Transparent"
-                              Width="21" Height="21" Stretch="Uniform"/>
+                        <Grid Width="21" Height="21">
+                            <Path Data="M5,4 L19,4 A3,3 0 0 1 22,7 L22,17 A3,3 0 0 1 19,20 L5,20 A3,3 0 0 1 2,17 L2,7 A3,3 0 0 1 5,4 Z"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2"
+                                  StrokeLineJoin="Round" Fill="Transparent" Stretch="Uniform"/>
+                            <Path Data="M12.5,12 L19,12 L19,17 L12.5,17 Z"
+                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  Stretch="Uniform"/>
+                        </Grid>
                     </Button>
                     <Button x:Name="FullscreenButton" Width="32" Height="32"
                             Margin="4,0,0,0" Click="FullscreenButton_Click" ToolTip="全螢幕播放（Esc 退出）">
                         <Path x:Name="FullscreenChevron" Data="M18,15 L12,9 L6,15"
-                              Stroke="{DynamicResource MutedBrush}" StrokeThickness="2"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2.2"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"
                               Width="21" Height="21" Stretch="Uniform"
@@ -1233,8 +1245,14 @@
                     <Button x:Name="MuteButton" Width="32" Height="32" Margin="8,0,2,0" VerticalAlignment="Center"
                             Click="MuteButton_Click" ToolTip="靜音">
                         <Grid>
-                            <Path x:Name="MuteVolIcon" Data="M11 5L6 9H3v6h3l5 4Z M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="19" Height="19" Stretch="Uniform"/>
-                            <Path x:Name="MuteOffIcon" Visibility="Collapsed" Data="M11 5L6 9H3v6h3l5 4Z M22 9l-6 6M16 9l6 6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="19" Height="19" Stretch="Uniform"/>
+                            <Grid x:Name="MuteVolIcon" Width="20" Height="20">
+                                <Path Data="M11 5L6 9H2v6h4l5 4Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Stretch="Uniform"/>
+                                <Path Data="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9.4 9.4 0 0 1 0 13" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" Stretch="Uniform"/>
+                            </Grid>
+                            <Grid x:Name="MuteOffIcon" Visibility="Collapsed" Width="20" Height="20">
+                                <Path Data="M11 5L6 9H2v6h4l5 4Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Stretch="Uniform"/>
+                                <Path Data="M22 9l-6 6M16 9l6 6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" Stretch="Uniform"/>
+                            </Grid>
                         </Grid>
                     </Button>
                     <Slider x:Name="VolumeSlider" Style="{StaticResource FlatSliderMuted}" Width="96"
@@ -1324,7 +1342,7 @@
                             </StackPanel>
                         </StackPanel>
                         <ListBox x:Name="FsLyricsList" Grid.Column="1" Background="Transparent" BorderThickness="0"
-                                 MouseLeftButtonUp="LyricsList_MouseLeftButtonUp" ToolTip="點按歌詞行跳至該句"
+                                 MouseLeftButtonUp="LyricsList_MouseLeftButtonUp"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  ScrollViewer.VerticalScrollBarVisibility="Hidden"
                                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"

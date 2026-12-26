@@ -187,9 +187,9 @@ public partial class MainWindow
         var cb = new CheckBox
         {
             Content = label, FontSize = 14, Margin = new Thickness(0, 12, 0, 0),
-            Foreground = (Brush)FindResource("TextBrush"),
             IsChecked = AppSettings.Get(key) is string v ? v == "1" : def,
         };
+        cb.SetResourceReference(CheckBox.ForegroundProperty, "TextBrush");
         cb.Click += (_, _) => AppSettings.Set(key, cb.IsChecked == true ? "1" : "0");
         return cb;
     }
@@ -209,7 +209,7 @@ public partial class MainWindow
             ToolTip = "回復預設值",
         };
         b.SetResourceReference(Button.BackgroundProperty, "InputBrush");
-        b.SetResourceReference(Button.ForegroundProperty, "FaintBrush");
+        b.SetResourceReference(Button.ForegroundProperty, "SubBrush");
         b.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
         b.BorderThickness = new Thickness(1);
         b.Click += (_, _) => act();
@@ -221,16 +221,14 @@ public partial class MainWindow
     {
         var panel = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
         var grid = new Grid();
-        grid.Children.Add(new TextBlock
-        {
-            Text = label, FontSize = 14,
-            Foreground = (Brush)FindResource("TextBrush"),
-        });
+        var name = new TextBlock { Text = label, FontSize = 14 };
+        name.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
+        grid.Children.Add(name);
         var val = new TextBlock
         {
             FontSize = 13, HorizontalAlignment = HorizontalAlignment.Right,
-            Foreground = (Brush)FindResource("SubBrush"),
         };
+        val.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
         grid.Children.Add(val);
         // 步進：倍率 1%、秒 0.1 秒、其餘 1
         double step = unit == "×" ? 0.01 : unit.Contains('秒') ? 0.1 : 1;
@@ -266,11 +264,12 @@ public partial class MainWindow
         Action? onChanged = null)
     {
         var panel = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
-        panel.Children.Add(new TextBlock
+        var caption = new TextBlock
         {
-            Text = label, FontSize = 13, Margin = new Thickness(0, 0, 0, 6),
-            Foreground = (Brush)FindResource("SubBrush"),
-        });
+            Text = label, FontSize = 13.5, Margin = new Thickness(0, 0, 0, 6),
+        };
+        caption.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
+        panel.Children.Add(caption);
         var box = new TextBox
         {
             Text = AppSettings.Get(key) ?? def, FontSize = 13.5,
@@ -300,7 +299,11 @@ public partial class MainWindow
             Content = label, FontSize = 13.5, Height = 38,
             Padding = new Thickness(14, 0, 14, 0),
             Margin = new Thickness(0, 12, 8, 0), HorizontalAlignment = HorizontalAlignment.Left,
+            BorderThickness = new Thickness(1),
         };
+        b.SetResourceReference(Button.BackgroundProperty, "InputBrush");
+        b.SetResourceReference(Button.ForegroundProperty, "TextBrush");
+        b.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
         b.Click += (_, _) => act();
         return b;
     }
@@ -337,10 +340,12 @@ public partial class MainWindow
             if (child is not Button b) continue;
             bool active = (b.Tag as string) == cat;
             b.SetResourceReference(Button.BackgroundProperty,
-                active ? "AccentBrush" : "InputBrush");
+                active ? "AccentBrush" : "SelectedBrush");
             b.SetResourceReference(Button.ForegroundProperty,
-                active ? "OnAccentBrush" : "SubBrush");
-            b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+                active ? "OnAccentBrush" : "TextBrush");
+            b.SetResourceReference(Button.BorderBrushProperty,
+                active ? "AccentBrush" : "BorderBrush");
+            b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Medium;
         }
         SettingsScrollViewer.ScrollToTop();
         var activePanel = panels.FirstOrDefault(p => p.Key == cat).Panel;
@@ -430,8 +435,9 @@ public partial class MainWindow
         _lyricsOffsetLabel = new TextBlock
         {
             FontSize = 13, Margin = new Thickness(0, 16, 0, 0),
-            Foreground = (Brush)FindResource("TextBrush"),
         };
+        _lyricsOffsetLabel.SetResourceReference(
+            TextBlock.ForegroundProperty, "TextBrush");
         lyrics.Children.Add(_lyricsOffsetLabel);
         var offRow = new WrapPanel();
         offRow.Children.Add(SettingButton("偏移 −500 毫秒", () => AdjustCurrentLyricsOffset(-0.5)));
@@ -439,21 +445,22 @@ public partial class MainWindow
         offRow.Children.Add(SettingButton("重設偏移", ResetCurrentLyricsOffset));
         lyrics.Children.Add(offRow);
         RefreshLyricsOffsetLabel();
-        lyrics.Children.Add(new TextBlock
+        var cacheSize = new TextBlock
         {
-            FontSize = 12, Margin = new Thickness(0, 8, 0, 0),
-            Foreground = (Brush)FindResource("MutedBrush"),
+            FontSize = 12.5, Margin = new Thickness(0, 8, 0, 0),
             Text = $"歌詞快取大小：{LyricsCacheSizeText()}",
-        });
+        };
+        cacheSize.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        lyrics.Children.Add(cacheSize);
 
         // 外觀（主題掣＋介面版本喺 XAML 卡入面，喺呢啲之前）
         var bgRow = new WrapPanel();
-        bgRow.Children.Add(SettingButton("自訂背景圖片…", PickBackgroundImage));
+        bgRow.Children.Add(SettingButton("自訂背景圖片（ui_V1）…", PickBackgroundImage));
         bgRow.Children.Add(SettingButton("清除背景圖片", () =>
         { AppSettings.Set("bgImage", ""); ApplyAppearanceSettings(); }));
         bgRow.Children.Add(SettingButton("自訂程式圖標…", PickAppIcon));
         appearance.Children.Add(bgRow);
-        appearance.Children.Add(SettingText("bgColor", "背景純色（#RRGGBB，留空跟主題）"));
+        appearance.Children.Add(SettingText("bgColor", "背景純色（ui_V1，#RRGGBB，留空跟主題）"));
         appearance.Children.Add(SettingSlider("bgDarkness", "背景暗度（自訂背景圖片）", 0, 100, 40, "%"));
         appearance.Children.Add(SettingSlider("bgBlur", "背景模糊（自訂背景圖片）", 0, 60, 24, "px"));
         appearance.Children.Add(SettingText("accentColor", "主色（#RRGGBB，留空跟主題）"));

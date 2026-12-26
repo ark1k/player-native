@@ -1021,13 +1021,26 @@ endlessNewRound = false;
 
     private void UpdateShuffleRepeatButtons()
     {
-        ShuffleButton.SetResourceReference(Button.ForegroundProperty,
-            _shuffle ? "AccentBrush" : "MutedBrush");
+        if (_uiVersion == 2)
+        {
+            // WMP 金屬圓掣 active 樣照舊版：淺藍漸變底＋深藍圖示
+            ShuffleButton.Background = _shuffle ? XpActiveMetal() : Metal();
+            ShuffleButton.Foreground = B(_shuffle ? "#0831D9" : "#245EDB");
+            RepeatButton.Background = _repeatMode > 0 ? XpActiveMetal() : Metal();
+            RepeatButton.Foreground = B(_repeatMode > 0 ? "#0831D9" : "#245EDB");
+        }
+        else
+        {
+            ShuffleButton.ClearValue(Button.BackgroundProperty);
+            RepeatButton.ClearValue(Button.BackgroundProperty);
+            ShuffleButton.SetResourceReference(Button.ForegroundProperty,
+                _shuffle ? "AccentBrush" : "MutedBrush");
+            RepeatButton.SetResourceReference(Button.ForegroundProperty,
+                _repeatMode > 0 ? "AccentBrush" : "MutedBrush");
+        }
         ShuffleButton.ToolTip = _shuffle ? "隨機播放：開" : "隨機播放：關";
         RepeatOneBadge.Visibility = _repeatMode == 2
             ? Visibility.Visible : Visibility.Collapsed;
-        RepeatButton.SetResourceReference(Button.ForegroundProperty,
-            _repeatMode > 0 ? "AccentBrush" : "MutedBrush");
         RepeatButton.ToolTip = _repeatMode switch
         {
             1 => "循環：全部",
@@ -1951,7 +1964,10 @@ endlessNewRound = false;
         bool openingSettings = SettingsPanel.Visibility != Visibility.Visible;
         SettingsPanel.Visibility = SettingsPanel.Visibility == Visibility.Visible
             ? Visibility.Collapsed : Visibility.Visible;
-        if (openingSettings) FadeSlideIn(SettingsPanel, fromY: 10);
+        // 設定頁疊喺歌單上面：淡入唔好由 25% 開始透穿後面，
+        // 近乎不透明起步，保留滑上 motion 就夠。
+        if (openingSettings)
+            FadeSlideIn(SettingsPanel, fromY: 10, fromOpacity: 0.96);
         if (SettingsPanel.Visibility == Visibility.Visible && !_deviceListReady)
         {
             // 裝置枚舉（winmm 逐個裝置查）延到第一次開設定先做，

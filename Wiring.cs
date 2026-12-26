@@ -479,13 +479,8 @@ public partial class MainWindow
     // animations / animSpeed / smoothScroll 之前全部淨存 key。
     private void ApplyAppearanceExtras()
     {
-        // 字體：填咗就用用戶字體（後備跟 UI 版本預設），清空還原。
-        string uiFont = (AppSettings.Get("uiFont") ?? "").Trim();
-        FontFamily = new FontFamily(uiFont.Length > 0
-            ? uiFont + ", Microsoft JhengHei UI, Segoe UI"
-            : _uiVersion == 2
-                ? "Tahoma, Microsoft JhengHei UI"
-                : "Microsoft JhengHei UI, Segoe UI");
+        // 字體統一行 ApplyFontFamily（ui_V2 強制 Tahoma、清空還原
+        // Segoe UI Variable）；呢度再寫一次會蓋走佢，ui_V2 都跟住變。
         // 搜尋欄置中：搜尋框收窄置中，熄返拉滿。
         bool centered = AppSettings.Get("searchCentered") == "1";
         SearchBorder.HorizontalAlignment = centered
@@ -529,7 +524,7 @@ public partial class MainWindow
     private void SpectrumTimer_Tick(object? sender, EventArgs e)
     {
         if (SpectrumCanvas.Visibility != Visibility.Visible
-            || !_lyricsVisible || !IsPlayingState)
+            || NowPanel.Visibility != Visibility.Visible || !IsPlayingState)
             return;
         double w = SpectrumCanvas.ActualWidth;
         double h = SpectrumCanvas.ActualHeight;

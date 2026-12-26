@@ -245,7 +245,7 @@ public partial class MainWindow
 
     // ---------- Motion：transform/opacity only ----------
     private static void FadeSlideIn(FrameworkElement el, double fromY = 8,
-        double ms = 300, double fromX = 0)
+        double ms = 300, double fromX = 0, double fromOpacity = 0.25)
     {
         if (!AnimationsEnabled)
         {
@@ -257,7 +257,7 @@ public partial class MainWindow
         // 唔好俾淡入換走（轉到一半停低）；淨淡入透明度。
         if (el.RenderTransform is TransformGroup)
         {
-            AnimateSpline(el, OpacityProperty, 0.25, 1, ms);
+            AnimateSpline(el, OpacityProperty, fromOpacity, 1, ms);
             return;
         }
         if (el.RenderTransform is not TranslateTransform tt)
@@ -266,7 +266,7 @@ public partial class MainWindow
             el.RenderTransform = tt;
         }
         // 舊版曲線；唔由 0 透明硬閃，輕淡入先順滑
-        AnimateSpline(el, OpacityProperty, 0.25, 1, ms);
+        AnimateSpline(el, OpacityProperty, fromOpacity, 1, ms);
         if (fromY != 0)
             AnimateSpline(tt, TranslateTransform.YProperty, fromY, 0, ms);
         if (fromX != 0)
