@@ -394,18 +394,6 @@ public partial class MainWindow
         HookScrollViewerMotion(PlaylistScrollViewer);
     }
 
-    private static ScrollViewer? FindScrollViewer(DependencyObject root)
-    {
-        if (root is ScrollViewer sv) return sv;
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var hit = FindScrollViewer(
-                VisualTreeHelper.GetChild(root, i));
-            if (hit != null) return hit;
-        }
-        return null;
-    }
-
     private void HookScrollViewerMotion(ScrollViewer? viewer)
     {
         if (viewer == null || viewer.Tag as string == "sbMotion")

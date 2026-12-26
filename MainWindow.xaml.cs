@@ -2091,6 +2091,7 @@ endlessNewRound = false;
 
     private static ScrollViewer? FindScrollViewer(System.Windows.DependencyObject root)
     {
+        if (root is ScrollViewer self) return self;
         for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
         {
             var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
