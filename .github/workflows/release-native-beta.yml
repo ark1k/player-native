@@ -32,27 +32,27 @@ jobs:
       - name: Pack installer
         shell: pwsh
         run: |
-          $version = "0.1.6-beta1"
+          $version = "0.1.7-beta1"
           vpk pack --packId MusicPlayerNative --packVersion $version `
             --packDir publish --mainExe MusicPlayerNative.exe `
             --packTitle "Music Player Native" --outputDir releases
           $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe not produced" }
-          Copy-Item $setup.FullName "Music-Player-Native-beta1.6-Setup.exe"
+          Copy-Item $setup.FullName "Music-Player-Native-beta1.7-Setup.exe"
           Get-ChildItem releases
 
       - name: Create prerelease
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Music Player Native 原生試用版 beta1.6
+          name: Music Player Native 原生試用版 beta1.7
           prerelease: true
           body: |
-            WPF 原生試用版（beta1.6），與現有版分開安裝、互不覆蓋。
+            WPF 原生試用版（beta1.7），與現有版分開安裝、互不覆蓋。
             讀取現有音樂庫（%APPDATA%\Music Player\library.db，只讀），不用重新加歌。
-            包含：歌曲清單（虛擬化、封面縮圖）、搜尋（歌名/歌手/專輯）、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界、五套主題配色、自動更新、本地歌詞（中央/同名/內嵌，同步高亮）。
-            beta1.6：視窗每次開置中（記大細/最大化）；音量記憶修復；進度條改自訂控件跳轉；新增封面（清單/底欄）同本地歌詞面板。
-            未包含：在線歌詞搜尋、隨機/循環、EQ、Discord、設定、三個介面版本。
+            包含：歌曲清單（虛擬化、封面縮圖）、搜尋（歌名/歌手/專輯）、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界、五套主題配色、自動更新、本地歌詞（中央/同名/內嵌，同步高亮）、播放清單、讚好、隨機/循環。
+            beta1.7：同 folder 同專輯共用封面；播放清單次序播放；讚好（讀舊清單、增刪存原生版自己檔案）；隨機播放（相鄰同歌手修復）同循環（關/全部/單首）；進度位置回報延遲收窄。
+            未包含：在線歌詞搜尋、EQ、Discord、設定、三個介面版本。
           files: |
-            Music-Player-Native-beta1.6-Setup.exe
+            Music-Player-Native-beta1.7-Setup.exe
             releases/*

@@ -37,8 +37,19 @@ public partial class MainWindow
     // 縮圖快取放自己 AppData，唔寫歌曲資料夾；清單虛擬化，行顯示先載入，
     // 記憶體快取上限 200 張縮圖，捲動唔爆 RAM。
 
-    private static readonly Dictionary<string, BitmapImage?> _coverCache = new();
+    private static readonly Dictionary<string, BitmapImage> _coverCache = new();
+    private static readonly Dictionary<string, BitmapImage> _groupCoverCache = new();
     private readonly HashSet<string> _coverLoading = new();
+
+    // 同 folder＋同專輯先共用封面，嚴格唔跨 folder／跨專輯。
+    // 專輯標籤空白唔分組（免同 folder 唔同專輯亂套）。
+    private static string? CoverGroupKey(Track t)
+    {
+        string album = t.Album.Trim().ToLowerInvariant();
+        if (album.Length == 0) return null;
+        string dir = (Path.GetDirectoryName(t.RealPath) ?? "").ToLowerInvariant();
+        return dir + "\n" + album;
+    }
 
     private static string ThumbDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -76,6 +87,7 @@ public partial class MainWindow
     private BitmapImage? LoadCoverThumb(Track track)
     {
         string key = track.Path;
+        string? groupKey = CoverGroupKey(track);
         lock (_coverCache)
         {
             if (_coverCache.TryGetValue(key, out var cached)) return cached;
@@ -88,20 +100,51 @@ public partial class MainWindow
             if (!File.Exists(thumbPath))
             {
                 byte[]? bytes = ReadCoverBytes(track);
-                if (bytes != null && bytes.Length > 0)
+                // 自己冇封面：同 folder＋同專輯其他歌有就共用
+                // （實機同專輯有啲有封面有啲空白，就係逐首內嵌唔齊）。
+                if ((bytes == null || bytes.Length == 0) && groupKey != null)
+                {
+                    lock (_coverCache)
+                    {
+                        if (_groupCoverCache.TryGetValue(groupKey, out var groupCached))
+                            result = groupCached;
+                    }
+                    var donors = result != null
+                        ? Enumerable.Empty<Track>()
+                        : _all
+                        .Where(t => t != track && CoverGroupKey(t) == groupKey)
+                        .OrderByDescending(t => !string.IsNullOrEmpty(t.PinnedCover))
+                        .ThenByDescending(t => !string.IsNullOrEmpty(t.CoverPath));
+                    foreach (var donor in donors)
+                    {
+                        if (donor.CoverThumb != null) { result = donor.CoverThumb; break; }
+                        bytes = ReadCoverBytes(donor);
+                        if (bytes != null && bytes.Length > 0) break;
+                    }
+                }
+                if (result == null && bytes != null && bytes.Length > 0)
                 {
                     Directory.CreateDirectory(ThumbDir);
                     SaveThumbnail(bytes, thumbPath, 160);
                 }
             }
-            if (File.Exists(thumbPath))
+            if (result == null && File.Exists(thumbPath))
                 result = LoadBitmap(thumbPath, 96);
         }
         catch { result = null; }
-        lock (_coverCache)
+        // 空白結果唔入快取，免之後補到圖都俾舊空白擋住。
+        if (result != null)
         {
-            if (_coverCache.Count > 200) _coverCache.Clear();
-            _coverCache[key] = result;
+            lock (_coverCache)
+            {
+                if (_coverCache.Count > 200) _coverCache.Clear();
+                _coverCache[key] = result;
+                if (groupKey != null)
+                {
+                    if (_groupCoverCache.Count > 200) _groupCoverCache.Clear();
+                    _groupCoverCache[groupKey] = result;
+                }
+            }
         }
         return result;
     }

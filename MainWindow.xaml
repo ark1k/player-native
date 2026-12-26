@@ -73,13 +73,13 @@
             </Grid>
             <Grid DockPanel.Dock="Top" Margin="28,0,28,0" Height="28">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="34"/><ColumnDefinition Width="44"/><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="60"/>
+                    <ColumnDefinition Width="34"/><ColumnDefinition Width="44"/><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="36"/><ColumnDefinition Width="60"/>
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" Text="#" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
                 <TextBlock Grid.Column="2" Text="歌名" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
                 <TextBlock Grid.Column="3" Text="歌手" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
                 <TextBlock Grid.Column="4" Text="專輯" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
-                <TextBlock Grid.Column="5" Text="時長" FontSize="11" FontWeight="SemiBold" TextAlignment="Right" Foreground="{DynamicResource FaintBrush}"/>
+                <TextBlock Grid.Column="6" Text="時長" FontSize="11" FontWeight="SemiBold" TextAlignment="Right" Foreground="{DynamicResource FaintBrush}"/>
             </Grid>
             <Border DockPanel.Dock="Top" Height="1" Background="{DynamicResource BorderBrush}"/>
             <ListBox x:Name="TrackList" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource TextBrush}"
@@ -109,7 +109,7 @@
                     <DataTemplate>
                         <Grid Height="42">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="34"/><ColumnDefinition Width="44"/><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="60"/>
+                                <ColumnDefinition Width="34"/><ColumnDefinition Width="44"/><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="36"/><ColumnDefinition Width="60"/>
                             </Grid.ColumnDefinitions>
                             <Grid Grid.Column="0" VerticalAlignment="Center">
                                 <TextBlock x:Name="IdxText" Text="{Binding IndexText}" FontSize="13" Foreground="{DynamicResource FaintBrush}"/>
@@ -121,13 +121,19 @@
                             <TextBlock x:Name="TitleText" Grid.Column="2" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,14,0" TextTrimming="CharacterEllipsis"/>
                             <TextBlock Grid.Column="3" Text="{Binding Artist}" FontSize="14" VerticalAlignment="Center" Margin="0,0,14,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                             <TextBlock Grid.Column="4" Text="{Binding Album}" FontSize="14" VerticalAlignment="Center" Margin="0,0,14,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-                            <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button Grid.Column="5" x:Name="RowHeart" Content="{Binding HeartText}" FontSize="15" Width="32" Height="32"
+                                    VerticalAlignment="Center" HorizontalAlignment="Center" Click="RowHeartButton_Click"
+                                    ToolTip="加入／移除讚好"/>
+                            <StackPanel Grid.Column="6" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <TextBlock Text="檔案不存在" FontSize="11" Foreground="#C85A32" Margin="0,0,8,0" Visibility="{Binding MissingVisibility}"/>
                                 <TextBlock Text="{Binding DurationText}" FontSize="13" Foreground="{DynamicResource FaintBrush}"/>
                             </StackPanel>
                         </Grid>
                         <DataTemplate.Triggers>
                             <DataTrigger Binding="{Binding IsMissing}" Value="True"><Setter Property="Opacity" Value="0.45"/></DataTrigger>
+                            <DataTrigger Binding="{Binding IsLiked}" Value="True">
+                                <Setter TargetName="RowHeart" Property="Foreground" Value="#D64545"/>
+                            </DataTrigger>
                             <DataTrigger Binding="{Binding IsCurrent}" Value="True">
                                 <Setter TargetName="TitleText" Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
                                 <Setter TargetName="IdxText" Property="Visibility" Value="Collapsed"/>
@@ -192,6 +198,9 @@
                     </Button>
                     <Button Content="⏭" FontSize="16" Width="42" Height="42" Click="NextButton_Click" ToolTip="下一首"/>
                     <Button x:Name="LyricsButton" Content="歌詞" FontSize="13" Width="52" Height="42" Margin="8,0,0,0" Click="LyricsButton_Click" ToolTip="顯示／隱藏歌詞"/>
+                    <Button x:Name="NowHeartButton" Content="♡" FontSize="16" Width="42" Height="42" Margin="8,0,0,0" Click="NowHeartButton_Click" ToolTip="加入「讚好過的歌曲」"/>
+                    <Button x:Name="ShuffleButton" Content="🔀" FontSize="15" Width="42" Height="42" Click="ShuffleButton_Click" ToolTip="隨機播放：關"/>
+                    <Button x:Name="RepeatButton" Content="🔁" FontSize="15" Width="42" Height="42" Click="RepeatButton_Click" ToolTip="循環：關"/>
                 </StackPanel>
                 <Grid Grid.Column="2" VerticalAlignment="Center" Margin="0,0,22,0">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

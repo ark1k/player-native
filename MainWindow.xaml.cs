@@ -68,6 +68,20 @@ public sealed class Track : INotifyPropertyChanged
         }
     }
 
+    private bool _isLiked;
+    public bool IsLiked
+    {
+        get => _isLiked;
+        set
+        {
+            if (_isLiked == value) return;
+            _isLiked = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsLiked)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HeartText)));
+        }
+    }
+    public string HeartText => _isLiked ? "♥" : "♡";
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public static string FormatTime(double secs)
@@ -144,8 +158,17 @@ public partial class MainWindow : Window
     private double _seekFraction;
     private DateTime _seekSuppressUntil = DateTime.MinValue;
     private ThemePalette _theme = Themes.All[0];
-    private HashSet<string>? _navFilter; // null=全部歌曲
+    private List<string>? _navOrder; // null=全部歌曲；否則按清單本身次序
+    private string _navTitle = "全部歌曲";
     private readonly List<(string Id, string Name, List<string> Paths)> _playlists = new();
+    private List<Track> _queue = new(); // 目前播放所屬清單次序
+    private bool _shuffle;
+    private List<Track> _shuffleQueue = new();
+    private int _repeatMode; // 0=關 1=全部 2=單首
+    private readonly Random _rng = new();
+    private List<string> _likedOrder = new();
+    private readonly HashSet<string> _likedAdded = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _likedRemoved = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _timer;
 
     public MainWindow()
@@ -162,7 +185,10 @@ public partial class MainWindow : Window
         RestoreWindowBounds();
         TrackList.ItemsSource = _visible;
         InitLyricsPanel();
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _shuffle = AppSettings.Get("shuffle") == "1";
+        _repeatMode = Math.Clamp((int)AppSettings.GetDouble("repeatMode", 0), 0, 2);
+        UpdateShuffleRepeatButtons();
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _timer.Tick += Timer_Tick;
         _timer.Start();
         Loaded += (_, _) => { LoadLibrary(); _ = CheckForUpdatesAsync(manual: false); };
@@ -252,7 +278,8 @@ public partial class MainWindow : Window
                 return;
             }
         }
-        for (int i = 0; i < _all.Count; i++) _all[i].IndexText = (i + 1).ToString();
+        InitLiked();
+        _queue = new List<Track>(_all);
         BuildPlaylistNav();
         ApplyFilter();
     }
@@ -327,21 +354,34 @@ public partial class MainWindow : Window
     private static string NormalizeForSearch(string? text)
         => (text ?? "").Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
 
+    private List<Track> NavTracks()
+    {
+        if (_navOrder == null) return new List<Track>(_all);
+        var byPath = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in _all) byPath.TryAdd(t.Path, t);
+        var list = new List<Track>();
+        foreach (string p in _navOrder)
+            if (byPath.TryGetValue(p, out var t)) list.Add(t);
+        return list;
+    }
+
     private void ApplyFilter()
     {
         string[] tokens = NormalizeForSearch(SearchBox.Text)
             .Split(new[] { ' ', '\t', '　' }, StringSplitOptions.RemoveEmptyEntries);
         _visible.Clear();
-        foreach (var t in _all)
+        foreach (var t in NavTracks())
         {
-            if (_navFilter != null && !_navFilter.Contains(t.Path)) continue;
             if (tokens.Length == 0 || tokens.All(tok => t.SearchText.Contains(tok)))
+            {
+                t.IndexText = (_visible.Count + 1).ToString();
                 _visible.Add(t);
+            }
         }
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.6"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.6";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.7"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.7";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -351,6 +391,17 @@ public partial class MainWindow : Window
 
     private void PlayTrack(Track track)
         => StartPlayback(track, track.CueStartSecs ?? 0, autoplay: true);
+
+    // 用戶喺目前頁面揀歌：播放次序跟目前清單（播放清單本身次序／讚好／全部）。
+    private void PlayFromVisible(Track track)
+    {
+        if (_visible.Contains(track))
+        {
+            _queue = new List<Track>(_visible);
+            if (_shuffle) BuildShuffleQueue(track);
+        }
+        PlayTrack(track);
+    }
 
     // 建立 reader/output 並由指定位置開始。seek 亦用呢條路：
     // MediaFoundationReader 播緊嗰陣改 Position/CurrentTime 喺實機唔生效
@@ -379,7 +430,7 @@ public partial class MainWindow : Window
                 if (startSecs > 0)
                     _reader.CurrentTime = TimeSpan.FromSeconds(startSecs);
             }
-            _output = new WaveOutEvent { DesiredLatency = 200 };
+            _output = new WaveOutEvent { DesiredLatency = 100 };
             _output.Volume = (float)(VolumeSlider.Value / 100.0);
             _output.Init(_reader);
             _output.PlaybackStopped += Output_PlaybackStopped;
@@ -398,6 +449,7 @@ public partial class MainWindow : Window
         NowTitleText.Text = track.Title;
         NowArtistText.Text = track.Subtitle;
         NowCoverImage.Source = track.CoverThumb;
+        UpdateNowHeart();
         _ = EnsureCoverAsync(track);
         _ = LoadLyricsAsync(track);
         PlayButton.Content = autoplay ? "⏸" : "▶";
@@ -430,28 +482,217 @@ public partial class MainWindow : Window
         });
     }
 
+    private List<Track> ActiveOrder()
+    {
+        if (_shuffle && _shuffleQueue.Count > 0) return _shuffleQueue;
+        if (_queue.Count > 0) return _queue;
+        return _all;
+    }
+
     private void PlayRelative(int delta, bool auto = false)
     {
-        if (_all.Count == 0) return;
-        int idx = _current == null ? -1 : _all.IndexOf(_current);
-        for (int step = 0; step < _all.Count; step++)
+        var order = ActiveOrder();
+        if (order.Count == 0) return;
+        // 單首循環：播完自動重播同一首（手動下一首照常跳）
+        if (auto && _repeatMode == 2 && _current != null)
+        {
+            PlayTrack(_current);
+            return;
+        }
+        int idx = _current == null ? -1 : order.IndexOf(_current);
+        for (int step = 0; step < order.Count; step++)
         {
             idx += delta;
-            if (idx < 0 || idx >= _all.Count)
+            if (idx < 0 || idx >= order.Count)
             {
-                if (auto)
+                if (auto && delta > 0 && _shuffle && _repeatMode == 0)
+                {
+                    // 無盡隨機：新一輪洗牌（避開同上一首相同）
+                    BuildShuffleQueue(null, avoidFirst: _current);
+                    order = _shuffleQueue;
+                    idx = -1;
+                    continue;
+                }
+                if (auto && _repeatMode == 0)
                 {
                     PlayButton.Content = "▶";
                     return;
                 }
-                idx = delta > 0 ? 0 : _all.Count - 1;
+                idx = delta > 0 ? 0 : order.Count - 1;
             }
-            if (!_all[idx].IsMissing)
+            if (!order[idx].IsMissing)
             {
-                PlayTrack(_all[idx]);
+                PlayTrack(order[idx]);
                 return;
             }
         }
+    }
+
+    // 真隨機：Fisher-Yates 均勻洗牌，再修復相鄰同一歌手（同後面唔同歌手交換）。
+    private void BuildShuffleQueue(Track? first, Track? avoidFirst = null)
+    {
+        var pool = _queue.Where(t => !t.IsMissing).ToList();
+        if (pool.Count == 0) pool = _all.Where(t => !t.IsMissing).ToList();
+        for (int i = pool.Count - 1; i > 0; i--)
+        {
+            int j = _rng.Next(i + 1);
+            (pool[i], pool[j]) = (pool[j], pool[i]);
+        }
+        if (first != null && pool.Remove(first)) pool.Insert(0, first);
+        else if (avoidFirst != null && pool.Count > 1 && pool[0] == avoidFirst)
+            (pool[0], pool[1]) = (pool[1], pool[0]);
+        for (int i = 1; i < pool.Count; i++)
+        {
+            if (!SameArtist(pool[i - 1], pool[i])) continue;
+            for (int j = i + 1; j < pool.Count; j++)
+            {
+                if (!SameArtist(pool[i - 1], pool[j])
+                    && (j + 1 >= pool.Count || !SameArtist(pool[j + 1], pool[i])))
+                {
+                    (pool[i], pool[j]) = (pool[j], pool[i]);
+                    break;
+                }
+            }
+        }
+        _shuffleQueue = pool;
+    }
+
+    private static bool SameArtist(Track a, Track b)
+        => a.Artist.Length > 0
+           && string.Equals(a.Artist.Trim(), b.Artist.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private void ShuffleButton_Click(object sender, RoutedEventArgs e)
+    {
+        _shuffle = !_shuffle;
+        AppSettings.Set("shuffle", _shuffle ? "1" : "0");
+        if (_shuffle)
+        {
+            if (_queue.Count == 0) _queue = new List<Track>(_all);
+            BuildShuffleQueue(_current);
+        }
+        UpdateShuffleRepeatButtons();
+    }
+
+    private void RepeatButton_Click(object sender, RoutedEventArgs e)
+    {
+        _repeatMode = (_repeatMode + 1) % 3;
+        AppSettings.SetDouble("repeatMode", _repeatMode);
+        UpdateShuffleRepeatButtons();
+    }
+
+    private void UpdateShuffleRepeatButtons()
+    {
+        ShuffleButton.Foreground = (System.Windows.Media.Brush)FindResource(
+            _shuffle ? "AccentBrush" : "MutedBrush");
+        ShuffleButton.ToolTip = _shuffle ? "隨機播放：開" : "隨機播放：關";
+        RepeatButton.Content = _repeatMode == 2 ? "🔂" : "🔁";
+        RepeatButton.Foreground = (System.Windows.Media.Brush)FindResource(
+            _repeatMode > 0 ? "AccentBrush" : "MutedBrush");
+        RepeatButton.ToolTip = _repeatMode switch
+        {
+            1 => "循環：全部",
+            2 => "循環：單首",
+            _ => "循環：關",
+        };
+    }
+
+    // ---------- 讚好 ----------
+    // 舊 DB「讚好的歌曲」清單只讀匯入；原生版增刪存自己檔案
+    // （liked-added.txt / liked-removed.txt），唔改舊 library.db。
+
+    private static string NativeDataDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "Music Player Native");
+
+    private void InitLiked()
+    {
+        _likedAdded.Clear();
+        _likedRemoved.Clear();
+        foreach (string p in ReadPathFile("liked-added.txt")) _likedAdded.Add(p);
+        foreach (string p in ReadPathFile("liked-removed.txt")) _likedRemoved.Add(p);
+        var old = _playlists.FirstOrDefault(p => p.Name.Contains("讚好"));
+        _likedOrder = new List<string>();
+        foreach (string p in old.Paths ?? new List<string>())
+            if (!_likedRemoved.Contains(p) && !_likedOrder.Contains(p, StringComparer.OrdinalIgnoreCase))
+                _likedOrder.Add(p);
+        foreach (string p in _likedAdded)
+            if (!_likedOrder.Contains(p, StringComparer.OrdinalIgnoreCase))
+                _likedOrder.Add(p);
+        var likedSet = new HashSet<string>(_likedOrder, StringComparer.OrdinalIgnoreCase);
+        foreach (var t in _all) t.IsLiked = likedSet.Contains(t.Path);
+        UpdateNowHeart();
+    }
+
+    private static List<string> ReadPathFile(string name)
+    {
+        try
+        {
+            string p = Path.Combine(NativeDataDir, name);
+            if (File.Exists(p))
+                return File.ReadAllLines(p).Where(l => l.Trim().Length > 0).ToList();
+        }
+        catch { }
+        return new List<string>();
+    }
+
+    private void SaveLikedFiles()
+    {
+        try
+        {
+            Directory.CreateDirectory(NativeDataDir);
+            File.WriteAllLines(Path.Combine(NativeDataDir, "liked-added.txt"), _likedAdded);
+            File.WriteAllLines(Path.Combine(NativeDataDir, "liked-removed.txt"), _likedRemoved);
+        }
+        catch { }
+    }
+
+    private void ToggleLiked(Track track)
+    {
+        if (track.IsLiked)
+        {
+            track.IsLiked = false;
+            _likedAdded.Remove(track.Path);
+            _likedRemoved.Add(track.Path);
+            _likedOrder.RemoveAll(p => string.Equals(p, track.Path, StringComparison.OrdinalIgnoreCase));
+        }
+        else
+        {
+            track.IsLiked = true;
+            _likedRemoved.Remove(track.Path);
+            _likedAdded.Add(track.Path);
+            if (!_likedOrder.Contains(track.Path, StringComparer.OrdinalIgnoreCase))
+                _likedOrder.Add(track.Path);
+        }
+        SaveLikedFiles();
+        LikedCountText.Text = _likedOrder.Count.ToString("N0");
+        UpdateNowHeart();
+        if (_navTitle == "讚好過的歌曲")
+        {
+            _navOrder = new List<string>(_likedOrder);
+            ApplyFilter();
+        }
+    }
+
+    private void UpdateNowHeart()
+    {
+        NowHeartButton.Content = _current?.HeartText ?? "♡";
+        NowHeartButton.Foreground = _current?.IsLiked == true
+            ? new System.Windows.Media.SolidColorBrush(
+                  System.Windows.Media.Color.FromRgb(0xD6, 0x45, 0x45))
+            : (System.Windows.Media.Brush)FindResource("MutedBrush");
+        NowHeartButton.ToolTip = _current?.IsLiked == true
+            ? "從「讚好過的歌曲」移除" : "加入「讚好過的歌曲」";
+    }
+
+    private void NowHeartButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_current != null) ToggleLiked(_current);
+    }
+
+    private void RowHeartButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.DataContext is Track t) ToggleLiked(t);
+        e.Handled = true;
     }
 
     private void PlayButton_Click(object sender, RoutedEventArgs e)
@@ -459,7 +700,7 @@ public partial class MainWindow : Window
         if (_output == null || _reader == null)
         {
             var target = TrackList.SelectedItem as Track ?? _visible.FirstOrDefault(t => !t.IsMissing);
-            if (target != null) PlayTrack(target);
+            if (target != null) PlayFromVisible(target);
             return;
         }
         if (_output.PlaybackState == PlaybackState.Playing)
@@ -479,14 +720,14 @@ public partial class MainWindow : Window
 
     private void TrackList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (TrackList.SelectedItem is Track t) PlayTrack(t);
+        if (TrackList.SelectedItem is Track t) PlayFromVisible(t);
     }
 
     private void TrackList_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter && TrackList.SelectedItem is Track t)
         {
-            PlayTrack(t);
+            PlayFromVisible(t);
             e.Handled = true;
         }
     }
@@ -497,6 +738,11 @@ public partial class MainWindow : Window
     {
         if (_reader == null || _current == null) return 0;
         double pos = _reader.CurrentTime.TotalSeconds - (_current.CueStartSecs ?? 0);
+        // reader 位置係已解碼入緩衝嘅位置，比實際出聲快約一個輸出緩衝，
+        // 扣返先接近聽到嘅位置（之前實際時間偵測遲 1-2 秒主要嚟自呢度
+        // 加 250ms 計時器；緩衝已收窄至 100ms、計時器 100ms）。
+        if (_output?.PlaybackState == PlaybackState.Playing)
+            pos -= _output.DesiredLatency / 1000.0;
         return Math.Max(0, pos);
     }
 
@@ -617,7 +863,7 @@ public partial class MainWindow : Window
             StatusText.Text = $"跳轉失敗：{track.Title}";
             return;
         }
-        _seekSuppressUntil = DateTime.Now.AddMilliseconds(600);
+        _seekSuppressUntil = DateTime.Now.AddMilliseconds(250);
         double rel = Math.Max(0, targetSecs - cueStart);
         TimeCurText.Text = Track.FormatTime(rel);
         double dur = CurrentRelDuration();
@@ -633,8 +879,7 @@ public partial class MainWindow : Window
     private void BuildPlaylistNav()
     {
         AllCountText.Text = _all.Count.ToString("N0");
-        var liked = _playlists.FirstOrDefault(p => p.Name.Contains("讚好"));
-        LikedCountText.Text = (liked.Paths?.Count ?? 0).ToString("N0");
+        LikedCountText.Text = _likedOrder.Count.ToString("N0");
         PlaylistPanel.Children.Clear();
         foreach (var p in _playlists.Where(p => !p.Name.Contains("讚好")))
         {
@@ -659,14 +904,15 @@ public partial class MainWindow : Window
                 Foreground = (System.Windows.Media.Brush)FindResource("FaintBrush"),
             });
             btn.Content = grid;
-            btn.Click += (_, _) => SetNav(p.Name, new HashSet<string>(p.Paths));
+            btn.Click += (_, _) => SetNav(p.Name, new List<string>(p.Paths));
             PlaylistPanel.Children.Add(btn);
         }
     }
 
-    private void SetNav(string title, HashSet<string>? filter)
+    private void SetNav(string title, List<string>? order)
     {
-        _navFilter = filter;
+        _navTitle = title;
+        _navOrder = order;
         PageTitleText.Text = title;
         ApplyFilter();
     }
@@ -675,8 +921,7 @@ public partial class MainWindow : Window
 
     private void NavLiked_Click(object sender, RoutedEventArgs e)
     {
-        var liked = _playlists.FirstOrDefault(p => p.Name.Contains("讚好"));
-        SetNav("讚好過的歌曲", new HashSet<string>(liked.Paths ?? new List<string>()));
+        SetNav("讚好過的歌曲", new List<string>(_likedOrder));
     }
 
     private void ThemeButton_Click(object sender, RoutedEventArgs e)
@@ -695,6 +940,8 @@ public partial class MainWindow : Window
                 Themes.Apply(theme);
                 ThemeButtonText.Text = $"主題：{theme.Name}";
                 BuildPlaylistNav();
+                UpdateShuffleRepeatButtons();
+                UpdateNowHeart();
             };
             menu.Items.Add(item);
         }
