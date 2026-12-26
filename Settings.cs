@@ -17,6 +17,8 @@ public static class AppSettings
 
     private static Dictionary<string, string>? _cache;
     private static readonly object _lock = new();
+    private static int _version;
+    public static int Version => System.Threading.Volatile.Read(ref _version);
     private static System.Threading.Timer? _writeTimer;
     private static bool _dirty;
 
@@ -68,6 +70,7 @@ public static class AppSettings
             var dict = Load();
             if (dict.TryGetValue(key, out string? old) && old == value) return;
             dict[key] = value;
+            System.Threading.Interlocked.Increment(ref _version);
             _dirty = true;
             // 去抖：拖滑桿期間不斷重置，停低 400ms 先背景寫一次
             _writeTimer ??= new System.Threading.Timer(

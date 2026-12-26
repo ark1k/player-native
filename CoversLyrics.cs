@@ -39,9 +39,35 @@ public partial class MainWindow
 
     private static readonly Dictionary<string, BitmapImage> _coverCache = new();
     private static readonly Dictionary<string, BitmapImage> _groupCoverCache = new();
+    // 負快取：搵唔到封面嘅歌記低，唔好每次行回收/捲動/預載都重新
+    // 掃 donor、逐首 TagLib 開檔、列 folder——舊版冇負快取，冇封面
+    // 嘅專輯係背景 CPU/磁碟風暴主因，成個程式跟住 lag。
+    private static readonly HashSet<string> _coverMissing = new();
+    private static readonly HashSet<string> _groupCoverMissing = new();
+    // folder 圖清單按目錄快取，唔好每首歌都 Directory.GetFiles
+    private static readonly Dictionary<string, List<string>> _folderImagesCache = new();
     private readonly HashSet<string> _coverLoading = new();
-    private static readonly System.Threading.SemaphoreSlim _coverGate = new(4, 4);
+    // 並發 2：封面解碼係 CPU 重工作，4 條同時解大圖會搶晒核心
+    private static readonly System.Threading.SemaphoreSlim _coverGate = new(2, 2);
     private int _preloadGeneration;
+
+    private void ClearCoverNegative(Track t)
+    {
+        lock (_coverCache)
+        {
+            _coverMissing.Remove(t.Path);
+            string? gk = CoverGroupKey(t);
+            if (gk != null) _groupCoverMissing.Remove(gk);
+            string? dir = Path.GetDirectoryName(t.RealPath);
+            if (dir != null)
+                lock (_folderImagesCache) _folderImagesCache.Remove(dir);
+        }
+    }
+
+    public int CoverLoadingCount
+    {
+        get { lock (_coverLoading) return _coverLoading.Count; }
+    }
 
     // 同 folder＋同專輯先共用封面，嚴格唔跨 folder／跨專輯。
     // 專輯字串先正規化（全形/半形、大小寫、多餘空格、尾隨碟號標記），
@@ -122,7 +148,7 @@ public partial class MainWindow
     {
         int generation = ++_preloadGeneration;
         var targets = _visible
-            .Skip(Math.Max(0, firstIndex - 20)).Take(80)
+            .Skip(Math.Max(0, firstIndex - 12)).Take(48)
             .Where(t => t.CoverThumb == null && !t.IsMissing)
             .ToList();
         if (targets.Count == 0) return;
@@ -131,14 +157,21 @@ public partial class MainWindow
             foreach (var t in targets)
             {
                 if (generation != _preloadGeneration) return; // 已捲去第二度
-                await EnsureCoverAsync(t);
+                await EnsureCoverAsync(t, generation);
             }
         });
     }
 
-    private async System.Threading.Tasks.Task EnsureCoverAsync(Track track)
+    private async System.Threading.Tasks.Task EnsureCoverAsync(Track track,
+        int generation = -1)
     {
         if (track.CoverThumb != null || track.IsMissing) return;
+        lock (_coverCache)
+        {
+            if (_coverMissing.Contains(track.Path)) return;
+            string? gk0 = CoverGroupKey(track);
+            if (gk0 != null && _groupCoverMissing.Contains(gk0)) return;
+        }
         // 快取命中即顯示，唔經背景讀檔
         lock (_coverCache)
         {
@@ -161,6 +194,12 @@ public partial class MainWindow
         try
         {
             await _coverGate.WaitAsync();
+            // 排隊期間已捲走（預載世代過期）就唔好再做，免積壓
+            if (generation >= 0 && generation != _preloadGeneration)
+            {
+                _coverGate.Release();
+                return;
+            }
             BitmapImage? bmp;
             try { bmp = await System.Threading.Tasks.Task.Run(() => LoadCoverThumb(track)); }
             finally { _coverGate.Release(); }
@@ -260,17 +299,26 @@ public partial class MainWindow
         track.CoverDiag = result != null
             ? "封面" + string.Join("；", notes)
             : "封面找不到：" + (notes.Count > 0 ? string.Join("；", notes) : "無釘選/DB/內嵌/folder 圖，同專輯亦無");
-        if (result != null)
+        lock (_coverCache)
         {
-            lock (_coverCache)
+            if (result != null)
             {
                 if (_coverCache.Count > 300) _coverCache.Clear();
                 _coverCache[key] = result;
+                _coverMissing.Remove(key);
                 if (groupKey != null)
                 {
                     if (_groupCoverCache.Count > 300) _groupCoverCache.Clear();
                     _groupCoverCache[groupKey] = result;
+                    _groupCoverMissing.Remove(groupKey);
                 }
+            }
+            else
+            {
+                // 記低搵唔到，之後唔再重掃；右鍵該行可清負快取重試
+                if (_coverMissing.Count > 5000) _coverMissing.Clear();
+                _coverMissing.Add(key);
+                if (groupKey != null) _groupCoverMissing.Add(groupKey);
             }
         }
         return result;
@@ -351,6 +399,11 @@ public partial class MainWindow
         {
             string? dir = Path.GetDirectoryName(realPath);
             if (dir == null || !Directory.Exists(dir)) return new List<string>();
+            lock (_folderImagesCache)
+            {
+                if (_folderImagesCache.TryGetValue(dir, out var hit))
+                    return hit;
+            }
             string[] exts = { ".jpg", ".jpeg", ".png", ".webp", ".bmp" };
             var images = Directory.GetFiles(dir)
                 .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant()))
@@ -367,20 +420,34 @@ public partial class MainWindow
                     || n.Contains("obi") || n.Contains("spine")) score -= 80;
                 return score;
             }
-            return images
+            var ranked = images
                 .OrderByDescending(Score)
                 .ThenByDescending(f => { try { return new FileInfo(f).Length; } catch { return 0L; } })
                 .Take(4)
                 .ToList();
+            lock (_folderImagesCache)
+            {
+                if (_folderImagesCache.Count > 2000) _folderImagesCache.Clear();
+                _folderImagesCache[dir] = ranked;
+            }
+            return ranked;
         }
         catch { return new List<string>(); }
     }
 
     private static void SaveThumbnail(byte[] bytes, string path, int maxSize)
     {
+        // 解碼嗰陣就縮到約 2 倍縮圖尺寸，唔好全尺寸解 3000x3000
+        // 原圖再縮——舊版每張封面都全解，CPU 成本高幾十倍。
         using var ms = new MemoryStream(bytes);
-        var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-        var frame = decoder.Frames[0];
+        var bmp = new BitmapImage();
+        bmp.BeginInit();
+        bmp.CacheOption = BitmapCacheOption.OnLoad;
+        bmp.DecodePixelWidth = maxSize * 2;
+        bmp.StreamSource = ms;
+        bmp.EndInit();
+        bmp.Freeze();
+        BitmapSource frame = bmp;
         if (frame.PixelWidth <= 0 || frame.PixelHeight <= 0)
             throw new InvalidOperationException("圖片尺寸為零");
         double scale = Math.Min(1.0, (double)maxSize / Math.Max(frame.PixelWidth, frame.PixelHeight));
@@ -403,7 +470,25 @@ public partial class MainWindow
 
     // Discord 封面上載用：中心裁正方形縮 512 JPEG（跟舊版）。
     // 逐個來源試，解唔到試下一個；同專輯 donor 都試。
+    private static readonly Dictionary<string, byte[]?> _cover512Cache = new();
+
     private byte[]? GetCoverJpeg512(Track track)
+    {
+        // SMTC 同 Discord 切歌各叫一次，舊版即解碼兩次大圖；快取結果
+        lock (_cover512Cache)
+        {
+            if (_cover512Cache.TryGetValue(track.Path, out var hit)) return hit;
+        }
+        byte[]? result = GetCoverJpeg512Core(track);
+        lock (_cover512Cache)
+        {
+            if (_cover512Cache.Count > 100) _cover512Cache.Clear();
+            _cover512Cache[track.Path] = result;
+        }
+        return result;
+    }
+
+    private byte[]? GetCoverJpeg512Core(Track track)
     {
         var sources = new List<Track> { track };
         string? gk = CoverGroupKey(track);
@@ -416,9 +501,14 @@ public partial class MainWindow
                 try
                 {
                     using var ms = new MemoryStream(bytes);
-                    var decoder = BitmapDecoder.Create(ms,
-                        BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-                    var frame = decoder.Frames[0];
+                    var bmp = new BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.DecodePixelWidth = 1024; // 解碼即縮，唔全尺寸解
+                    bmp.StreamSource = ms;
+                    bmp.EndInit();
+                    bmp.Freeze();
+                    BitmapSource frame = bmp;
                     int side = Math.Min(frame.PixelWidth, frame.PixelHeight);
                     if (side <= 0) continue;
                     var cropped = new CroppedBitmap(frame, new Int32Rect(
@@ -461,7 +551,7 @@ public partial class MainWindow
     // ---------- 歌詞（本地優先，今批唔做在線搜尋） ----------
     // 次序跟舊版：中央歌詞資料夾 > 同名 .lrc/.txt > DB 快取（編輯過）> 內嵌。
 
-    private readonly ObservableCollection<LyricLine> _lyricLines = new();
+    private List<LyricLine> _lyricLines = new();
     private bool _lyricsVisible;
     private int _activeLyricIndex = -1;
 
@@ -490,16 +580,17 @@ public partial class MainWindow
             return;
         }
         _lyricsPendingTrack = null;
-        _lyricLines.Clear();
         _activeLyricIndex = -1;
         var parsed = await System.Threading.Tasks.Task.Run(
             () => ParseLyrics(ReadLyricsText(track)));
         if (_current != track) return; // 已切歌
         if (parsed.Count == 0)
             parsed.Add(new LyricLine { Text = "找不到本地歌詞" });
-        _lyricLines.Clear();
-        foreach (var line in parsed) _lyricLines.Add(line);
-        LyricsScroll.ScrollToTop();
+        // 一次過換清單（虛擬化 ListBox），唔逐行 Add 觸發通知；
+        // 舊版 ItemsControl 非虛擬化，成首歌詞行全部實體化排版。
+        _lyricLines = parsed;
+        LyricsList.ItemsSource = _lyricLines;
+        if (_lyricLines.Count > 0) LyricsList.ScrollIntoView(_lyricLines[0]);
         UpdateActiveLyric(force: true);
     }
 
@@ -622,13 +713,19 @@ public partial class MainWindow
         if (idx >= 0)
         {
             _lyricLines[idx].IsActive = true;
-            if (_lyricsVisible && LyricsList.ItemContainerGenerator
-                    .ContainerFromIndex(idx) is FrameworkElement el)
+            if (_lyricsVisible)
             {
-                double y = el.TranslatePoint(new Point(0, 0), LyricsScroll).Y
-                         + LyricsScroll.VerticalOffset
-                         - LyricsScroll.ViewportHeight / 2 + el.ActualHeight / 2;
-                LyricsScroll.ScrollToVerticalOffset(Math.Max(0, y));
+                // 虛擬化清單：先 ScrollIntoView 令行實體化，再置中
+                LyricsList.ScrollIntoView(_lyricLines[idx]);
+                if (LyricsList.ItemContainerGenerator
+                        .ContainerFromIndex(idx) is FrameworkElement el
+                    && FindScrollViewer(LyricsList) is ScrollViewer sv)
+                {
+                    double y = el.TranslatePoint(new Point(0, 0), sv).Y
+                             + sv.VerticalOffset
+                             - sv.ViewportHeight / 2 + el.ActualHeight / 2;
+                    sv.ScrollToVerticalOffset(Math.Max(0, y));
+                }
             }
         }
     }

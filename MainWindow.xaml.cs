@@ -62,6 +62,9 @@ public sealed class Track : INotifyPropertyChanged
         }
     }
 
+    private string? _artistKey;
+    public string ArtistKey => _artistKey ??= Artist.Trim().ToLowerInvariant();
+
     public string Subtitle =>
         string.IsNullOrWhiteSpace(Album) ? Artist : $"{Artist} · {Album}";
 
@@ -229,7 +232,22 @@ public partial class MainWindow : Window
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _timer.Tick += Timer_Tick;
         _timer.Start();
-        Loaded += (_, _) => { LoadLibrary(); HookTrackListScroll(); InitIntegrations(); _ = CheckForUpdatesAsync(manual: false); };
+        Loaded += (_, _) =>
+        {
+            LoadLibrary();
+            HookTrackListScroll();
+            StartPerfProbe();
+            // 整合初始化（SMTC COM/hook/系統匣）同更新檢查唔好同首幀
+            // 渲染+音樂庫載入爭 UI 線程，延到背景優先級先做。
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                () => InitIntegrations());
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                async () =>
+                {
+                    await System.Threading.Tasks.Task.Delay(3000);
+                    await CheckForUpdatesAsync(manual: false);
+                });
+        };
         Closing += (_, _) => { SaveWindowBounds(); AppSettings.Flush(); };
         Closed += (_, _) => { StopPlayback(manual: true); DisposeIntegrations(); };
     }
@@ -437,8 +455,8 @@ public partial class MainWindow : Window
         TrackList.ItemsSource = _visible;
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.13"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.13";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.14"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.14";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         PreloadCoversAround(0);
     }
@@ -824,7 +842,8 @@ public partial class MainWindow : Window
         for (int i = 1; i < pool.Count; i++)
         {
             if (!SameArtist(pool[i - 1], pool[i])) continue;
-            for (int j = i + 1; j < pool.Count; j++)
+            // 修復掃描有上限：同歌手佔多數嗰陣全掃係 O(n²)，搵唔到就算
+            for (int j = i + 1; j < Math.Min(pool.Count, i + 64); j++)
             {
                 if (!SameArtist(pool[i - 1], pool[j])
                     && (j + 1 >= pool.Count || !SameArtist(pool[j + 1], pool[i])))
@@ -837,9 +856,10 @@ public partial class MainWindow : Window
         _shuffleQueue = pool;
     }
 
+    // ArtistKey 快取：舊版每次比較都 Trim+配置字串，洗牌修復 O(n²)
+    // 比較即幾十萬次配置，撳隨機/切歌都卡。
     private static bool SameArtist(Track a, Track b)
-        => a.Artist.Length > 0
-           && string.Equals(a.Artist.Trim(), b.Artist.Trim(), StringComparison.OrdinalIgnoreCase);
+        => a.ArtistKey.Length > 0 && a.ArtistKey == b.ArtistKey;
 
     private void ShuffleButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1003,6 +1023,7 @@ public partial class MainWindow : Window
         if (e.OriginalSource is FrameworkElement fe && fe.DataContext is Track t)
         {
             StatusText.Text = $"{t.Title}：{t.CoverDiag}";
+            ClearCoverNegative(t); // 右鍵即重試，唔受負快取擋
             _ = EnsureCoverAsync(t);
         }
     }
@@ -1014,7 +1035,17 @@ public partial class MainWindow : Window
     public sealed class QueueItem : INotifyPropertyChanged
     {
         public Track Track { get; init; } = null!;
-        public string PosText { get; init; } = "";
+        private string _posText = "";
+        public string PosText
+        {
+            get => _posText;
+            set
+            {
+                if (_posText == value) return;
+                _posText = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PosText)));
+            }
+        }
         private bool _isCurrent;
         public bool IsCurrent
         {
@@ -1029,7 +1060,8 @@ public partial class MainWindow : Window
         public event PropertyChangedEventHandler? PropertyChanged;
     }
 
-    private readonly ObservableCollection<QueueItem> _queueItems = new();
+    private List<QueueItem> _queueItems = new();
+    private QueueItem? _queueCurrentItem;
     private bool _queueVisible;
 
     private void InitQueuePanel()
@@ -1071,23 +1103,38 @@ public partial class MainWindow : Window
         if (!_queueVisible) { _queueDirty = true; return; }
         _queueDirty = false;
         var order = ActiveOrder();
-        bool same = _queueItems.Count == order.Count
-            && _queueItems.Select(q => q.Track).SequenceEqual(order);
+        bool same = _queueItems.Count == order.Count;
+        if (same)
+            for (int i = 0; i < order.Count; i++)
+                if (_queueItems[i].Track != order[i]) { same = false; break; }
         if (!same)
         {
-            _queueItems.Clear();
+            // 一次過換成個清單（單一重置通知），唔好逐行 Add 千幾次
+            // 集合通知令面板反覆排版——序列面板開住嗰陣每次切歌/
+            // 隨機重抽都係咁凍結。QueueItem 按歌重用，保住 IsCurrent。
+            var byTrack = new Dictionary<Track, QueueItem>(_queueItems.Count);
+            foreach (var q in _queueItems) byTrack[q.Track] = q;
+            var next = new List<QueueItem>(order.Count);
             for (int i = 0; i < order.Count; i++)
-                _queueItems.Add(new QueueItem
-                {
-                    Track = order[i],
-                    PosText = (i + 1).ToString(),
-                });
+            {
+                if (!byTrack.TryGetValue(order[i], out var item))
+                    item = new QueueItem { Track = order[i] };
+                item.PosText = (i + 1).ToString();
+                next.Add(item);
+            }
+            _queueItems = next;
+            QueueList.ItemsSource = _queueItems;
+            _queueCurrentItem = null;
         }
+        // 只更新舊/新目前歌兩行，唔掃成個清單寫 IsCurrent
         QueueItem? currentItem = null;
         foreach (var item in _queueItems)
+            if (item.Track == _current) { currentItem = item; break; }
+        if (_queueCurrentItem != currentItem)
         {
-            item.IsCurrent = item.Track == _current;
-            if (item.IsCurrent) currentItem = item;
+            if (_queueCurrentItem != null) _queueCurrentItem.IsCurrent = false;
+            if (currentItem != null) currentItem.IsCurrent = true;
+            _queueCurrentItem = currentItem;
         }
         QueueModeText.Text = _repeatMode == 2
             ? "單首循環中"
@@ -1177,7 +1224,64 @@ public partial class MainWindow : Window
         return _reader?.TotalTime.TotalSeconds ?? 0;
     }
 
+    // ---------- 效能診斷 ----------
+    // 背景線程每 250ms 向 UI 線程投遞一個空工作量度延遲：
+    // UI 線程被同步工作塞住嗰陣延遲即停頓時間，截圖有證據。
+    private double _uiStallMaxMs;
+    private long _tickCount;
+    private double _tickTotalMs;
+    private double _tickMaxMs;
+    private int _perfDiagTick;
+    private System.Threading.Timer? _perfProbe;
+
+    private void StartPerfProbe()
+    {
+        _perfProbe = new System.Threading.Timer(_ =>
+        {
+            long sent = System.Diagnostics.Stopwatch.GetTimestamp();
+            Dispatcher.BeginInvoke(() =>
+            {
+                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - sent)
+                    * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                if (ms > _uiStallMaxMs) _uiStallMaxMs = ms;
+            });
+        }, null, 1000, 250);
+    }
+
+    private void PerfReset_Click(object sender, RoutedEventArgs e)
+    {
+        _uiStallMaxMs = 0;
+        _tickCount = 0;
+        _tickTotalMs = 0;
+        _tickMaxMs = 0;
+        PerfDiagText.Text = "已重置，操作一陣再睇。";
+    }
+
     private void Timer_Tick(object? sender, EventArgs e)
+    {
+        long tickStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        Timer_TickCore();
+        double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - tickStart)
+            * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        _tickCount++;
+        _tickTotalMs += ms;
+        if (ms > _tickMaxMs) _tickMaxMs = ms;
+        if (SettingsPanel.Visibility == Visibility.Visible
+            && ++_perfDiagTick >= 10)
+        {
+            _perfDiagTick = 0;
+            PerfDiagText.Text =
+                $"UI 線程最長停頓：{_uiStallMaxMs:0} ms（探測每 250ms）\n" +
+                $"計時器 tick：平均 {(_tickCount > 0 ? _tickTotalMs / _tickCount : 0):0.0} ms，最長 {_tickMaxMs:0.0} ms\n" +
+                $"封面載入中：{CoverLoadingCount}，可見歌曲：{_visible.Count}，音樂庫：{_all.Count}\n" +
+                $"媒體鍵：SMTC {(_smtcOk ? "已註冊" : "失敗")}，hook {(_mediaKeyHook.IsInstalled ? "已安裝" : "未安裝")}，最近 {_lastMediaKeyDiag}\n" +
+                $"Discord：{_discord.State}" +
+                (_discord.LastSentAt > DateTime.MinValue ? $"，最近送出 {_discord.LastSentAt:HH:mm:ss}" : "") +
+                (_discord.LastError.Length > 0 ? $"，錯誤 {_discord.LastError}" : "");
+        }
+    }
+
+    private void Timer_TickCore()
     {
         UpdateFade();
         if (_mini?.IsVisible == true) _mini.SyncFromMain();
@@ -1202,8 +1306,11 @@ public partial class MainWindow : Window
         double dur = CurrentRelDuration();
         double pos = CurrentRelSecs();
         UpdateActiveLyric();
-        TimeCurText.Text = Track.FormatTime(pos);
-        TimeDurText.Text = Track.FormatTime(dur);
+        // 文字冇變唔寫，免每 100ms 觸發排版
+        string cur = Track.FormatTime(pos);
+        if (TimeCurText.Text != cur) TimeCurText.Text = cur;
+        string durText = Track.FormatTime(dur);
+        if (TimeDurText.Text != durText) TimeDurText.Text = durText;
         if (!_seekDragging && DateTime.Now >= _seekSuppressUntil && dur > 0)
             SetSeekVisual(pos / dur);
         // 跳轉診斷：1 秒後報告實際位置，截圖可判斷跳咗未
@@ -1219,10 +1326,11 @@ public partial class MainWindow : Window
     // 撳落即顯示嗰點，拖動跟住走，放手即 seek，唔經 Slider 任何機制。
     private void SetSeekVisual(double fraction)
     {
+        // RenderTransform 唔觸發排版；舊版每 100ms 改 Width+Margin
+        // 令底欄成個 Grid 重新排版，係持續卡頓來源之一。
         fraction = Math.Clamp(fraction, 0, 1);
-        double width = SeekBar.ActualWidth;
-        SeekFill.Width = width * fraction;
-        SeekThumb.Margin = new Thickness(Math.Max(0, width * fraction - 6), 0, 0, 0);
+        SeekFillScale.ScaleX = fraction;
+        SeekThumbShift.X = Math.Max(0, SeekBar.ActualWidth * fraction - 6);
     }
 
     private void SeekBar_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -1586,10 +1694,23 @@ public partial class MainWindow : Window
     // ---------- 設定頁 ----------
     private readonly List<Slider> _eqSliders = new();
 
+    private bool _deviceListReady;
+
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
         SettingsPanel.Visibility = SettingsPanel.Visibility == Visibility.Visible
             ? Visibility.Collapsed : Visibility.Visible;
+        if (SettingsPanel.Visibility == Visibility.Visible && !_deviceListReady)
+        {
+            // 裝置枚舉（winmm 逐個裝置查）延到第一次開設定先做，
+            // 唔好拖慢程式啟動。
+            _deviceListReady = true;
+            OutputDeviceBox.Items.Add("系統預設");
+            for (int i = 0; i < WaveOut.DeviceCount; i++)
+                OutputDeviceBox.Items.Add(WaveOut.GetCapabilities(i).ProductName);
+            int dev = AudioSettings.OutputDevice;
+            OutputDeviceBox.SelectedIndex = dev >= 0 && dev < WaveOut.DeviceCount ? dev + 1 : 0;
+        }
     }
 
     private void InitSettingsPanel()
@@ -1602,12 +1723,7 @@ public partial class MainWindow : Window
         EqCheck.IsChecked = AudioSettings.EqEnabled;
         CrossfadeSlider.Value = AudioSettings.CrossfadeSecs;
         UpdateCrossfadeText();
-        // 輸出裝置：-1 = 系統預設
-        OutputDeviceBox.Items.Add("系統預設");
-        for (int i = 0; i < WaveOut.DeviceCount; i++)
-            OutputDeviceBox.Items.Add(WaveOut.GetCapabilities(i).ProductName);
-        int dev = AudioSettings.OutputDevice;
-        OutputDeviceBox.SelectedIndex = dev >= 0 && dev < WaveOut.DeviceCount ? dev + 1 : 0;
+        // 輸出裝置清單延到第一次開設定先枚舉（見 SettingsButton_Click）
         // EQ 十段滑桿
         var gains = AudioSettings.EqGains();
         for (int i = 0; i < AudioSettings.EqFreqs.Length; i++)
@@ -1686,7 +1802,7 @@ public partial class MainWindow : Window
 
     private void OutputDeviceBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_settingsReady) return;
+        if (!_settingsReady || !_deviceListReady) return;
         AppSettings.SetDouble("outputDevice", OutputDeviceBox.SelectedIndex - 1);
         // 即時生效：播緊就由目前位置重建管線去新裝置
         if (_current != null && _reader != null)
@@ -1703,10 +1819,24 @@ public partial class MainWindow : Window
         TrackList.ApplyTemplate();
         var sv = FindScrollViewer(TrackList);
         if (sv == null) return;
+        // 去抖：捲動每郁一像素都觸發 ScrollChanged，舊版每次都開
+        // 一條預載 loop，排隊封面工作塞滿背景。停低 150ms 先預載。
+        var debounce = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(150),
+        };
+        int pendingFirst = 0;
+        debounce.Tick += (_, _) =>
+        {
+            debounce.Stop();
+            PreloadCoversAround(pendingFirst);
+        };
         sv.ScrollChanged += (_, e) =>
         {
             if (Math.Abs(e.VerticalChange) < 1) return;
-            PreloadCoversAround((int)(e.VerticalOffset / 42));
+            pendingFirst = (int)(e.VerticalOffset / 42);
+            debounce.Stop();
+            debounce.Start();
         };
     }
 

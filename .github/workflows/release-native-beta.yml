@@ -32,27 +32,27 @@ jobs:
       - name: Pack installer
         shell: pwsh
         run: |
-          $version = "0.1.13-beta1"
+          $version = "0.1.14-beta1"
           vpk pack --packId MusicPlayerNative --packVersion $version `
             --packDir publish --mainExe MusicPlayerNative.exe `
             --packTitle "Music Player Native" --outputDir releases
           $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe not produced" }
-          Copy-Item $setup.FullName "Music-Player-Native-beta1.13-Setup.exe"
+          Copy-Item $setup.FullName "Music-Player-Native-beta1.14-Setup.exe"
           Get-ChildItem releases
 
       - name: Create prerelease
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Music Player Native 原生試用版 beta1.13
+          name: Music Player Native 原生試用版 beta1.14
           prerelease: true
           body: |
-            WPF 原生試用版（beta1.13），與現有版分開安裝、互不覆蓋。
+            WPF 原生試用版（beta1.14），與現有版分開安裝、互不覆蓋。
             讀取現有音樂庫（%APPDATA%\Music Player\library.db，只讀），不用重新加歌。
             包含：歌曲清單（虛擬化、封面縮圖）、搜尋（歌名/歌手/專輯）、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界、五套主題配色、自動更新、本地歌詞（中央/同名/內嵌，同步高亮）、播放清單、讚好、隨機/循環、接下來播放、設定（EQ/無縫/淡入淡出/正常化/輸出裝置）。
-            beta1.13：seek 改用可真正跳轉嘅解碼器（FLAC frame seek/MP3 TOC/WAV byte/Ogg sample/M4A Media Foundation），原地跳轉唔再解碼丟棄，拉去最後幾秒即刻跳；媒體鍵加低階 hook 後備只截媒體鍵，背景前景都得，狀態列顯示初始化診斷。
+            beta1.14：成個程式 lag 由頭審計修復——封面負快取（冇封面唔再重掃 donor/TagLib/folder）、捲動預載去抖+世代取消、封面解碼即縮唔全尺寸解、序列面板一次過換清單唔逐行通知、歌詞虛擬化、進度條改 transform 唔觸發排版、計時器文字冇變唔寫、洗牌比較快取、啟動延後整合初始化同更新檢查、Discord 連接失敗退避、音訊設定快取。設定頁加效能診斷（UI 最長停頓/tick 耗時/封面載入中）。
             未包含：在線歌詞搜尋、三個介面版本、視覺效果。
           files: |
-            Music-Player-Native-beta1.13-Setup.exe
+            Music-Player-Native-beta1.14-Setup.exe
             releases/*

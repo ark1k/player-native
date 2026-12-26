@@ -19,6 +19,8 @@ public partial class MainWindow
     private string? _smtcCoverPath;
     private string? _smtcCoverTrackPath;
     private DateTime _smtcInitRetryAt = DateTime.MinValue;
+    private bool _smtcOk;
+    private string _lastMediaKeyDiag = "未收到";
 
     private bool DiscordEnabled => AppSettings.Get("discordEnabled") != "0";
     private bool DiscordShowPaused => AppSettings.Get("discordShowPaused") == "1";
@@ -36,6 +38,7 @@ public partial class MainWindow
                 SeekTo(secs + (_current.CueStartSecs ?? 0));
         });
         bool smtcOk = _smtc.Init(hwnd);
+        _smtcOk = smtcOk;
         // 低階 hook 後備：只截 VK_MEDIA_*，背景前景都收到。
         _mediaKeyHook.MediaKeyPressed += action =>
             Dispatcher.BeginInvoke(() => HandleMediaKey(action, "鍵盤 hook"));
@@ -101,7 +104,8 @@ public partial class MainWindow
             _ => action,
         };
         // 診斷：狀態列顯示最近媒體鍵事件，截圖可判斷邊條路觸發。
-        StatusText.Text = $"媒體鍵：{label}（{source}）";
+        _lastMediaKeyDiag = $"{label}（{source}）{now:HH:mm:ss}";
+        StatusText.Text = $"媒體鍵：{_lastMediaKeyDiag}";
 
         switch (action)
         {

@@ -31,8 +31,10 @@
                       MouseLeftButtonDown="MiniSeek_MouseDown" MouseMove="MiniSeek_MouseMove"
                       MouseLeftButtonUp="MiniSeek_MouseUp">
                     <Border Height="3" CornerRadius="2" Background="{DynamicResource TrackBrush}" VerticalAlignment="Center"/>
-                    <Border x:Name="MiniSeekFill" Height="3" CornerRadius="2" Width="0" HorizontalAlignment="Left"
-                            Background="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                    <Border x:Name="MiniSeekFill" Height="3" CornerRadius="2" HorizontalAlignment="Stretch"
+                            Background="{DynamicResource AccentBrush}" VerticalAlignment="Center" RenderTransformOrigin="0,0.5">
+                        <Border.RenderTransform><ScaleTransform x:Name="MiniSeekFillScale" ScaleX="0"/></Border.RenderTransform>
+                    </Border>
                 </Grid>
                 <TextBlock Grid.Column="2" x:Name="MiniTimeDur" Text="0:00" FontSize="11" Width="34"
                            Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>

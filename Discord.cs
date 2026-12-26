@@ -18,6 +18,10 @@ public sealed class DiscordPresence : IDisposable
     private readonly object _lock = new();
     private NamedPipeClientStream? _pipe;
     private string _lastKey = "";
+    // 診斷：連接狀態同失敗原因，設定頁顯示
+    public string State { get; private set; } = "未連接";
+    public string LastError { get; private set; } = "";
+    public DateTime LastSentAt { get; private set; } = DateTime.MinValue;
     private readonly Dictionary<string, (string Url, DateTime Expires)> _coverCache = new();
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
 
@@ -38,19 +42,25 @@ public sealed class DiscordPresence : IDisposable
         }
         _ = System.Threading.Tasks.Task.Run(async () =>
         {
-            string? image = DefaultAssetKey;
+            // 即刻送活動（預設圖），唔好等封面上傳——圖床慢/逾時
+            // 舊版要等幾十秒先顯示，用戶以為 presence 唔 work。
+            SendActivity(track, paused, posSecs, durSecs, DefaultAssetKey);
             if (uploadCover)
             {
                 string? url = await GetCoverUrlAsync(track, coverJpegProvider);
-                if (!string.IsNullOrEmpty(url)) image = url;
+                if (!string.IsNullOrEmpty(url))
+                    SendActivity(track, paused, posSecs, durSecs, url);
             }
-            SendActivity(track, paused, posSecs, durSecs, image);
         });
     }
 
     public void Clear()
     {
-        lock (_lock) { _lastKey = ""; }
+        lock (_lock)
+        {
+            if (_lastKey == "" && _pipe?.IsConnected != true) return;
+            _lastKey = "";
+        }
         _ = System.Threading.Tasks.Task.Run(() => SendFrame(1, new
         {
             cmd = "SET_ACTIVITY",
@@ -185,11 +195,16 @@ public sealed class DiscordPresence : IDisposable
     private static string Truncate(string s)
         => s.Length <= 128 ? s : s[..127] + "…";
 
+    private DateTime _nextConnectTry = DateTime.MinValue;
+
     private bool EnsureConnected()
     {
         lock (_lock)
         {
             if (_pipe?.IsConnected == true) return true;
+            // Discord 冇開嗰陣逐個 pipe 試要 3 秒；失敗後 60 秒先再試，
+            // 唔好每次切歌/暫停都喺背景燒 3 秒。
+            if (DateTime.UtcNow < _nextConnectTry) return false;
             for (int i = 0; i < 10; i++)
             {
                 try
@@ -201,14 +216,19 @@ public sealed class DiscordPresence : IDisposable
                     // 握手 opcode 0
                     WriteFrameLocked(0, new { v = 1, client_id = BuiltinClientId });
                     ReadFrameLocked();
+                    State = "已連接";
+                    LastError = "";
                     return true;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    LastError = ex.Message;
                     try { _pipe?.Dispose(); } catch { }
                     _pipe = null;
                 }
             }
+            _nextConnectTry = DateTime.UtcNow.AddSeconds(60);
+            State = "連接失敗（Discord 未開？）";
             return false;
         }
     }
@@ -223,9 +243,12 @@ public sealed class DiscordPresence : IDisposable
                 WriteFrameLocked(opcode, payload);
                 ReadFrameLocked();
             }
+            if (opcode == 1) LastSentAt = DateTime.Now;
         }
-        catch
+        catch (Exception ex)
         {
+            LastError = ex.Message;
+            State = "已斷開";
             lock (_lock)
             {
                 try { _pipe?.Dispose(); } catch { }
@@ -248,30 +271,29 @@ public sealed class DiscordPresence : IDisposable
 
     private void ReadFrameLocked()
     {
-        // 讀走回應，唔俾管道緩衝塞滿；逾時就當冇回應
-        try
+        // 讀走回應，唔俾管道緩衝塞滿；逾時就當冇回應。
+        // 用 ReadAsync+逾時，唔用 ReadTimeout 屬性（pipe stream
+        // 唔一定支援，設定嗰陣可能直接拋例外令成條連接斷開）。
+        byte[] header = new byte[8];
+        if (!ReadExact(header, 8)) return;
+        int len = BitConverter.ToInt32(header, 4);
+        if (len < 0 || len > 1_000_000) throw new IOException("bad frame");
+        byte[] body = new byte[len];
+        ReadExact(body, len);
+    }
+
+    private bool ReadExact(byte[] buffer, int count)
+    {
+        int read = 0;
+        while (read < count)
         {
-            _pipe!.ReadTimeout = 2000;
-            byte[] header = new byte[8];
-            int read = 0;
-            while (read < 8)
-            {
-                int n = _pipe.Read(header, read, 8 - read);
-                if (n == 0) throw new IOException("pipe closed");
-                read += n;
-            }
-            int len = BitConverter.ToInt32(header, 4);
-            if (len < 0 || len > 1_000_000) throw new IOException("bad frame");
-            byte[] body = new byte[len];
-            read = 0;
-            while (read < len)
-            {
-                int n = _pipe.Read(body, read, len - read);
-                if (n == 0) throw new IOException("pipe closed");
-                read += n;
-            }
+            var task = _pipe!.ReadAsync(buffer, read, count - read);
+            if (!task.Wait(TimeSpan.FromSeconds(2))) return false;
+            int n = task.Result;
+            if (n == 0) throw new IOException("pipe closed");
+            read += n;
         }
-        catch (TimeoutException) { }
+        return true;
     }
 
     public void Dispose()

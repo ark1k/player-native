@@ -8,19 +8,36 @@ public static class AudioSettings
 {
     public static readonly int[] EqFreqs = { 31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000 };
 
-    public static bool EqEnabled => AppSettings.Get("eqEnabled") == "1";
-    public static bool Gapless => AppSettings.Get("gapless") == "1";
-    public static bool Normalize => AppSettings.Get("normalize") == "1";
-    public static double CrossfadeSecs => Math.Clamp(AppSettings.GetDouble("crossfadeSecs", 0), 0, 12);
-    public static int OutputDevice => (int)AppSettings.GetDouble("outputDevice", -1);
+    // 快取：計時器每 100ms 同滑桿拖動都讀設定，舊版每次入 AppSettings
+    // 鎖+字典+字串解析。設定寫入時 AppSettings 版本遞增，快取自動失效。
+    private static int _cachedVersion = -1;
+    private static bool _eqEnabled, _gapless, _normalize;
+    private static double _crossfadeSecs;
+    private static int _outputDevice;
+    private static double[] _eqGains = new double[EqFreqs.Length];
 
-    public static double[] EqGains()
+    private static void EnsureFresh()
     {
+        int v = AppSettings.Version;
+        if (v == _cachedVersion) return;
+        _cachedVersion = v;
+        _eqEnabled = AppSettings.Get("eqEnabled") == "1";
+        _gapless = AppSettings.Get("gapless") == "1";
+        _normalize = AppSettings.Get("normalize") == "1";
+        _crossfadeSecs = Math.Clamp(AppSettings.GetDouble("crossfadeSecs", 0), 0, 12);
+        _outputDevice = (int)AppSettings.GetDouble("outputDevice", -1);
         var gains = new double[EqFreqs.Length];
         for (int i = 0; i < gains.Length; i++)
             gains[i] = Math.Clamp(AppSettings.GetDouble($"eq{i}", 0), -12, 12);
-        return gains;
+        _eqGains = gains;
     }
+
+    public static bool EqEnabled { get { EnsureFresh(); return _eqEnabled; } }
+    public static bool Gapless { get { EnsureFresh(); return _gapless; } }
+    public static bool Normalize { get { EnsureFresh(); return _normalize; } }
+    public static double CrossfadeSecs { get { EnsureFresh(); return _crossfadeSecs; } }
+    public static int OutputDevice { get { EnsureFresh(); return _outputDevice; } }
+    public static double[] EqGains() { EnsureFresh(); return _eqGains; }
 }
 
 // 十段 EQ：每段每聲道一個 peaking biquad，增益可即時更新。

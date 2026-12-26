@@ -31,18 +31,16 @@ public partial class MiniWindow : Window
         _syncing = true;
         try
         {
-            MiniTitle.Text = _main.NowTitleText.Text;
-            MiniArtist.Text = _main.NowArtistText.Text;
-            MiniCover.Source = _main.NowCoverImage.Source;
-            MiniPlayButton.Content = _main.PlayButton.Content;
-            MiniVolume.Value = _main.VolumeSlider.Value;
-            MiniTimeCur.Text = _main.TimeCurText.Text;
-            MiniTimeDur.Text = _main.TimeDurText.Text;
+            // 只喺值真係變先寫，免每 100ms 觸發排版
+            if (MiniTitle.Text != _main.NowTitleText.Text) MiniTitle.Text = _main.NowTitleText.Text;
+            if (MiniArtist.Text != _main.NowArtistText.Text) MiniArtist.Text = _main.NowArtistText.Text;
+            if (MiniCover.Source != _main.NowCoverImage.Source) MiniCover.Source = _main.NowCoverImage.Source;
+            if (!Equals(MiniPlayButton.Content, _main.PlayButton.Content)) MiniPlayButton.Content = _main.PlayButton.Content;
+            if (Math.Abs(MiniVolume.Value - _main.VolumeSlider.Value) > 0.01) MiniVolume.Value = _main.VolumeSlider.Value;
+            if (MiniTimeCur.Text != _main.TimeCurText.Text) MiniTimeCur.Text = _main.TimeCurText.Text;
+            if (MiniTimeDur.Text != _main.TimeDurText.Text) MiniTimeDur.Text = _main.TimeDurText.Text;
             if (!_seekDragging)
-            {
-                double frac = _main.CurrentSeekFraction();
-                MiniSeekFill.Width = Math.Max(0, MiniSeekBar.ActualWidth * frac);
-            }
+                MiniSeekFillScale.ScaleX = _main.CurrentSeekFraction();
         }
         finally { _syncing = false; }
     }
@@ -75,7 +73,7 @@ public partial class MiniWindow : Window
     {
         _seekDragging = true;
         _seekFraction = FractionFromMouse(e);
-        MiniSeekFill.Width = MiniSeekBar.ActualWidth * _seekFraction;
+        MiniSeekFillScale.ScaleX = _seekFraction;
         MiniSeekBar.CaptureMouse();
         e.Handled = true;
     }
@@ -84,7 +82,7 @@ public partial class MiniWindow : Window
     {
         if (!_seekDragging) return;
         _seekFraction = FractionFromMouse(e);
-        MiniSeekFill.Width = MiniSeekBar.ActualWidth * _seekFraction;
+        MiniSeekFillScale.ScaleX = _seekFraction;
     }
 
     private void MiniSeek_MouseUp(object sender, MouseButtonEventArgs e)

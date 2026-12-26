@@ -88,6 +88,7 @@
             <ListBox x:Name="TrackList" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource TextBrush}"
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                      VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                     VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
                      MouseDoubleClick="TrackList_MouseDoubleClick" KeyDown="TrackList_KeyDown"
                      MouseRightButtonUp="TrackList_MouseRightButtonUp">
                 <ListBox.ItemContainerStyle>
@@ -195,6 +196,11 @@
                         <Button Content="重置" HorizontalAlignment="Right" Padding="12,5" FontSize="13" Click="EqReset_Click"/>
                     </Grid>
                     <StackPanel x:Name="EqPanel" Margin="0,12,0,0"/>
+                    <TextBlock Text="診斷" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,6" Foreground="{DynamicResource TextBrush}"/>
+                    <TextBlock x:Name="PerfDiagText" FontSize="13" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                               Text="效能診斷載入中…"/>
+                    <Button Content="重置效能統計" HorizontalAlignment="Left" Padding="12,5" FontSize="13" Margin="0,10,0,0"
+                            Click="PerfReset_Click"/>
                 </StackPanel>
             </ScrollViewer>
         </Border>
@@ -203,9 +209,23 @@
             <DockPanel Margin="20,22,20,14">
                 <TextBlock DockPanel.Dock="Top" Text="歌詞" FontSize="15" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextBrush}" Margin="0,0,0,12"/>
-                <ScrollViewer x:Name="LyricsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <ItemsControl x:Name="LyricsList">
-                        <ItemsControl.ItemTemplate>
+                <ListBox x:Name="LyricsList" Background="Transparent" BorderThickness="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Focusable" Value="False"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <ContentPresenter/>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <TextBlock x:Name="LineText" Text="{Binding Text}" FontSize="14" LineHeight="22"
                                            TextWrapping="Wrap" Margin="0,3" Foreground="{DynamicResource MutedBrush}"/>
@@ -216,9 +236,8 @@
                                     </DataTrigger>
                                 </DataTemplate.Triggers>
                             </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
+                    </ListBox.ItemTemplate>
+                </ListBox>
             </DockPanel>
         </Border>
 
@@ -235,6 +254,7 @@
                          Foreground="{DynamicResource TextBrush}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
                          MouseLeftButtonUp="QueueList_MouseLeftButtonUp">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
@@ -332,10 +352,15 @@
                           MouseLeftButtonDown="SeekBar_MouseDown" MouseMove="SeekBar_MouseMove"
                           MouseLeftButtonUp="SeekBar_MouseUp" SizeChanged="SeekBar_SizeChanged">
                         <Border Height="3" CornerRadius="2" Background="{DynamicResource TrackBrush}" VerticalAlignment="Center"/>
-                        <Border x:Name="SeekFill" Height="3" CornerRadius="2" Width="0" HorizontalAlignment="Left"
-                                Background="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                        <Border x:Name="SeekFill" Height="3" CornerRadius="2" HorizontalAlignment="Stretch"
+                                Background="{DynamicResource AccentBrush}" VerticalAlignment="Center"
+                                RenderTransformOrigin="0,0.5">
+                            <Border.RenderTransform><ScaleTransform x:Name="SeekFillScale" ScaleX="0"/></Border.RenderTransform>
+                        </Border>
                         <Ellipse x:Name="SeekThumb" Width="12" Height="12" HorizontalAlignment="Left"
-                                 Fill="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                 Fill="{DynamicResource TextBrush}" VerticalAlignment="Center">
+                            <Ellipse.RenderTransform><TranslateTransform x:Name="SeekThumbShift"/></Ellipse.RenderTransform>
+                        </Ellipse>
                     </Grid>
                     <TextBlock Grid.Column="2" x:Name="TimeDurText" Text="0:00" FontSize="12" Width="40" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
                 </Grid>
