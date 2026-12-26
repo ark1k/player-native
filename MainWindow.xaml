@@ -618,7 +618,7 @@
         <!-- 底欄：照預覽（左封面歌名心形、中控制＋進度、右歌詞序列音量） -->
         <Border x:Name="BottomBar" Grid.Column="0" Grid.ColumnSpan="4" Grid.Row="2"
                 Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                BorderThickness="0,1,0,0" Padding="18,8,18,10">
+                BorderThickness="0,1,0,0" Padding="20,10,20,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="300"/>
@@ -628,33 +628,33 @@
                 <Grid Grid.Column="0" VerticalAlignment="Center" Background="Transparent"
                       MouseLeftButtonUp="NowPlayingArea_MouseLeftButtonUp" ToolTip="開啟正在播放（全螢幕）">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="58"/><ColumnDefinition Width="*"/><ColumnDefinition Width="40"/>
+                        <ColumnDefinition Width="66"/><ColumnDefinition Width="*"/><ColumnDefinition Width="44"/>
                     </Grid.ColumnDefinitions>
-                    <Border Width="48" Height="48" CornerRadius="6" Background="{DynamicResource SelectedBrush}"
+                    <Border Width="56" Height="56" CornerRadius="7" Background="{DynamicResource SelectedBrush}"
                             VerticalAlignment="Center" HorizontalAlignment="Left">
                         <Image x:Name="NowCoverImage" Stretch="UniformToFill"
                                RenderOptions.BitmapScalingMode="HighQuality"/>
                     </Border>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
-                        <TextBlock x:Name="NowTitleText" Text="未播放" FontSize="14.5" FontWeight="SemiBold"
+                        <TextBlock x:Name="NowTitleText" Text="未播放" FontSize="15.5" FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="NowArtistText" Text="" FontSize="12" Margin="0,2,0,0"
+                        <TextBlock x:Name="NowArtistText" Text="" FontSize="12.5" Margin="0,2,0,0"
                                    Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
-                    <Button Grid.Column="2" x:Name="NowHeartButton" Content="♡" FontSize="16" Width="38" Height="38"
+                    <Button Grid.Column="2" x:Name="NowHeartButton" Content="♡" FontSize="19" Width="44" Height="44"
                             VerticalAlignment="Center" Click="NowHeartButton_Click" ToolTip="加入「讚好過的歌曲」"/>
                 </Grid>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="24,0">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <Button x:Name="ShuffleButton" Content="⇄" FontSize="17" Width="42" Height="40"
+                        <Button x:Name="ShuffleButton" Content="⇄" FontSize="20" Width="48" Height="48"
                                 Click="ShuffleButton_Click" ToolTip="隨機播放：關"/>
-                        <Button Content="⏮" FontSize="17" Width="44" Height="40" Click="PrevButton_Click" ToolTip="上一首"/>
-                        <Button x:Name="PlayButton" Content="▶" FontSize="16" Width="46" Height="46" Margin="10,0"
+                        <Button Content="⏮" FontSize="20" Width="50" Height="48" Click="PrevButton_Click" ToolTip="上一首"/>
+                        <Button x:Name="PlayButton" Content="▶" FontSize="19" Width="56" Height="56" Margin="12,0"
                                 Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentBrush}"
                                 Click="PlayButton_Click" ToolTip="播放／暫停">
                             <Button.Template>
                                 <ControlTemplate TargetType="Button">
-                                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="23">
+                                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="28">
                                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                     <ControlTemplate.Triggers>
@@ -663,8 +663,8 @@
                                 </ControlTemplate>
                             </Button.Template>
                         </Button>
-                        <Button Content="⏭" FontSize="17" Width="44" Height="40" Click="NextButton_Click" ToolTip="下一首"/>
-                        <Button x:Name="RepeatButton" Content="↻" FontSize="18" Width="42" Height="40"
+                        <Button Content="⏭" FontSize="20" Width="50" Height="48" Click="NextButton_Click" ToolTip="下一首"/>
+                        <Button x:Name="RepeatButton" Content="↻" FontSize="21" Width="48" Height="48"
                                 Click="RepeatButton_Click" ToolTip="循環：關"/>
                     </StackPanel>
                     <Grid Margin="0,2,0,0">
@@ -692,30 +692,30 @@
                     </Grid>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="LyricsButton" Width="42" Height="38"
+                    <Button x:Name="LyricsButton" Width="48" Height="46"
                             Click="LyricsButton_Click"
                             ToolTip="歌詞：顯示／隱藏右邊正在播放面板">
                         <Path Data="M12,2 A3,3 0 0 0 9,5 L9,12 A3,3 0 0 0 15,12 L15,5 A3,3 0 0 0 12,2 M19,10 L19,12 A7,7 0 0 1 5,12 L5,10 M12,19 L12,22"
                               Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.8"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"
-                              Width="20" Height="20" Stretch="Uniform"/>
+                              Width="23" Height="23" Stretch="Uniform"/>
                     </Button>
-                    <Button x:Name="QueueButton" Width="42" Height="38" Margin="4,0,0,0"
+                    <Button x:Name="QueueButton" Width="48" Height="46" Margin="4,0,0,0"
                             Click="QueueButton_Click" ToolTip="佇列（接下來播放）">
                         <Path Data="M8,6 L21,6 M8,12 L21,12 M8,18 L21,18 M3,6 L3.01,6 M3,12 L3.01,12 M3,18 L3.01,18"
                               Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.8"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"
-                              Width="20" Height="20" Stretch="Uniform"/>
+                              Width="23" Height="23" Stretch="Uniform"/>
                     </Button>
                     <Button x:Name="VisualiserButton" Content="◐" FontSize="17" Width="42" Height="38"
                             Margin="8,0,0,0" Visibility="Collapsed" Click="VisualiserButton_Click" ToolTip="視覺效果（ui_V2）"/>
-                    <Button x:Name="FullscreenButton" Width="42" Height="38"
+                    <Button x:Name="FullscreenButton" Width="48" Height="46"
                             Margin="4,0,0,0" Click="FullscreenButton_Click" ToolTip="全螢幕播放（Esc 退出）">
                         <Path Data="M18,15 L12,9 L6,15"
                               Stroke="{DynamicResource MutedBrush}" StrokeThickness="2"
                               StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               StrokeLineJoin="Round" Fill="Transparent"
-                              Width="20" Height="20" Stretch="Uniform"/>
+                              Width="23" Height="23" Stretch="Uniform"/>
                     </Button>
                     <TextBlock Text="🔊" FontSize="14" VerticalAlignment="Center" Margin="12,0,6,0"
                                Foreground="{DynamicResource MutedBrush}"/>
