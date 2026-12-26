@@ -28,6 +28,29 @@ public sealed class DiscordPresence : IDisposable
     private readonly Dictionary<string, (string Url, DateTime Expires)> _coverCache = new();
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
 
+    // 目前管道用緊邊個 Client ID 握手（內置定自訂）：自訂 ID 變更
+    // 要斷開重連，唔可以喺舊 ID 嘅管道繼續送。值永遠唔入診斷/UI。
+    private string _connectedClientId = "";
+
+    // 自訂 ID 純數字先用；留空/格式唔啱用內置（唔顯示、唔報告）。
+    private static string EffectiveClientId(DiscordDetailsSettings details)
+    {
+        string custom = details.ClientId.Trim();
+        return custom.Length > 0 && custom.All(char.IsDigit)
+            ? custom : BuiltinClientId;
+    }
+
+    // 預設圖：自訂 AssetKey 優先；冇填而用自訂 ID 嗰陣唔好送內置
+    // 程式嘅 asset key（喺自訂程式後台唔存在，會變破圖），寧願冇圖
+    // 等封面上載。用內置 ID 先至用內置預設圖。
+    private static string? FallbackImage(DiscordDetailsSettings details)
+    {
+        string asset = details.AssetKey.Trim();
+        if (asset.Length > 0 && !asset.Any(char.IsWhiteSpace)) return asset;
+        return EffectiveClientId(details) == BuiltinClientId
+            ? DefaultAssetKey : null;
+    }
+
     public void Update(Track? track, bool paused, double posSecs, double durSecs,
         bool enabled, bool showWhenPaused, bool uploadCover,
         Func<Track, (byte[]? Jpeg, string Diag)> coverJpegProvider)
@@ -37,11 +60,24 @@ public sealed class DiscordPresence : IDisposable
             Clear();
             return;
         }
-        string key = $"{track.Path}|{paused}|{uploadCover}";
+        // 細節設定每次送出前讀最新：設定頁改完經 watcher 觸發
+        // UpdateIntegrations 嚟到呢度，唔使等切歌。去重 key 要包埋
+        // 細節指紋，唔係改咗行文/ID/AssetKey 會俾舊 key 擋住唔重送。
+        var details = DiscordDetailsSettings.Load();
+        string clientId = EffectiveClientId(details);
+        string? fallbackImage = FallbackImage(details);
+        var (line1, line2, line3) = details.BuildLines(track, paused);
+        string key = string.Join("|", track.Path, paused, uploadCover,
+            details.HideDetails, details.ShowTime,
+            line1 ?? "", line2 ?? "", line3 ?? "",
+            fallbackImage ?? "",
+            // 指紋用自訂 ID 原文（留空=內置），唔將內置 ID 寫入任何字串
+            details.ClientId.Trim());
         int generation;
         lock (_lock)
         {
-            if (key == _lastKey && _pipe?.IsConnected == true) return;
+            if (key == _lastKey && _pipe?.IsConnected == true
+                && _connectedClientId == clientId) return;
             _lastKey = key;
             generation = ++_generation;
         }
@@ -49,9 +85,16 @@ public sealed class DiscordPresence : IDisposable
         {
             // 即刻送活動（預設圖），唔好等封面上傳；上載好再更新封面。
             // 世代守衛：已切歌/清除就唔好用舊歌封面覆蓋新活動。
-            string? err = SendActivity(track, paused, posSecs, durSecs, DefaultAssetKey);
+            string? err = SendActivity(track, paused, posSecs, durSecs,
+                fallbackImage, details, clientId);
             if (err != null) CoverDiag = $"預設圖活動被拒：{err}";
-            if (!uploadCover) { CoverDiag = "封面上載已關閉，只顯示預設圖"; return; }
+            if (!uploadCover)
+            {
+                CoverDiag = fallbackImage == null
+                    ? "封面上載已關閉，自訂 ID 未填 Asset Key，只顯示文字"
+                    : "封面上載已關閉，只顯示預設圖";
+                return;
+            }
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 if (attempt > 0)
@@ -62,7 +105,8 @@ public sealed class DiscordPresence : IDisposable
                 string? url = await GetCoverUrlAsync(track, coverJpegProvider);
                 lock (_lock) { if (generation != _generation) return; }
                 if (string.IsNullOrEmpty(url)) continue;
-                err = SendActivity(track, paused, posSecs, durSecs, url);
+                err = SendActivity(track, paused, posSecs, durSecs,
+                    url, details, clientId);
                 if (err == null)
                 {
                     CoverDiag += "；Discord 已接受封面活動";
@@ -72,14 +116,16 @@ public sealed class DiscordPresence : IDisposable
                 // 可能係更新限速：等一陣用同一連結再送一次
                 await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(3));
                 lock (_lock) { if (generation != _generation) return; }
-                err = SendActivity(track, paused, posSecs, durSecs, url);
+                err = SendActivity(track, paused, posSecs, durSecs,
+                    url, details, clientId);
                 if (err == null)
                 {
                     CoverDiag += "；重送已接受";
                     return;
                 }
                 CoverDiag += $"；重送仍被拒：{err}，改送預設圖";
-                SendActivity(track, paused, posSecs, durSecs, DefaultAssetKey);
+                SendActivity(track, paused, posSecs, durSecs,
+                    fallbackImage, details, clientId);
                 return;
             }
         });
@@ -87,18 +133,22 @@ public sealed class DiscordPresence : IDisposable
 
     public void Clear()
     {
+        string clientId;
         lock (_lock)
         {
             if (_lastKey == "" && _pipe?.IsConnected != true) return;
             _lastKey = "";
             _generation++;
+            clientId = _connectedClientId.Length > 0
+                ? _connectedClientId
+                : EffectiveClientId(DiscordDetailsSettings.Load());
         }
         _ = System.Threading.Tasks.Task.Run(() => SendFrame(1, new
         {
             cmd = "SET_ACTIVITY",
             args = new { pid = Environment.ProcessId, activity = (object?)null },
             nonce = Guid.NewGuid().ToString(),
-        }));
+        }, clientId));
     }
 
     private async System.Threading.Tasks.Task<string?> GetCoverUrlAsync(
@@ -267,16 +317,17 @@ public sealed class DiscordPresence : IDisposable
         }
     }
 
-    private string? SendActivity(Track track, bool paused, double pos, double dur, string? image)
+    private string? SendActivity(Track track, bool paused, double pos,
+        double dur, string? image, DiscordDetailsSettings details,
+        string clientId)
     {
-        var activity = new Dictionary<string, object?>
-        {
-            ["details"] = Truncate(track.Title),
-            ["type"] = 2,
-        };
-        if (!string.IsNullOrWhiteSpace(track.Artist))
-            activity["state"] = Truncate(track.Artist);
-        if (!paused && dur > 1)
+        // 三行文字跟用戶模板（BuildLines）；HideDetails 開咗三行都唔送，
+        // 淨係留封面/時間。舊版寫死歌名/歌手/專輯，設定頁改咩都冇用。
+        var (line1, line2, line3) = details.BuildLines(track, paused);
+        var activity = new Dictionary<string, object?> { ["type"] = 2 };
+        if (line1 != null) activity["details"] = line1;
+        if (line2 != null) activity["state"] = line2;
+        if (details.ShowTime && !paused && dur > 1)
         {
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             long start = now - (long)Math.Clamp(pos, 0, dur);
@@ -284,27 +335,35 @@ public sealed class DiscordPresence : IDisposable
         }
         var assets = new Dictionary<string, object?>();
         if (!string.IsNullOrEmpty(image)) assets["large_image"] = image;
-        if (!string.IsNullOrWhiteSpace(track.Album))
-            assets["large_text"] = Truncate(track.Album);
+        if (line3 != null) assets["large_text"] = line3;
         if (assets.Count > 0) activity["assets"] = assets;
         return SendFrame(1, new
         {
             cmd = "SET_ACTIVITY",
             args = new { pid = Environment.ProcessId, activity },
             nonce = Guid.NewGuid().ToString(),
-        });
+        }, clientId);
     }
-
-    private static string Truncate(string s)
-        => s.Length <= 128 ? s : s[..127] + "…";
 
     private DateTime _nextConnectTry = DateTime.MinValue;
 
-    private bool EnsureConnected()
+    private bool EnsureConnected(string clientId)
     {
         lock (_lock)
         {
-            if (_pipe?.IsConnected == true) return true;
+            if (_pipe?.IsConnected == true
+                && _connectedClientId == clientId)
+                return true;
+            if (_pipe?.IsConnected == true)
+            {
+                // Client ID 變更：舊管道係舊 ID 握手，活動會掛喺舊程式
+                // 名下。斷開重連，唔好等重開程式先生效。
+                try { _pipe.Dispose(); } catch { }
+                _pipe = null;
+                _connectedClientId = "";
+                _nextConnectTry = DateTime.MinValue;
+                State = "重新連接中（Client ID 已變更）";
+            }
             // Discord 冇開嗰陣逐個 pipe 試要 3 秒；失敗後 60 秒先再試，
             // 唔好每次切歌/暫停都喺背景燒 3 秒。
             if (DateTime.UtcNow < _nextConnectTry) return false;
@@ -316,9 +375,23 @@ public sealed class DiscordPresence : IDisposable
                         PipeDirection.InOut, PipeOptions.Asynchronous);
                     pipe.Connect(300);
                     _pipe = pipe;
-                    // 握手 opcode 0
-                    WriteFrameLocked(0, new { v = 1, client_id = BuiltinClientId });
-                    ReadFrameLocked();
+                    // 握手 opcode 0：用有效 ID（自訂優先，留空內置）
+                    WriteFrameLocked(0, new { v = 1, client_id = clientId });
+                    string? handshake = ReadFrameLocked();
+                    string? handshakeError = ParseErrorResponse(handshake);
+                    if (handshakeError != null)
+                    {
+                        // ID 唔啱 Discord 會拒握手：唔好當連咗之後每送
+                        // 一次先失敗。錯誤訊息唔包 ID 本身。
+                        LastError = $"Discord 拒絕連接：{handshakeError}";
+                        try { _pipe.Dispose(); } catch { }
+                        _pipe = null;
+                        _connectedClientId = "";
+                        _nextConnectTry = DateTime.UtcNow.AddSeconds(60);
+                        State = "連接失敗（檢查自訂 Client ID）";
+                        return false;
+                    }
+                    _connectedClientId = clientId;
                     State = "已連接";
                     LastError = "";
                     return true;
@@ -328,6 +401,7 @@ public sealed class DiscordPresence : IDisposable
                     LastError = ex.Message;
                     try { _pipe?.Dispose(); } catch { }
                     _pipe = null;
+                    _connectedClientId = "";
                 }
             }
             _nextConnectTry = DateTime.UtcNow.AddSeconds(60);
@@ -337,14 +411,17 @@ public sealed class DiscordPresence : IDisposable
     }
 
     // 回傳 null = Discord 接受；否則回傳拒絕原因（診斷用）。
-    private string? SendFrame(int opcode, object payload)
+    private string? SendFrame(int opcode, object payload, string clientId)
     {
         try
         {
-            if (!EnsureConnected()) return "Discord 未連接";
+            if (!EnsureConnected(clientId)) return "Discord 未連接";
             string? response;
             lock (_lock)
             {
+                // 等鎖期間可能已因 ID 變更重連：舊活動唔好寫入新管道。
+                if (_connectedClientId != clientId)
+                    return "Client ID 已變更，略過舊活動";
                 WriteFrameLocked(opcode, payload);
                 response = ReadFrameLocked();
             }
@@ -359,11 +436,15 @@ public sealed class DiscordPresence : IDisposable
             {
                 try { _pipe?.Dispose(); } catch { }
                 _pipe = null;
+                _connectedClientId = "";
                 _lastKey = "";
             }
             return ex.Message;
         }
     }
+
+    private static string Truncate(string s)
+        => s.Length <= 128 ? s : s[..127] + "…";
 
     private static string? ParseErrorResponse(string? response)
     {

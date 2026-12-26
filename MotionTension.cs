@@ -89,11 +89,10 @@ public partial class MainWindow
 
     private void NowPlayingArea_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
     {
-        // 舊版 .bar-info:hover 底色淡入 + 封面輕放大 + 箭嘴仔向上郁提示開合
+        // 舊版 .bar-info:hover 底色淡入 + 封面輕放大；箭嘴唔跳，淨係撳嗰陣轉向做 feedback
         AnimateHover(NowPlayingHoverBrush, SolidColorBrush.OpacityProperty, 1, 150);
         AnimateHover(NowCoverScale, ScaleTransform.ScaleXProperty, 1.06, 220, spring: true);
         AnimateHover(NowCoverScale, ScaleTransform.ScaleYProperty, 1.06, 220, spring: true);
-        NudgeChevron();
     }
 
     private void NowPlayingArea_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
@@ -113,34 +112,6 @@ public partial class MainWindow
         AnimateHover(NowPlayingScale, ScaleTransform.ScaleYProperty, 0.98, 90);
     }
 
-    // 箭嘴仔郁下：hover 時向開合方向輕跳兩下提示，開住全螢幕方向相反
-    private TranslateTransform? _chevronShift;
-    private void NudgeChevron()
-    {
-        _chevronShift ??= EnsureChevronShift();
-        double dir = _fullscreen ? 1 : -1; // 未開向上提示展開，開住向下提示收起
-        var anim = new DoubleAnimationUsingKeyFrames();
-        anim.KeyFrames.Add(new EasingDoubleKeyFrame(0,
-            KeyTime.FromTimeSpan(TimeSpan.Zero)));
-        anim.KeyFrames.Add(new EasingDoubleKeyFrame(3.5 * dir,
-            KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(160)),
-            new CubicEase { EasingMode = EasingMode.EaseOut }));
-        anim.KeyFrames.Add(new EasingDoubleKeyFrame(0,
-            KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(320)),
-            new BackEase { Amplitude = 0.4, EasingMode = EasingMode.EaseOut }));
-        _chevronShift.BeginAnimation(TranslateTransform.YProperty, anim);
-    }
-
-    private TranslateTransform EnsureChevronShift()
-    {
-        var group = new TransformGroup();
-        var shift = new TranslateTransform();
-        group.Children.Add(NowChevronRotate);
-        group.Children.Add(shift);
-        NowChevron.RenderTransform = group;
-        return shift;
-    }
-
     // 撳底欄歌位開全螢幕、再撳熄返（舊版 toggleNow），箭嘴仔轉向
     internal void ToggleFullscreenFromBar()
     {
@@ -154,9 +125,14 @@ public partial class MainWindow
     internal void SyncChevron()
     {
         // 舊版 .bar-chev.open rotate(180deg) .35s ease-out
+        // 底欄左邊歌位同右邊全螢幕掣箭嘴一齊轉向，唔跳動，淨係方向做 feedback
         AnimateHover(NowChevronRotate, RotateTransform.AngleProperty,
+            _fullscreen ? 180 : 0, 350);
+        AnimateHover(FullscreenChevronRotate, RotateTransform.AngleProperty,
             _fullscreen ? 180 : 0, 350);
         NowPlayingArea.ToolTip = _fullscreen
             ? "正在播放：撳收起全螢幕" : "正在播放：撳開全螢幕";
+        FullscreenButton.ToolTip = _fullscreen
+            ? "收起全螢幕（Esc 退出）" : "全螢幕播放（Esc 退出）";
     }
 }

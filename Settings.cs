@@ -9,6 +9,9 @@ namespace MusicPlayerNative;
 // 舊版每次同步 File.WriteAllLines 喺 UI 線程，拖滑桿即凍結。
 // 而家 Set 只更新記憶體快取，400ms 冇新寫入先喺背景一次過寫檔；
 // 關閉/更新重開前 Flush 同步寫埋尾。
+// Changed 事件：設定頁好多控件（Batch20 SettingText/SettingSlider/
+// SettingCheck）淨係 Set 冇 onChanged 回呼，消費端（外觀/Discord/CUE）
+// 靠呢個事件先知要即時套用，唔使等重開或者切歌先生效。
 public static class AppSettings
 {
     private static string SettingsPath => Path.Combine(
@@ -17,10 +20,16 @@ public static class AppSettings
 
     private static Dictionary<string, string>? _cache;
     private static readonly object _lock = new();
+    private static readonly object _writeLock = new();
     private static int _version;
     public static int Version => System.Threading.Volatile.Read(ref _version);
     private static System.Threading.Timer? _writeTimer;
     private static bool _dirty;
+
+    // key 嘅值真係變咗先觸發（同值 Set 唔觸發）。觸發喺 Set 呼叫線程，
+    // 訂閱者要自己 marshal 去 UI 線程；事件喺鎖外觸發，處理入面可以
+    // 安全 Get/Set 其他 key（唔好無條件 Set 返同一個 key，會遞迴）。
+    public static event Action<string>? Changed;
 
     private static Dictionary<string, string> Load()
     {
@@ -63,8 +72,16 @@ public static class AppSettings
         => double.TryParse(Get(key), NumberStyles.Float, CultureInfo.InvariantCulture, out double v)
             ? v : fallback;
 
+    // 開關型設定：存 "1"/"0"；未存過用 def。CUE/Discord 消費端共用，
+    // 免每個位自己寫 Get(...) == "1" 又寫錯預設值。
+    public static bool GetBool(string key, bool def = false)
+        => Get(key) is string v ? v == "1" : def;
+
     public static void Set(string key, string value)
     {
+        // ini 一行一個 key：值入面嘅換行會拆爛格式（之後讀返變另一 key），
+        // 入口即剝走。路徑/顏色/ID/模板文字都唔需要換行。
+        value = (value ?? "").Replace("\r", " ").Replace("\n", " ");
         lock (_lock)
         {
             var dict = Load();
@@ -78,6 +95,8 @@ public static class AppSettings
                 System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
             _writeTimer.Change(400, System.Threading.Timeout.Infinite);
         }
+        // 鎖外觸發：訂閱者讀設定/套用唔會同 Set 死鎖。
+        try { Changed?.Invoke(key); } catch { /* 訂閱者出錯唔阻存檔 */ }
     }
 
     public static void SetDouble(string key, double value)
@@ -86,18 +105,35 @@ public static class AppSettings
     // 將未寫嘅設定寫落檔（背景 timer 同關閉/重開前呼叫）。
     public static void Flush()
     {
-        string[] lines;
-        lock (_lock)
+        // 寫檔串行化：timer 背景 Flush 同關閉時 Flush 可以同時入嚟，
+        // 舊版兩個一齊 WriteAllLines 會撞檔拋例外，而 _dirty 已清，
+        // 嗰次寫入就靜默唔見（重開唔還原嘅其中一條路）。
+        lock (_writeLock)
         {
-            if (!_dirty || _cache == null) return;
-            _dirty = false;
-            lines = _cache.Select(kv => $"{kv.Key}={kv.Value}").ToArray();
+            string[] lines;
+            int version;
+            lock (_lock)
+            {
+                if (!_dirty || _cache == null) return;
+                lines = _cache.Select(kv => $"{kv.Key}={kv.Value}").ToArray();
+                version = _version;
+            }
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+                // 先寫暫存再換名：寫到一半斷電/被殺都唔會留半截 ini，
+                // 半截檔下次 Load 會讀到殘缺設定（好似存檔俾清走）。
+                string tmp = SettingsPath + ".tmp";
+                File.WriteAllLines(tmp, lines);
+                File.Move(tmp, SettingsPath, overwrite: true);
+                lock (_lock)
+                {
+                    // 寫檔期間有新 Set 就保留 dirty，等 timer 再寫尾；
+                    // 冇新寫先清，唔好清走未落檔嘅變更。
+                    if (_version == version) _dirty = false;
+                }
+            }
+            catch { /* 存唔到唔阻使用；dirty 保留，下次 Set/Flush 再試 */ }
         }
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            File.WriteAllLines(SettingsPath, lines);
-        }
-        catch { /* 存唔到唔阻使用 */ }
     }
 }

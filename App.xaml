@@ -180,8 +180,10 @@
         <Style x:Key="FlatSliderMuted" TargetType="Slider" BasedOn="{StaticResource FlatSlider}"/>
 
         <Style TargetType="ScrollBar">
-            <Setter Property="Width" Value="10"/>
+            <Setter Property="Width" Value="12"/>
+            <Setter Property="MinWidth" Value="12"/>
             <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Opacity" Value="0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ScrollBar">
@@ -197,11 +199,60 @@
                                     </RepeatButton>
                                 </Track.DecreaseRepeatButton>
                                 <Track.Thumb>
-                                    <Thumb>
+                                    <Thumb MinHeight="56">
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="Thumb">
-                                                <Border CornerRadius="5" Margin="2,0"
-                                                        Background="{DynamicResource TrackBrush}"/>
+                                                <Border x:Name="ThumbBd" CornerRadius="99"
+                                                        Margin="3,2,3,2" Opacity="0.55"
+                                                        Background="{DynamicResource MutedBrush}"/>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="ThumbBd" Property="Background"
+                                                                Value="{DynamicResource TextBrush}"/>
+                                                        <Trigger.EnterActions>
+                                                            <BeginStoryboard>
+                                                                <Storyboard>
+                                                                    <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
+                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.16" Value="0,2,0,2" KeySpline="0.16,1 0.3,1"/>
+                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.30" Value="1,2,1,2" KeySpline="0.25,0.8 0.35,1"/>
+                                                                    </ThicknessAnimationUsingKeyFrames>
+                                                                    <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
+                                                                                     To="0.85" Duration="0:0:0.18">
+                                                                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                                                    </DoubleAnimation>
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </Trigger.EnterActions>
+                                                        <Trigger.ExitActions>
+                                                            <BeginStoryboard>
+                                                                <Storyboard>
+                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
+                                                                                        To="3,2,3,2" Duration="0:0:0.24">
+                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
+                                                                    </ThicknessAnimation>
+                                                                    <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
+                                                                                     To="0.55" Duration="0:0:0.24"/>
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </Trigger.ExitActions>
+                                                    </Trigger>
+                                                    <Trigger Property="IsDragging" Value="True">
+                                                        <Setter TargetName="ThumbBd" Property="Background"
+                                                                Value="{DynamicResource TextBrush}"/>
+                                                        <Trigger.EnterActions>
+                                                            <BeginStoryboard>
+                                                                <Storyboard>
+                                                                    <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
+                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.14" Value="0,2,0,2" KeySpline="0.16,1 0.3,1"/>
+                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.26" Value="0.5,2,0.5,2" KeySpline="0.25,0.8 0.35,1"/>
+                                                                    </ThicknessAnimationUsingKeyFrames>
+                                                                    <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
+                                                                                     To="0.95" Duration="0:0:0.15"/>
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </Trigger.EnterActions>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
                                             </ControlTemplate>
                                         </Thumb.Template>
                                     </Thumb>
@@ -217,6 +268,47 @@
                                 </Track.IncreaseRepeatButton>
                             </Track>
                         </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Orientation" Value="Horizontal">
+                                <Setter Property="Height" Value="12"/>
+                                <Setter Property="MinHeight" Value="12"/>
+                                <Setter Property="Width" Value="Auto"/>
+                                <Setter Property="MinWidth" Value="0"/>
+                            </Trigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollViewer}}" Value="True"/>
+                                    <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                </MultiDataTrigger.Conditions>
+                                <MultiDataTrigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.20">
+                                                <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </MultiDataTrigger.EnterActions>
+                                <MultiDataTrigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.38">
+                                                <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </MultiDataTrigger.ExitActions>
+                            </MultiDataTrigger>
+                            <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ScrollViewer}}" Value="True">
+                                <Setter Property="Opacity" Value="1"/>
+                            </DataTrigger>
+                            <Trigger Property="IsMouseCaptureWithin" Value="True">
+                                <Setter Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>

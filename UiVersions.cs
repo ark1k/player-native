@@ -18,12 +18,13 @@ public partial class MainWindow
 {
     private int _uiVersion = 1;
     private bool _visualiserVisible;
-    private int _visualPreset;
+    private static readonly string[] VisualPresets =
+        { "隧道", "星塵", "光環", "波形", "螺旋", "頻譜" };
+    // 開頭一款都隨機，之後每次轉都隨機兼唔重複目前嗰款
+    private int _visualPreset = Random.Shared.Next(VisualPresets.Length);
     private DispatcherTimer? _visualTimer;
     private double _visualPhase;
     private DateTime _visualPresetAt = DateTime.Now;
-    private static readonly string[] VisualPresets =
-        { "隧道", "星塵", "光環", "波形", "螺旋", "頻譜" };
 
     private void InitUiVersions()
     {
@@ -229,11 +230,23 @@ public partial class MainWindow
     }
 
     // ---------- 視覺效果（ui_V2 專屬） ----------
-    // projectM 路線：libprojectM 係原生 OpenGL 函式庫，WPF 嵌入要
-    // 原生 DLL+OpenGL host+preset 包，今批先做音訊反應引擎（FFT 頻帶
-    // 由 TapSampleProvider 供應）+ preset 輪換，介面同操作跟舊版：
-    // 下一個 preset 掣、15 秒自動輪換、暫停/離開 ui_V2 即停、約 30fps。
-    // 之後換 libprojectM 渲染唔使改操作方式。唔冒充已嵌入 projectM。
+    // projectM 查證（2026-12-26）：官方 release 主要出 source 包
+    // （4.0 明言只附 source，預編 library 要去 GitHub Actions
+    // artifact 拎，會過期、唔係穩定發行，最新版亦搵唔到官方
+    // Windows x64 DLL asset）；
+    // 冇 libprojectM 嘅 NuGet；vcpkg/CMake 自行編譯係正路，但要改
+    // CI workflow+csproj 先可以將 projectM-4.dll 連 LGPL notice
+    // 打包入 publish，今批檔案範圍唔包嗰啲。preset 方面 library
+    // 本身唔跟任何 .milk，官方 Cream of the Crop 包嘅 LICENSE 只係
+    // 「假設 public domain」（作者理論上仍持版權），要揀子集連
+    // notice 一齊入包。另外 AudioTap 而家只畀頻帶/電平，冇原始
+    // PCM，projectM 要 projectm_pcm_add_float 餵 PCM 先識 beat
+    // detection，夾硬用頻帶合成 PCM 係扮反應，唔做。所以今批唔
+    // 冒充已嵌入 projectM，維持自家音訊反應引擎（頻帶由
+    // TapSampleProvider 供應），操作跟舊版：下一個掣隨機轉、
+    // 播放滿 15 秒自動隨機轉（唔重複目前嗰款）、暫停唔畫唔轉、
+    // 離開 ui_V2/效果頁即停 timer、約 30fps。之後真接 projectM
+    // 唔使改操作方式，換渲染層就得。
     private void VisualiserButton_Click(object sender, RoutedEventArgs e)
     {
         if (_uiVersion == 2 && !_fullscreen)
@@ -245,9 +258,16 @@ public partial class MainWindow
         SetVisualiserVisible(!_visualiserVisible);
     }
 
+    // 隨機轉 preset：喺其餘款入面均勻抽一款，保證唔重複目前嗰款。
+    // 手動「下一個效果」同 15 秒自動輪換共用呢條路。
     private void VisualiserNext_Click(object sender, RoutedEventArgs e)
     {
-        _visualPreset = (_visualPreset + 1) % VisualPresets.Length;
+        if (VisualPresets.Length > 1)
+        {
+            int next = Random.Shared.Next(VisualPresets.Length - 1);
+            if (next >= _visualPreset) next++;
+            _visualPreset = next;
+        }
         _visualPresetAt = DateTime.Now;
         VisualiserPresetText.Text = VisualPresets[_visualPreset];
     }
@@ -259,6 +279,8 @@ public partial class MainWindow
             ? Visibility.Visible : Visibility.Collapsed;
         if (_visualiserVisible)
         {
+            // 啱啱開返效果頁由而家計 15 秒，唔好一開就即刻轉走
+            _visualPresetAt = DateTime.Now;
             VisualiserPresetText.Text = VisualPresets[_visualPreset];
             _visualTimer ??= new DispatcherTimer
             {
@@ -282,7 +304,13 @@ public partial class MainWindow
             return;
         }
         bool playing = _output?.PlaybackState == NAudio.Wave.PlaybackState.Playing;
-        if (!playing) return; // 暫停即停畫面，唔燒 CPU
+        if (!playing)
+        {
+            // 停播即停畫面兼唔轉 preset；15 秒只計播放時間，
+            // 唔好一恢復播放就即刻轉走
+            _visualPresetAt = DateTime.Now;
+            return;
+        }
         if ((DateTime.Now - _visualPresetAt).TotalSeconds >= 15)
             VisualiserNext_Click(this, new RoutedEventArgs());
         _visualPhase += 0.045;

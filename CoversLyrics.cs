@@ -654,6 +654,7 @@ public partial class MainWindow
     }
 
     private Track? _lyricsPendingTrack;
+    private string? _currentLyricsRaw; // 未轉繁原文，編輯/匯出用
 
     private async System.Threading.Tasks.Task LoadLyricsAsync(Track track)
     {
@@ -666,8 +667,13 @@ public partial class MainWindow
         }
         _lyricsPendingTrack = null;
         _activeLyricIndex = -1;
-        string? localText = await System.Threading.Tasks.Task.Run(
-            () => ReadLyricsText(track));
+        RefreshLyricsOffsetLabel();
+        string? localText;
+        if (LyricsExtra.TryGetPreloadedLyrics(track, out string? pre, out _))
+            localText = pre;
+        else
+            localText = await System.Threading.Tasks.Task.Run(
+                () => ReadLyricsText(track));
         if (_current != track) return; // 已切歌
         string? text = localText;
         if (string.IsNullOrWhiteSpace(text)
@@ -694,6 +700,7 @@ public partial class MainWindow
             catch { /* 線上失敗照顯示找不到 */ }
         }
         if (_current != track) return;
+        _currentLyricsRaw = text;
         var parsed = ParseLyrics(text);
         if (parsed.Count == 0)
             parsed.Add(new LyricLine { Text = "找不到歌詞" });
@@ -728,6 +735,9 @@ public partial class MainWindow
 
     private static string? ReadLyricsText(Track track)
     {
+        // 0. 編輯/手動載入版（標記路徑相符，優先過一切）
+        string? edited = LyricsExtra.TryReadEditedLyrics(track);
+        if (!string.IsNullOrWhiteSpace(edited)) return edited;
         // 1. 中央歌詞資料夾
         try
         {
@@ -812,7 +822,7 @@ public partial class MainWindow
                     }
                 }
                 if (content.Length > 0)
-                    lines.Add(new LyricLine { TimeSecs = t, Text = content });
+                    lines.Add(new LyricLine { TimeSecs = t, Text = LyricsExtra.ToTraditionalIfEnabled(content) });
             }
             return lines.OrderBy(l => l.TimeSecs).ToList();
         }
@@ -820,7 +830,7 @@ public partial class MainWindow
         {
             string line = raw.Trim();
             if (line.Length > 0 && !Regex.IsMatch(line, @"^\[(ti|ar|al|by|offset):"))
-                lines.Add(new LyricLine { Text = line });
+                lines.Add(new LyricLine { Text = LyricsExtra.ToTraditionalIfEnabled(line) });
         }
         return lines;
     }
@@ -828,7 +838,7 @@ public partial class MainWindow
     private void UpdateActiveLyric(bool force = false)
     {
         if (_lyricLines.Count == 0 || _current == null) return;
-        double pos = CurrentRelSecs() + (_current.LyricsOffset ?? 0);
+        double pos = CurrentRelSecs() + LyricsExtra.GetLyricsOffset(_current);
         // 二分搜尋，唔好每 100ms 由頭線性掃成首歌詞
         int idx = -1, lo = 0, hi = _lyricLines.Count - 1;
         while (lo <= hi)
@@ -839,12 +849,17 @@ public partial class MainWindow
             else hi = mid - 1;
         }
         if (idx == _activeLyricIndex && !force) return;
-        if (_activeLyricIndex >= 0 && _activeLyricIndex < _lyricLines.Count)
-            _lyricLines[_activeLyricIndex].IsActive = false;
+        int prevIdx = _activeLyricIndex;
+        if (prevIdx >= 0 && prevIdx < _lyricLines.Count)
+            _lyricLines[prevIdx].IsActive = false;
         _activeLyricIndex = idx;
         if (idx >= 0)
         {
             _lyricLines[idx].IsActive = true;
+            // 照舊版：自然唱到新行先閃光暈，跳轉（seek/切歌/開面板，
+            // force 或跳過 8 行）唔閃；上一行光暈唔截斷，淡完自己清。
+            bool jumped = force || prevIdx < 0 || Math.Abs(idx - prevIdx) > 8;
+            if (!jumped) PlayLyricGlow(idx);
             if (_lyricsVisible) CenterLyricLine(LyricsList, idx);
             if (_fullscreen) CenterLyricLine(FsLyricsList, idx);
         }

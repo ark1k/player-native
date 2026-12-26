@@ -246,6 +246,11 @@ public partial class MainWindow : Window
         InitFrameless();
         InitMotion();
         InitBatch20();
+        // 自訂背景/主色重開還原：舊版冇人喺啟動叫 ApplyAppearanceSettings，
+        // 存咗都唔套用。要喺 InitUiVersions（Themes.Apply 覆寫主色）同
+        // InitBatch20（設定頁建成）之後先套，watcher 負責之後即時變更。
+        ApplyAppearanceSettings();
+        HookSettingsWatcher();
         _shuffle = AppSettings.Get("shuffle") == "1";
         _repeatMode = Math.Clamp((int)AppSettings.GetDouble("repeatMode", 0), 0, 2);
         UpdateShuffleRepeatButtons();
@@ -324,48 +329,61 @@ public partial class MainWindow : Window
         string dbPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "Music Player", "library.db");
+        (List<Track> Tracks, List<(string Id, string Name, List<string> Paths)> Playlists) data
+            = (new List<Track>(),
+               new List<(string Id, string Name, List<string> Paths)>());
+        string? loadNote = null;
         if (!File.Exists(dbPath))
         {
-            StatusText.Text = $"找不到音樂庫：{dbPath}（請先用現有版加入歌曲）";
-            return;
+            // 冇舊 DB 都要載原生自己嘅音樂庫/清單（舊版直接 return，
+            // 原生加嘅歌同清單成批唔見）。
+            loadNote = "未找到舊版音樂庫，只載入原生音樂庫";
         }
-        (List<Track> Tracks, List<(string Id, string Name, List<string> Paths)> Playlists) data;
-        try
+        else
         {
-            data = await System.Threading.Tasks.Task.Run(() =>
+            try
             {
-                try { return ReadTracks(dbPath, readOnly: true); }
-                catch
+                data = await System.Threading.Tasks.Task.Run(() =>
                 {
-                    // WAL 只讀失敗：複製一份去暫存再讀，原檔完全唔掂
-                    string copyDir = Path.Combine(Path.GetTempPath(), "MusicPlayerNative");
-                    Directory.CreateDirectory(copyDir);
-                    string copyPath = Path.Combine(copyDir, "library-copy.db");
-                    File.Copy(dbPath, copyPath, overwrite: true);
-                    foreach (string suffix in new[] { "-wal", "-shm" })
+                    try { return ReadTracks(dbPath, readOnly: true); }
+                    catch
                     {
-                        string side = dbPath + suffix;
-                        if (File.Exists(side)) File.Copy(side, copyPath + suffix, overwrite: true);
-                        else if (File.Exists(copyPath + suffix)) File.Delete(copyPath + suffix);
+                        // WAL 只讀失敗：複製一份去暫存再讀，原檔完全唔掂
+                        string copyDir = Path.Combine(Path.GetTempPath(), "MusicPlayerNative");
+                        Directory.CreateDirectory(copyDir);
+                        string copyPath = Path.Combine(copyDir, "library-copy.db");
+                        File.Copy(dbPath, copyPath, overwrite: true);
+                        foreach (string suffix in new[] { "-wal", "-shm" })
+                        {
+                            string side = dbPath + suffix;
+                            if (File.Exists(side)) File.Copy(side, copyPath + suffix, overwrite: true);
+                            else if (File.Exists(copyPath + suffix)) File.Delete(copyPath + suffix);
+                        }
+                        return ReadTracks(copyPath, readOnly: false);
                     }
-                    return ReadTracks(copyPath, readOnly: false);
-                }
-            });
-        }
-        catch (Exception ex)
-        {
-            StatusText.Text = $"讀取音樂庫失敗：{ex.Message}";
-            return;
+                });
+            }
+            catch (Exception ex)
+            {
+                loadNote = $"讀取舊版音樂庫失敗（{ex.Message}），只載入原生音樂庫";
+            }
         }
         _all.Clear();
         _all.AddRange(data.Tracks);
-        MergeNativeLibrary();
+        // 次序關鍵：先放 DB 清單、再 merge 原生 overlay。舊版 merge 完
+        // 先 _playlists.Clear()+DB，自己存嘅清單俾自己清走。
         _playlists.Clear();
         _playlists.AddRange(data.Playlists);
+        MergeNativeLibrary();
+        // CUE 開關套用喺現有庫：舊整檔自動拆 / 總開關熄收返整檔。
+        bool cueChanged = ApplyCueLibraryTransforms();
+        if (cueChanged) SaveNativeLibrary();
         _byPath = null;
         ApplySavedOrder();
+        CaptureSortBaseline();
+        ApplySavedSortMode(); // 排序方式重開套用（舊版冇人叫）
         InitLiked();
-        _queue = new List<Track>(_all);
+        _queue = new List<Track>(NavTracks());
         // 隨機狀態記低咗但洗牌佇列冇重建，係「開隨機下一首唔隨機」主因：
         // 重開後 ActiveOrder 跌返順序清單。載入完即重建。
         if (_shuffle) BuildShuffleQueue(_current);
@@ -373,6 +391,10 @@ public partial class MainWindow : Window
         BuildSidebarAlbums();
         ApplyFilter();
         UpdateNavSelection();
+        _libraryLoaded = true;
+        if (loadNote != null && _all.Count == 0)
+            StatusText.Text = loadNote;
+        StartEmbeddedCueScan();
     }
 
     private static (List<Track>, List<(string Id, string Name, List<string> Paths)>)
@@ -449,17 +471,32 @@ public partial class MainWindow : Window
 
     private List<Track> NavTracks()
     {
-        if (_navOrder == null) return _all;
-        // 路徑對照表建一次重用，唔好每次篩選重建千幾項字典
-        if (_byPath == null)
+        List<Track> list;
+        if (_navOrder == null)
         {
-            _byPath = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
-            foreach (var t in _all) _byPath.TryAdd(t.Path, t);
+            list = _all;
         }
-        var list = new List<Track>(_navOrder.Count);
-        foreach (string p in _navOrder)
-            if (_byPath.TryGetValue(p, out var t)) list.Add(t);
-        return list;
+        else
+        {
+            // 路徑對照表建一次重用，唔好每次篩選重建千幾項字典
+            if (_byPath == null)
+            {
+                _byPath = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
+                foreach (var t in _all) _byPath.TryAdd(t.Path, t);
+            }
+            list = new List<Track>(_navOrder.Count);
+            foreach (string p in _navOrder)
+                if (_byPath.TryGetValue(p, out var t)) list.Add(t);
+        }
+        // cueHideDuplicate：同一檔案已有 CUE 分曲嗰陣，隱藏重複嘅整檔行
+        // （顯示+播放次序都隱藏，唔刪庫、唔郁清單引用，熄返即出返嚟）。
+        if (!CueHideDuplicateSetting) return list;
+        var realsWithSubs = new HashSet<string>(
+            _all.Where(t => t.Path.Contains("#cue:")).Select(t => t.RealPath),
+            StringComparer.OrdinalIgnoreCase);
+        if (realsWithSubs.Count == 0) return list;
+        return list.Where(t => t.Path.Contains("#cue:")
+            || !realsWithSubs.Contains(t.RealPath)).ToList();
     }
 
     private void ApplyFilter()
@@ -631,6 +668,7 @@ public partial class MainWindow : Window
         {
             _ = EnsureCoverAsync(track);
             _ = LoadLyricsAsync(track);
+            _ = PreloadNextLyricsAsync(PeekNext(auto: true, out _));
         }
         else
         {
@@ -780,9 +818,15 @@ endlessNewRound = false;
         // 隨機+冇循環：每次下一首重新隨機抽（預載抽定一次，唔重抽）。
         if (_shuffle && _repeatMode == 0)
         {
+            // cueSkipInstrumental：自動推進唔播伴奏分曲。手動抽定嘅
+            // 伴奏到自動推進嗰陣要重抽，唔好照播。
+            if (auto && CueSkipInstrumentalSetting
+                && _pendingRandomNext != null
+                && IsCueInstrumental(_pendingRandomNext))
+                _pendingRandomNext = null;
             if (_pendingRandomNext == null)
             {
-                _pendingRandomNext = DrawRandomNext();
+                _pendingRandomNext = DrawRandomNext(auto);
                 if (_pendingRandomNext != null)
                 {
                     // 抽中邊首即推上預覽 list 第二位，面板顯示嘅
@@ -811,17 +855,26 @@ endlessNewRound = false;
                 if (_repeatMode == 0 && auto) return null;
                 idx = 0; // 全部循環行完由頭同一序列；手動下一首到尾都返頭
             }
-            if (!order[idx].IsMissing) return order[idx];
+            if (order[idx].IsMissing) continue;
+            // cueSkipInstrumental 淨係自動推進略過；手動下一首/手動
+            // 揀歌照播（用戶明確想聽）。全部都係伴奏就回 null 停，
+            // 唔好無限循環搵。
+            if (auto && CueSkipInstrumentalSetting
+                && IsCueInstrumental(order[idx]))
+                continue;
+            return order[idx];
         }
         return null;
     }
 
     // 重新隨機抽一首：唔抽目前嗰首，盡量避開連續同一歌手。
-    private Track? DrawRandomNext()
+    private Track? DrawRandomNext(bool auto = false)
     {
         var source = _shuffleQueue.Count > 0 ? _shuffleQueue
             : _queue.Count > 0 ? _queue : _all;
-        var pool = source.Where(t => !t.IsMissing && t != _current).ToList();
+        var pool = source.Where(t => !t.IsMissing && t != _current
+            && !(auto && CueSkipInstrumentalSetting
+                 && IsCueInstrumental(t))).ToList();
         if (pool.Count == 0) return null;
         var diffArtist = _current == null ? pool
             : pool.Where(t => !SameArtist(_current, t)).ToList();

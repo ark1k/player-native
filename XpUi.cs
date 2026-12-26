@@ -3,6 +3,8 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
+using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace MusicPlayerNative;
 
@@ -17,7 +19,12 @@ namespace MusicPlayerNative;
 public partial class MainWindow
 {
     private bool _xpNowTab;
+    private string _xpTab = "library"; // now/library/playlists/settings
     private string _xpPane = "visualizer"; // visualizer/cover/lyrics
+    private DispatcherTimer? _xpSyncTimer;
+    private string? _xpLyricTrackPath;
+    private List<LyricLine> _xpLyricLines = new();
+    private int _xpLyricGen;
     private readonly Dictionary<string, Color?> _coverAccentCache = new();
     private int _playerAccentGen;
 
@@ -56,16 +63,25 @@ public partial class MainWindow
     private void ApplyXpUi()
     {
         bool xp = _uiVersion == 2;
-        XpChromeRow.Height = new GridLength(xp ? 62 : 0);
+        XpChromeRow.Height = new GridLength(xp ? 64 : 0);
         XpChromeBar.Visibility = xp ? Visibility.Visible : Visibility.Collapsed;
+        XpVisualSection.Visibility = xp
+            ? Visibility.Visible : Visibility.Collapsed;
         if (xp)
         {
             ApplyXpPalette();
             StyleXpChrome();
-            SetXpTab(_xpNowTab);
+            SetXpTab(_xpNowTab, _xpTab);
+            _xpSyncTimer ??= new DispatcherTimer
+            { Interval = TimeSpan.FromMilliseconds(400) };
+            _xpSyncTimer.Tick -= XpSyncTimer_Tick;
+            _xpSyncTimer.Tick += XpSyncTimer_Tick;
+            _xpSyncTimer.Start();
         }
         else
         {
+            _xpSyncTimer?.Stop();
+            _xpTab = "library";
             RestoreModernChrome();
             _xpNowTab = false;
             QueuePanel.Visibility = Visibility.Collapsed;
@@ -112,7 +128,7 @@ public partial class MainWindow
         QueuePanel.BorderThickness = new Thickness(1, 0, 0, 0);
         VisualiserPanel.Background = Grad(("#E8EFF7", 0), ("#B9C9DC", 0.55), ("#93A9C2", 1));
         FullscreenPanel.Background = Grad(("#E8EFF7", 0), ("#B9C9DC", 0.55), ("#93A9C2", 1));
-        QueueTitleText.Text = "播放清單";
+        QueueTitleText.Text = "正在播放清單";
         NowPanel.Background = Grad(("#1D4E89", 0), ("#0B2A52", 1));
         SetPanelScope(NowPanel);
 
@@ -130,8 +146,8 @@ public partial class MainWindow
         NowArtistText.FontFamily = new FontFamily("Courier New, Microsoft JhengHei UI");
         NowArtistText.FontSize = 11.5;
         NowChevron.Stroke = B("#4FAE5F");
-        NowCoverBorder.Width = 40;
-        NowCoverBorder.Height = 40;
+        NowCoverBorder.Width = 46; // 舊版底欄封面 52／XP 原本 40 中間值
+        NowCoverBorder.Height = 46;
         NowCoverBorder.CornerRadius = new CornerRadius(3);
         foreach (var b in new[]
                  {
@@ -149,7 +165,11 @@ public partial class MainWindow
         TimeDurText.Foreground = B("#1C2F4A");
         TimeCurText.FontFamily = new FontFamily("Courier New");
         TimeDurText.FontFamily = new FontFamily("Courier New");
+        SeekTrack.Height = 5; // 舊 ui_V3 進度軌 5px
+        SeekFill.Height = 5;
         StyleXpTabs();
+        StyleXpPresets();
+        SyncXpNowInfo();
     }
 
     private static void StyleXpCaptionButton(Button b, Brush bg)
@@ -229,8 +249,10 @@ public partial class MainWindow
         NowArtistText.FontSize = 12.5;
         NowChevron.SetResourceReference(
             System.Windows.Shapes.Shape.StrokeProperty, "FaintBrush");
-        NowCoverBorder.Width = 56;
-        NowCoverBorder.Height = 56;
+        NowCoverBorder.Width = 52;
+        NowCoverBorder.Height = 52;
+        SeekTrack.Height = 3;
+        SeekFill.Height = 3;
         NowCoverBorder.CornerRadius = new CornerRadius(12);
         foreach (var b in new[]
                  {
@@ -254,9 +276,13 @@ public partial class MainWindow
 
     private void StyleXpTabs()
     {
-        foreach (var (btn, active) in new[]
-                 { (XpTabLibrary, !_xpNowTab), (XpTabNow, _xpNowTab) })
+        foreach (var (btn, key) in new[]
+                 {
+                     (XpTabNow, "now"), (XpTabLibrary, "library"),
+                     (XpTabPlaylists, "playlists"), (XpTabSettings, "settings"),
+                 })
         {
+            bool active = _xpTab == key;
             btn.Background = active
                 ? Grad(("#5B8CFF", 0), ("#245EDB", 1))
                 : Grad(("#F2F6FB", 0), ("#C3D2E3", 1));
@@ -267,17 +293,42 @@ public partial class MainWindow
         }
     }
 
-    // WMP 分頁：音樂庫（側欄＋清單）／正在播放（效果/封面/歌詞＋右清單）
-    private void SetXpTab(bool now)
+    private void StyleXpPresets()
+    {
+        foreach (var btn in new[]
+                 { XpPresetSpectrum, XpPresetTunnel, XpPresetStardust })
+        {
+            bool active = btn.Tag is string t
+                && int.TryParse(t, out int idx) && idx == _visualPreset;
+            if (active)
+            {
+                btn.SetResourceReference(Button.BackgroundProperty, "SelectedBrush");
+                btn.SetResourceReference(Button.ForegroundProperty, "AccentTextBrush");
+                btn.FontWeight = FontWeights.Bold;
+            }
+            else
+            {
+                btn.Background = Brushes.Transparent;
+                btn.SetResourceReference(Button.ForegroundProperty, "SubBrush");
+                btn.FontWeight = FontWeights.Normal;
+            }
+        }
+    }
+
+    // WMP 分頁（照預覽）：正在播放（左導覽＋中央視覺效果＋右清單）／
+    // 音樂庫／播放清單／設定。顏色跟返現有 XP 色，唔跟預覽米色。
+    private void SetXpTab(bool now, string? tab = null)
     {
         if (_uiVersion != 2) return;
         _xpNowTab = now;
+        _xpTab = tab ?? (now ? "now" : "library");
         StyleXpTabs();
+        // 左導覽兩個分頁都常駐（照預覽），除非用戶自己收起側欄
+        SidebarColumn.Width = new GridLength(_sidebarCollapsed ? 0 : 210);
+        SidebarPanel.Visibility = _sidebarCollapsed
+            ? Visibility.Collapsed : Visibility.Visible;
         if (!now)
         {
-            SidebarColumn.Width = new GridLength(_sidebarCollapsed ? 0 : 210);
-            SidebarPanel.Visibility = _sidebarCollapsed
-                ? Visibility.Collapsed : Visibility.Visible;
             MainPanel.Visibility = Visibility.Visible;
             SetVisualiserVisible(false);
             Grid.SetColumn(NowPanel, 2);
@@ -286,12 +337,14 @@ public partial class MainWindow
                 ? Visibility.Visible : Visibility.Collapsed;
             QueuePanel.Visibility = Visibility.Collapsed;
             QueueColumn.Width = new GridLength(0);
+            if (_xpTab == "library")
+                SettingsPanel.Visibility = Visibility.Collapsed;
+            if (_xpTab == "playlists")
+                PlaylistSection.Visibility = Visibility.Visible;
             RefreshMainView();
         }
         else
         {
-            SidebarColumn.Width = new GridLength(0);
-            SidebarPanel.Visibility = Visibility.Collapsed;
             MainPanel.Visibility = Visibility.Collapsed;
             SettingsPanel.Visibility = Visibility.Collapsed;
             LyricsColumn.Width = new GridLength(0);
@@ -299,6 +352,7 @@ public partial class MainWindow
             QueuePanel.Visibility = Visibility.Visible;
             RefreshQueuePanel(scrollToCurrent: true);
             SetXpPane(_xpPane);
+            SyncXpNowInfo();
         }
     }
 
@@ -323,16 +377,166 @@ public partial class MainWindow
         }
     }
 
-    private void XpTabLibrary_Click(object sender, RoutedEventArgs e) => SetXpTab(false);
-    private void XpTabNow_Click(object sender, RoutedEventArgs e) => SetXpTab(true);
-    private void XpAddFiles_Click(object sender, RoutedEventArgs e) => _ = PickAndAddFilesAsync();
-    private void XpAddFolder_Click(object sender, RoutedEventArgs e) => _ = PickAndAddFolderAsync();
-    private void XpSettings_Click(object sender, RoutedEventArgs e)
+    private void XpTabLibrary_Click(object sender, RoutedEventArgs e)
+        => SetXpTab(false, "library");
+    private void XpTabNow_Click(object sender, RoutedEventArgs e)
+        => SetXpTab(true, "now");
+    private void XpTabPlaylists_Click(object sender, RoutedEventArgs e)
+        => SetXpTab(false, "playlists");
+    private void XpTabSettings_Click(object sender, RoutedEventArgs e)
+        => OpenXpSettings(sender, e);
+
+    private void OpenXpSettings(object sender, RoutedEventArgs e)
     {
-        SetXpTab(false);
+        SetXpTab(false, "settings");
         if (SettingsPanel.Visibility != Visibility.Visible)
             SettingsButton_Click(sender, e);
     }
+
+    // 左下「設定」掣＋設定頁關閉掣共用：原 handler 照叫，
+    // ui_V2 開設定先切去設定分頁版面，關咗返音樂庫分頁標示。
+    private void SettingsToggleWrap_Click(object sender, RoutedEventArgs e)
+    {
+        if (_uiVersion == 2
+            && SettingsPanel.Visibility != Visibility.Visible)
+        {
+            OpenXpSettings(sender, e);
+            return;
+        }
+        SettingsButton_Click(sender, e);
+        if (_uiVersion == 2)
+        {
+            _xpTab = SettingsPanel.Visibility == Visibility.Visible
+                ? "settings" : "library";
+            StyleXpTabs();
+        }
+    }
+
+    // 側欄導覽包裝：原 handler 照叫；ui_V2 喺正在播放分頁撳導覽
+    // 即刻切返音樂庫睇結果，唔好撳完冇反應。
+    private void XpNavAll_Click(object sender, RoutedEventArgs e)
+    { NavAll_Click(sender, e); if (_uiVersion == 2) SetXpTab(false, "library"); }
+    private void XpNavAlbums_Click(object sender, RoutedEventArgs e)
+    { NavAlbums_Click(sender, e); if (_uiVersion == 2) SetXpTab(false, "library"); }
+    private void XpNavArtists_Click(object sender, RoutedEventArgs e)
+    { NavArtists_Click(sender, e); if (_uiVersion == 2) SetXpTab(false, "library"); }
+    private void XpNavLiked_Click(object sender, RoutedEventArgs e)
+    { NavLiked_Click(sender, e); if (_uiVersion == 2) SetXpTab(false, "library"); }
+    private void XpNavPlaylists_Click(object sender, RoutedEventArgs e)
+    {
+        NavPlaylists_Click(sender, e);
+        if (_uiVersion == 2 && !_xpNowTab)
+        {
+            _xpTab = PlaylistSection.Visibility == Visibility.Visible
+                ? "playlists" : "library";
+            StyleXpTabs();
+        }
+    }
+
+    private void XpPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string t
+            || !int.TryParse(t, out int idx)) return;
+        _visualPreset = Math.Clamp(idx, 0, VisualPresets.Length - 1);
+        _visualPresetAt = DateTime.Now;
+        VisualiserPresetText.Text = VisualPresets[_visualPreset];
+        SetXpTab(true, "now");
+        SetXpPane("visualizer");
+        StyleXpPresets();
+    }
+
+    // 頂欄搜尋：同步去主搜尋框（即時篩選），Enter 切去音樂庫睇結果
+    private void XpSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        XpSearchHint.Visibility = string.IsNullOrEmpty(XpSearchBox.Text)
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (SearchBox.Text != XpSearchBox.Text)
+            SearchBox.Text = XpSearchBox.Text;
+    }
+
+    private void XpSearchBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        SetXpTab(false, "library");
+    }
+
+    private void QueueCover_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Image img && img.DataContext is QueueItem q)
+            _ = EnsureCoverAsync(q.Track);
+    }
+
+    private void QueueCover_DataContextChanged(object sender,
+        DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is QueueItem q)
+            _ = EnsureCoverAsync(q.Track);
+    }
+
+    private void XpSyncTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_uiVersion != 2 || !_xpNowTab) return;
+        SyncXpNowInfo();
+        StyleXpPresets();
+    }
+
+    // 中央視覺效果下面資訊卡＋歌詞條同步（冇星星評分、冇提示文字）
+    private void SyncXpNowInfo()
+    {
+        if (_uiVersion != 2) return;
+        XpNowTitleText.Text = _current?.Title ?? "未播放";
+        XpNowArtistText.Text = _current?.Subtitle ?? "";
+        XpNowCoverImage.Source = PanelCoverImage.Source ?? _current?.CoverThumb;
+        string fmt = PanelFormatText.Text;
+        XpNowFormatText.Text = fmt == "—" ? "" : fmt;
+        QueueCountText.Text = _queueItems.Count > 0
+            ? $"{_queueItems.Count:N0} 首" : "";
+        XpNowLyricText.Text = CurrentXpLyricLine();
+    }
+
+    private string CurrentXpLyricLine()
+    {
+        if (_current == null) return "";
+        // 主歌詞面板已載入目前歌：用佢嘅亮起行（連線上歌詞）
+        if (_lyricsPendingTrack == null)
+        {
+            var active = _lyricLines.FirstOrDefault(l => l.IsActive);
+            if (active != null) return active.Text;
+        }
+        // 未載入主面板：自己讀本地/快取歌詞計目前行，唔顯示上一首
+        if (_xpLyricTrackPath != _current.Path)
+        {
+            _xpLyricTrackPath = _current.Path;
+            _xpLyricLines = new List<LyricLine>();
+            int gen = ++_xpLyricGen;
+            var track = _current;
+            _ = System.Threading.Tasks.Task.Run(() => ReadLyricsText(track))
+                .ContinueWith(t =>
+                {
+                    if (gen != _xpLyricGen || _current?.Path != track.Path)
+                        return;
+                    _xpLyricLines = ParseLyrics(
+                        t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion
+                            ? t.Result : null);
+                    Dispatcher.BeginInvoke(new Action(SyncXpNowInfo));
+                }, System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext());
+            return "";
+        }
+        double pos = CurrentRelSecs() + LyricsExtra.GetLyricsOffset(_current);
+        string line = "";
+        foreach (var l in _xpLyricLines)
+        {
+            if (l.TimeSecs >= 0 && l.TimeSecs <= pos) line = l.Text;
+            else if (l.TimeSecs > pos) break;
+        }
+        return line;
+    }
+
+    private void XpAddFiles_Click(object sender, RoutedEventArgs e) => _ = PickAndAddFilesAsync();
+    private void XpAddFolder_Click(object sender, RoutedEventArgs e) => _ = PickAndAddFolderAsync();
+    private void XpSettings_Click(object sender, RoutedEventArgs e)
+        => OpenXpSettings(sender, e);
     private void XpUiV1_Click(object sender, RoutedEventArgs e)
     {
         _uiVersion = 1;

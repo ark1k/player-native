@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using Microsoft.Win32;
 
 namespace MusicPlayerNative;
@@ -20,6 +21,9 @@ public partial class MainWindow
     {
         SortBox.SelectedIndex = Math.Clamp((int)AppSettings.GetDouble("sortMode", 0), 0, 4);
         BuildCategorizedSettings();
+        ShowSettingsCategory(_settingsCat);
+        PlaylistPanel.LayoutUpdated += (_, _) => RestylePlaylistNav();
+        RestylePlaylistNav();
         TrackList.ContextMenu = BuildTrackContextMenu();
         AlbumList.ContextMenu = BuildTrackContextMenu();
         AllowDrop = true;
@@ -130,13 +134,6 @@ public partial class MainWindow
     }
 
     // ---------- 設定分類 UI ----------
-    private TextBlock CatHeader(string text) => new()
-    {
-        Text = text, FontSize = 17, FontWeight = FontWeights.SemiBold,
-        Margin = new Thickness(0, 30, 0, 4),
-        Foreground = (Brush)FindResource("TextBrush"),
-    };
-
     private CheckBox SettingCheck(string key, string label, bool def = false)
     {
         var cb = new CheckBox
@@ -150,7 +147,7 @@ public partial class MainWindow
     }
 
     private StackPanel SettingSlider(string key, string label, double min, double max,
-        double def, string unit = "")
+        double def, string unit = "", Action? onChanged = null)
     {
         var panel = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
         var grid = new Grid();
@@ -170,17 +167,20 @@ public partial class MainWindow
             Minimum = min, Maximum = max,
             Value = Math.Clamp(AppSettings.GetDouble(key, def), min, max),
             Margin = new Thickness(0, 6, 0, 0),
+            Style = (Style)FindResource("FlatSlider"),
+            IsMoveToPointEnabled = true,
         };
         void Show() => val.Text = $"{slider.Value:0.##}{unit}";
         Show();
         slider.ValueChanged += (_, _) =>
-        { Show(); AppSettings.SetDouble(key, slider.Value); };
+        { Show(); AppSettings.SetDouble(key, slider.Value); onChanged?.Invoke(); };
         panel.Children.Add(grid);
         panel.Children.Add(slider);
         return panel;
     }
 
-    private StackPanel SettingText(string key, string label, string def = "")
+    private StackPanel SettingText(string key, string label, string def = "",
+        Action? onChanged = null)
     {
         var panel = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
         panel.Children.Add(new TextBlock
@@ -190,10 +190,15 @@ public partial class MainWindow
         });
         var box = new TextBox
         {
-            Text = AppSettings.Get(key) ?? def, FontSize = 13,
-            Padding = new Thickness(10, 7, 10, 7),
+            Text = AppSettings.Get(key) ?? def, FontSize = 13.5,
+            Padding = new Thickness(12, 8, 12, 8), MinHeight = 38,
+            BorderThickness = new Thickness(1),
         };
-        box.TextChanged += (_, _) => AppSettings.Set(key, box.Text);
+        box.SetResourceReference(TextBox.BackgroundProperty, "InputBrush");
+        box.SetResourceReference(TextBox.ForegroundProperty, "TextBrush");
+        box.SetResourceReference(TextBox.BorderBrushProperty, "BorderBrush");
+        box.TextChanged += (_, _) =>
+        { AppSettings.Set(key, box.Text); onChanged?.Invoke(); };
         panel.Children.Add(box);
         return panel;
     }
@@ -202,71 +207,128 @@ public partial class MainWindow
     {
         var b = new Button
         {
-            Content = label, FontSize = 13, Padding = new Thickness(14, 7, 14, 7),
+            // 舊版 chip-btn：高 38、字 14；native 原本約 32/13，取中間 38/13.5
+            Content = label, FontSize = 13.5, Height = 38,
+            Padding = new Thickness(14, 0, 14, 0),
             Margin = new Thickness(0, 12, 8, 0), HorizontalAlignment = HorizontalAlignment.Left,
         };
         b.Click += (_, _) => act();
         return b;
     }
 
+    // 設定分類：頂部橫排膠囊，撳邊個只顯示邊個卡（照預覽）。
+    private string _settingsCat = "library";
+
+    private void SettingsCat_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is string cat)
+            ShowSettingsCategory(cat);
+    }
+
+    private void ShowSettingsCategory(string cat)
+    {
+        _settingsCat = cat;
+        var panels = new (string Key, Border Panel)[]
+        {
+            ("library", SettingsCatLibrary),
+            ("playlists", SettingsCatPlaylists),
+            ("playback", SettingsCatPlayback),
+            ("lyrics", SettingsCatLyrics),
+            ("appearance", SettingsCatAppearance),
+            ("audio", SettingsCatAudio),
+            ("discord", SettingsCatDiscord),
+            ("performance", SettingsCatPerformance),
+            ("diagnostics", SettingsCatDiagnostics),
+        };
+        foreach (var (key, panel) in panels)
+            panel.Visibility = key == cat
+                ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var child in SettingsCatBar.Children)
+        {
+            if (child is not Button b) continue;
+            bool active = (b.Tag as string) == cat;
+            b.SetResourceReference(Button.BackgroundProperty,
+                active ? "AccentBrush" : "InputBrush");
+            b.SetResourceReference(Button.ForegroundProperty,
+                active ? "OnAccentBrush" : "SubBrush");
+            b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+        SettingsScrollViewer.ScrollToTop();
+    }
+
+    private void StyleSettingCombos(DependencyObject root)
+    {
+        foreach (object child in LogicalTreeHelper.GetChildren(root))
+        {
+            if (child is ComboBox box)
+            {
+                box.Height = 38;
+                box.FontSize = 14;
+                box.Padding = new Thickness(12, 8, 12, 8);
+                box.SetResourceReference(ComboBox.BackgroundProperty, "InputBrush");
+                box.SetResourceReference(ComboBox.ForegroundProperty, "TextBrush");
+                box.SetResourceReference(ComboBox.BorderBrushProperty, "BorderBrush");
+            }
+            if (child is DependencyObject dep) StyleSettingCombos(dep);
+        }
+    }
+
     private void BuildCategorizedSettings()
     {
-        var root = SettingsExtraPanel;
-        root.Children.Clear();
+        // 每類入自己卡嘅佔位；SettingsExtraPanel 只留相容標記
+        // （UiVersions 靠佢 Children.Count 判斷要唔要轉 UI 重建）。
+        SettingsExtraPanel.Children.Clear();
+        SettingsExtraPanel.Children.Add(new TextBlock
+        { Visibility = Visibility.Collapsed, Text = "settings-built" });
+        var library = SettingsExtraLibrary;
+        var playlists = SettingsExtraPlaylists;
+        var playback = SettingsExtraPlayback;
+        var lyrics = SettingsExtraLyrics;
+        var appearance = SettingsExtraAppearance;
+        var audio = SettingsExtraAudio;
+        var discord = SettingsExtraDiscord;
+        var performance = SettingsExtraPerformance;
+        foreach (var panel in new[]
+                 { library, playlists, playback, lyrics, appearance, audio, discord, performance })
+            panel.Children.Clear();
 
         // 音樂庫
-        root.Children.Add(CatHeader("音樂庫"));
         var libRow = new WrapPanel();
         libRow.Children.Add(SettingButton("加入歌曲…", () => _ = PickAndAddFilesAsync()));
         libRow.Children.Add(SettingButton("加入資料夾…", () => _ = PickAndAddFolderAsync()));
         libRow.Children.Add(SettingButton("重新整理", () => _ = RefreshLibraryAsync()));
         libRow.Children.Add(SettingButton("清空音樂庫", ClearLibraryWithConfirm));
-        root.Children.Add(libRow);
-        root.Children.Add(SettingCheck("autoScanFolders", "自動掃描已加入資料夾"));
-        root.Children.Add(SettingCheck("cueEnabled", "啟用 CUE 分曲", def: true));
-        root.Children.Add(SettingCheck("cueAutoSplitOld", "舊整檔自動拆分", def: true));
-        root.Children.Add(SettingCheck("cueSkipInstrumental", "略過 CUE 伴奏分曲"));
-        root.Children.Add(SettingCheck("cueHideDuplicate", "隱藏 CUE 重複"));
+        library.Children.Add(libRow);
+        library.Children.Add(SettingCheck("autoScanFolders", "自動掃描已加入資料夾"));
+        library.Children.Add(SettingCheck("cueEnabled", "啟用 CUE 分曲", def: true));
+        library.Children.Add(SettingCheck("cueAutoSplitOld", "舊整檔自動拆分", def: true));
+        library.Children.Add(SettingCheck("cueSkipInstrumental", "略過 CUE 伴奏分曲"));
+        library.Children.Add(SettingCheck("cueHideDuplicate", "隱藏 CUE 重複"));
 
         // 播放清單
-        root.Children.Add(CatHeader("播放清單"));
         var plRow = new WrapPanel();
         plRow.Children.Add(SettingButton("新增播放清單", CreatePlaylistPrompt));
         plRow.Children.Add(SettingButton("匯出播放清單…", ExportPlaylistPrompt));
         plRow.Children.Add(SettingButton("匯入播放清單…", () => _ = ImportPlaylistAsync()));
-        root.Children.Add(plRow);
+        playlists.Children.Add(plRow);
 
         // 播放
-        root.Children.Add(CatHeader("播放"));
-        root.Children.Add(SettingSlider("playSpeed", "播放速度", 0.5, 2.0, 1.0, "×"));
-        root.Children.Add(SettingCheck("keepPitch", "變速保持音高", def: true));
-        root.Children.Add(SettingSlider("pitchSemitones", "移調（半音）", -6, 6, 0));
-        root.Children.Add(SettingSlider("reverbMix", "混響", 0, 100, 0, "%"));
-        root.Children.Add(SettingCheck("skipSilence", "略過結尾靜音"));
-        root.Children.Add(SettingCheck("keepScreenOn", "播放時保持螢幕開啟"));
-        root.Children.Add(SettingCheck("loopListAtEnd", "清單播完自動由頭播"));
-        root.Children.Add(SettingCheck("preventClipping", "防止削波", def: true));
-        var eqRow = new WrapPanel();
-        foreach (string preset in new[] { "平直", "低音", "高音", "人聲", "流行", "搖滾", "古典" })
-        {
-            string p = preset;
-            eqRow.Children.Add(SettingButton($"EQ：{p}", () => ApplyEqPreset(p)));
-        }
-        root.Children.Add(eqRow);
+        playback.Children.Add(SettingSlider("playSpeed", "播放速度", 0.5, 2.0, 1.0, "×"));
+        playback.Children.Add(SettingCheck("keepPitch", "變速保持音高", def: true));
+        playback.Children.Add(SettingSlider("pitchSemitones", "移調（半音）", -6, 6, 0));
+        playback.Children.Add(SettingCheck("skipSilence", "略過結尾靜音"));
+        playback.Children.Add(SettingCheck("keepScreenOn", "播放時保持螢幕開啟"));
+        playback.Children.Add(SettingCheck("loopListAtEnd", "清單播完自動由頭播"));
 
-        // 歌詞
-        root.Children.Add(CatHeader("歌詞"));
-        root.Children.Add(SettingCheck("lyricsFollow", "跟隨捲動", def: true));
-        root.Children.Add(SettingCheck("lyricsS2T", "簡體歌詞顯示轉繁體", def: true));
-        root.Children.Add(SettingCheck("lyricsCache", "線上歌詞快取", def: true));
-        root.Children.Add(SettingCheck("lyricsPreloadNext", "預載下一首歌詞", def: true));
-        root.Children.Add(SettingSlider("lyricsFontSize", "歌詞字體大小", 12, 32, 15, "px"));
-        root.Children.Add(SettingCheck("lyricsGlow", "亮起光暈", def: true));
-        root.Children.Add(SettingSlider("lyricsGlowStrength", "光暈強度", 0, 100, 50, "%"));
-        root.Children.Add(SettingSlider("lyricsGlowSpread", "光暈擴散", 0, 100, 50, "%"));
-        root.Children.Add(SettingSlider("lyricsGlowBrightness", "光暈亮度", 0, 100, 70, "%"));
-        root.Children.Add(SettingSlider("lyricsGlowTime", "光暈時間", 0, 2000, 400, "ms"));
-        root.Children.Add(SettingText("lyricsGlowColor", "光暈顏色（#RRGGBB）", "#C85A32"));
+        // 歌詞（線上搜尋開關喺 XAML 卡入面，喺呢啲之前）
+        lyrics.Children.Add(SettingCheck("lyricsFollow", "跟隨捲動", def: true));
+        var s2t = SettingCheck("lyricsS2T", "簡體歌詞顯示轉繁體", def: true);
+        s2t.Click += (_, _) => { if (_current != null) _ = LoadLyricsAsync(_current); };
+        lyrics.Children.Add(s2t);
+        lyrics.Children.Add(SettingCheck("lyricsCache", "線上歌詞快取", def: true));
+        lyrics.Children.Add(SettingCheck("lyricsPreloadNext", "預載下一首歌詞", def: true));
+        lyrics.Children.Add(SettingSlider("lyricsFontSize", "歌詞字體大小", 12, 32, 15, "px"));
+        AddLyricGlowSettings(lyrics);
         var lyrRow = new WrapPanel();
         lyrRow.Children.Add(SettingButton("編輯目前歌詞…", EditCurrentLyrics));
         lyrRow.Children.Add(SettingButton("匯出歌詞…", ExportCurrentLyrics));
@@ -274,50 +336,178 @@ public partial class MainWindow
         lyrRow.Children.Add(SettingButton("重新搜尋歌詞", () =>
         { if (_current != null) _ = LoadLyricsAsync(_current); }));
         lyrRow.Children.Add(SettingButton("清除歌詞快取", ClearLyricsCache));
-        root.Children.Add(lyrRow);
-        root.Children.Add(new TextBlock
+        lyrics.Children.Add(lyrRow);
+        _lyricsOffsetLabel = new TextBlock
+        {
+            FontSize = 13, Margin = new Thickness(0, 16, 0, 0),
+            Foreground = (Brush)FindResource("TextBrush"),
+        };
+        lyrics.Children.Add(_lyricsOffsetLabel);
+        var offRow = new WrapPanel();
+        offRow.Children.Add(SettingButton("偏移 −0.5 秒", () => AdjustCurrentLyricsOffset(-0.5)));
+        offRow.Children.Add(SettingButton("偏移 +0.5 秒", () => AdjustCurrentLyricsOffset(0.5)));
+        offRow.Children.Add(SettingButton("重設偏移", ResetCurrentLyricsOffset));
+        lyrics.Children.Add(offRow);
+        RefreshLyricsOffsetLabel();
+        lyrics.Children.Add(new TextBlock
         {
             FontSize = 12, Margin = new Thickness(0, 8, 0, 0),
             Foreground = (Brush)FindResource("MutedBrush"),
             Text = $"歌詞快取大小：{LyricsCacheSizeText()}",
         });
 
-        // 外觀
-        root.Children.Add(CatHeader("外觀"));
+        // 外觀（主題掣＋介面版本喺 XAML 卡入面，喺呢啲之前）
         var bgRow = new WrapPanel();
         bgRow.Children.Add(SettingButton("自訂背景圖片…", PickBackgroundImage));
         bgRow.Children.Add(SettingButton("清除背景圖片", () =>
         { AppSettings.Set("bgImage", ""); ApplyAppearanceSettings(); }));
         bgRow.Children.Add(SettingButton("自訂程式圖標…", PickAppIcon));
-        root.Children.Add(bgRow);
-        root.Children.Add(SettingText("bgColor", "背景純色（#RRGGBB，留空跟主題）"));
-        root.Children.Add(SettingSlider("bgDarkness", "背景暗度", 0, 100, 40, "%"));
-        root.Children.Add(SettingSlider("bgBlur", "背景模糊", 0, 60, 24, "px"));
-        root.Children.Add(SettingText("accentColor", "主色（#RRGGBB，留空跟主題）"));
-        root.Children.Add(CoverAccentSettingCheck());
-        root.Children.Add(SettingCheck("animations", "界面動畫", def: true));
-        root.Children.Add(SettingSlider("animSpeed", "動畫速度", 0.5, 2.0, 1.0, "×"));
-        root.Children.Add(SettingCheck("frostedGlass", "磨砂玻璃"));
-        root.Children.Add(SettingCheck("spectrum", "頻譜顯示"));
-        root.Children.Add(SettingCheck("coverRotate", "封面旋轉"));
-        root.Children.Add(SettingCheck("smoothScroll", "平滑捲動", def: true));
-        root.Children.Add(SettingCheck("searchCentered", "搜尋欄置中"));
-        root.Children.Add(SettingSlider("uiScale", "介面縮放", 0.8, 1.4, 1.0, "×"));
-        root.Children.Add(SettingText("uiFont", "字體（留空跟預設）"));
-        root.Children.Add(SettingText("windowMaterial", "窗口材質（none／mica／acrylic）", "none"));
+        appearance.Children.Add(bgRow);
+        appearance.Children.Add(SettingText("bgColor", "背景純色（#RRGGBB，留空跟主題）"));
+        appearance.Children.Add(SettingSlider("bgDarkness", "背景暗度", 0, 100, 40, "%"));
+        appearance.Children.Add(SettingSlider("bgBlur", "背景模糊", 0, 60, 24, "px"));
+        appearance.Children.Add(SettingText("accentColor", "主色（#RRGGBB，留空跟主題）"));
+        appearance.Children.Add(CoverAccentSettingCheck());
+        appearance.Children.Add(SettingCheck("frostedGlass", "磨砂玻璃"));
+        appearance.Children.Add(SettingCheck("spectrum", "頻譜顯示"));
+        appearance.Children.Add(SettingCheck("coverRotate", "封面旋轉"));
+        appearance.Children.Add(SettingCheck("searchCentered", "搜尋欄置中"));
+        appearance.Children.Add(SettingText("uiFont", "字體（留空跟預設）"));
+        appearance.Children.Add(SettingText("windowMaterial", "窗口材質（none／mica／acrylic）", "none"));
 
-        // Discord 細節
-        root.Children.Add(CatHeader("Discord 細節"));
-        root.Children.Add(SettingText("discordStatusText", "狀態文本"));
-        root.Children.Add(SettingText("discordLine1", "第一行內容（{title}／{artist}／{album}）", "{title}"));
-        root.Children.Add(SettingText("discordLine2", "第二行內容", "{artist}"));
-        root.Children.Add(SettingText("discordLine3", "第三行內容", "{album}"));
-        root.Children.Add(SettingText("discordAppName", "應用程式名稱"));
-        root.Children.Add(SettingCheck("discordHideDetails", "隱藏詳細信息"));
-        root.Children.Add(SettingCheck("discordShowTime", "顯示時間", def: true));
-        root.Children.Add(SettingText("discordClientId", "自訂 Client ID（留空用內置）"));
-        root.Children.Add(SettingText("discordAssetKey", "圖片 Asset Key"));
-        root.Children.Add(SettingText("discordBadge", "徽章文字"));
+        // 音訊（輸出裝置/無縫/正常化/淡入淡出/EQ 滑桿喺 XAML 卡入面）
+        audio.Children.Add(SettingSlider("reverbMix", "混響", 0, 100, 0, "%"));
+        audio.Children.Add(SettingCheck("preventClipping", "防止削波", def: true));
+        var eqRow = new WrapPanel();
+        foreach (string preset in new[] { "平直", "低音", "高音", "人聲", "流行", "搖滾", "古典" })
+        {
+            string p = preset;
+            eqRow.Children.Add(SettingButton($"EQ：{p}", () => ApplyEqPreset(p)));
+        }
+        audio.Children.Add(eqRow);
+
+        // Discord 細節（Rich Presence 三開關喺 XAML 卡入面）
+        discord.Children.Add(SettingText("discordStatusText", "狀態文本"));
+        discord.Children.Add(SettingText("discordLine1", "第一行內容（{title}／{artist}／{album}）", "{title}"));
+        discord.Children.Add(SettingText("discordLine2", "第二行內容", "{artist}"));
+        discord.Children.Add(SettingText("discordLine3", "第三行內容", "{album}"));
+        discord.Children.Add(SettingText("discordAppName", "應用程式名稱"));
+        discord.Children.Add(SettingCheck("discordHideDetails", "隱藏詳細信息"));
+        discord.Children.Add(SettingCheck("discordShowTime", "顯示時間", def: true));
+        discord.Children.Add(SettingText("discordClientId", "自訂 Client ID（留空用內置）"));
+        discord.Children.Add(SettingText("discordAssetKey", "圖片 Asset Key"));
+        discord.Children.Add(SettingText("discordBadge", "徽章文字"));
+
+        // 效能
+        performance.Children.Add(SettingCheck("animations", "界面動畫", def: true));
+        performance.Children.Add(SettingSlider("animSpeed", "動畫速度", 0.5, 2.0, 1.0, "×"));
+        performance.Children.Add(SettingCheck("smoothScroll", "平滑捲動", def: true));
+        performance.Children.Add(SettingSlider("uiScale", "介面縮放", 0.8, 1.4, 1.0, "×"));
+
+        // 診斷卡內容全喺 XAML（PerfDiagText＋重置掣），冇動態項。
+
+        foreach (var panel in new[]
+                 { library, playlists, playback, lyrics, appearance, audio, discord, performance })
+            StyleSettingCombos(panel);
+        ShowSettingsCategory(_settingsCat);
     }
 
+    // ---------- 左欄播放清單（照舊版：圖示＋名稱＋數量） ----------
+    // BuildPlaylistNav（其他檔）砌 collage 行；呢度喺 LayoutUpdated
+    // 即場換成藍色清單圓角方塊圖示行，保住原本 Click/Tag 唔郁。
+    // 兩個 UI 共用同一側欄，所以兩邊都係呢個樣。
+    private bool _restylingPlaylist;
+
+    private void PlaylistAddButton_Click(object sender, RoutedEventArgs e)
+        => CreatePlaylistPrompt();
+
+    private void RestylePlaylistNav()
+    {
+        if (_restylingPlaylist) return;
+        _restylingPlaylist = true;
+        try
+        {
+            string count = _playlists.Count(p => !p.Name.Contains("讚好"))
+                .ToString("N0");
+            if (PlaylistCountText.Text != count)
+                PlaylistCountText.Text = count;
+            foreach (var child in PlaylistPanel.Children)
+            {
+                if (child is not Button btn) continue;
+                string name;
+                int songs;
+                if (btn.Tag is ValueTuple<string, string, List<string>> pl)
+                { name = pl.Item2; songs = pl.Item3.Count; }
+                else continue;
+                if ((btn.Content as Grid)?.Tag as string == "plIconRow")
+                {
+                    // 已換樣：只更新選中底色
+                    if (_navTitle == name)
+                        btn.SetResourceReference(Button.BackgroundProperty, "SelectedBrush");
+                    else btn.Background = Brushes.Transparent;
+                    continue;
+                }
+                var grid = new Grid { Tag = "plIconRow" };
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition());
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var iconBg = new LinearGradientBrush
+                { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
+                iconBg.GradientStops.Add(new GradientStop(
+                    (Color)ColorConverter.ConvertFromString("#245EDB"), 0));
+                iconBg.GradientStops.Add(new GradientStop(
+                    (Color)ColorConverter.ConvertFromString("#5B8CFF"), 0.55));
+                iconBg.GradientStops.Add(new GradientStop(
+                    (Color)ColorConverter.ConvertFromString("#7EC8FF"), 1));
+                iconBg.Freeze();
+                var icon = new Border
+                {
+                    Width = 34, Height = 34, CornerRadius = new CornerRadius(9),
+                    Background = iconBg,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Child = new Path
+                    {
+                        Data = Geometry.Parse(
+                            "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"),
+                        Stroke = Brushes.White, StrokeThickness = 2.4,
+                        StrokeStartLineCap = PenLineCap.Round,
+                        Width = 17, Height = 17, Stretch = Stretch.Uniform,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    },
+                };
+                grid.Children.Add(icon);
+                var nameText = new TextBlock
+                {
+                    Text = name, FontSize = 14, FontWeight = FontWeights.SemiBold,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                nameText.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
+                Grid.SetColumn(nameText, 1);
+                grid.Children.Add(nameText);
+                var countText = new TextBlock
+                {
+                    Text = $"{songs:N0} 首", FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 2, 0),
+                };
+                countText.SetResourceReference(TextBlock.ForegroundProperty, "FaintBrush");
+                Grid.SetColumn(countText, 2);
+                grid.Children.Add(countText);
+                btn.Content = grid;
+                btn.Height = 44; // 舊版 side-item min-height 44
+                btn.Padding = new Thickness(6, 0, 6, 0);
+                btn.Margin = new Thickness(0, 0, 0, 2);
+                btn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                if (_navTitle == name)
+                    btn.SetResourceReference(Button.BackgroundProperty, "SelectedBrush");
+                else btn.Background = Brushes.Transparent;
+                btn.Click += (_, _) =>
+                    Dispatcher.BeginInvoke(new Action(RestylePlaylistNav));
+            }
+        }
+        finally { _restylingPlaylist = false; }
+    }
 }

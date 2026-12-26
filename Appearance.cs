@@ -47,9 +47,10 @@ public enum WindowMaterial
 }
 
 // ---------- Discord 細節自訂設定模型 ----------
-// key 跟設定頁對齊。注意：Discord.cs 而家係內置 Client ID + 固定
-// details/state/large_text，呢個模型淨係存設定 + 砌文字，
-// 要真正生效要 Discord.cs 改用 BuildLines 嘅結果同 ClientId/AssetKey。
+// key 跟設定頁對齊。Discord.cs 送出時 Load 呢個模型：BuildLines 砌
+// details/state/large_text、ClientId 非空用自訂（改咗重連）、
+// AssetKey 做預設圖、HideDetails 三行唔送。AppName/Badge 冇
+// Discord activity 對應欄位（程式名後台定死），淨係存設定唔送出。
 public sealed class DiscordDetailsSettings
 {
     public bool Enabled { get; set; } = true;          // discordEnabled（預設開）
@@ -109,7 +110,10 @@ public sealed class DiscordDetailsSettings
             .Replace("{title}", track.Title)
             .Replace("{artist}", track.Artist)
             .Replace("{album}", track.Album)
-            .Replace("{status}", paused ? "已暫停" : "播放中")
+            // {status}：用戶填咗狀態文本就用佢，冇填用播放狀態。
+            .Replace("{status}", StatusText.Trim().Length > 0
+                ? StatusText.Trim()
+                : paused ? "已暫停" : "播放中")
             .Trim();
         if (text.Length == 0) return null;
         return text.Length <= 128 ? text : text[..127] + "…";
@@ -217,12 +221,16 @@ public sealed class AppearanceSettings : INotifyPropertyChanged
         set => SetField(ref _accentFromCover, value);
     }
 
-    // 跟封面優先過自訂色（設定頁兩個掣同時有值嗰陣嘅定義）。
-    public AccentMode EffectiveAccentMode => AccentFromCover
-        ? AccentMode.Cover
-        : Appearance.TryParseColor(AccentColorHex, out _)
+    // 自訂色優先：accentFromCover 預設開、而且只管全螢幕播放頁
+    // （XpUi.RefreshPlayerAccent），唔應該擋住主介面自訂主色——
+    // 舊版跟封面優先 + 預設開 = 用戶填咗主色永遠唔生效（重開唔還原
+    // 嘅其中一條根源）。冇自訂色先至到跟封面/主題。
+    public AccentMode EffectiveAccentMode =>
+        Appearance.TryParseColor(AccentColorHex, out _)
             ? AccentMode.Custom
-            : AccentMode.Theme;
+            : AccentFromCover
+                ? AccentMode.Cover
+                : AccentMode.Theme;
 
     private WindowMaterial _material = WindowMaterial.None;
     public WindowMaterial Material // windowMaterial：none/mica/mica-alt/acrylic
