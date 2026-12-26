@@ -735,6 +735,14 @@
             <Border.RenderTransform>
                 <TranslateTransform x:Name="FullscreenShift"/>
             </Border.RenderTransform>
+            <Grid>
+                <!-- 背景：封面模糊放大底色（舊版），靜態圖+模糊，唔逐幀重繪 -->
+                <Image x:Name="FsBgImage" Stretch="UniformToFill" Opacity="0.55">
+                    <Image.Effect>
+                        <BlurEffect Radius="70" KernelType="Gaussian" RenderingBias="Performance"/>
+                    </Image.Effect>
+                </Image>
+                <Border Background="{DynamicResource BaseBrush}" Opacity="0.45"/>
             <DockPanel Margin="40,18,40,24">
                 <Grid DockPanel.Dock="Top">
                     <Border Background="{DynamicResource InputBrush}" CornerRadius="999"
@@ -745,11 +753,11 @@
                                     Click="FsTabCover_Click"/>
                             <Button x:Name="FsTabLyrics" Content="歌詞" FontSize="13" Width="76" Height="32"
                                     Click="FsTabLyrics_Click"/>
-                            <Button x:Name="FsTabQueue" Content="佇列" FontSize="13" Width="76" Height="32"
+                            <Button x:Name="FsTabQueue" Content="接下來播放" FontSize="13" Width="104" Height="32"
                                     Click="FsTabQueue_Click"/>
                         </StackPanel>
                     </Border>
-                    <Button Content="⌄" FontSize="20" Width="42" Height="42" HorizontalAlignment="Right"
+                    <Button Content="⌄" FontSize="20" Width="42" Height="42" HorizontalAlignment="Left"
                             Click="FullscreenButton_Click" ToolTip="收起（Esc）"/>
                 </Grid>
                 <Grid Margin="0,16,0,0">
@@ -760,8 +768,13 @@
                             <Image x:Name="FsCoverImage" Stretch="UniformToFill"
                                    RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
+                        <Border Background="{DynamicResource SelectedBrush}" CornerRadius="999" Padding="16,6"
+                                HorizontalAlignment="Center" Margin="0,18,0,0" Opacity="0.9">
+                            <TextBlock x:Name="FsFormatText" Text="—" FontSize="12"
+                                       Foreground="{DynamicResource MutedBrush}"/>
+                        </Border>
                         <TextBlock x:Name="FsTitleText" Text="未播放" FontSize="28" FontWeight="SemiBold"
-                                   HorizontalAlignment="Center" TextAlignment="Center" Margin="0,24,0,0"
+                                   HorizontalAlignment="Center" TextAlignment="Center" Margin="0,16,0,0"
                                    Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
                         <TextBlock x:Name="FsArtistText" Text="" FontSize="15" HorizontalAlignment="Center"
                                    TextAlignment="Center" Margin="0,6,0,0"
@@ -893,6 +906,7 @@
                     </Grid>
                 </Grid>
             </DockPanel>
+            </Grid>
         </Border>
         <!-- 全螢幕相容元素（舊 code 引用，唔顯示） -->
         <StackPanel Visibility="Collapsed">

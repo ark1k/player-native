@@ -480,6 +480,7 @@ public partial class MainWindow
         }
         catch { }
         PanelFormatText.Text = ext.Length > 0 ? ext + detail : "—";
+        FsFormatText.Text = PanelFormatText.Text;
         bool synced = _lyricLines.Any(l => l.TimeSecs >= 0);
         PanelLyricsStateText.Text = _lyricLines.Count == 0
             ? "歌詞"

@@ -190,6 +190,7 @@ public partial class MainWindow
         if (bmp != null && _current == track)
         {
             PanelCoverImage.Source = bmp;
+            FsBgImage.Source = bmp;
             FsCoverImage.Source = bmp;
             FsLyricsCoverImage.Source = bmp;
             FsQueueCoverImage.Source = bmp;
