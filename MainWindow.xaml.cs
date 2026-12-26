@@ -41,6 +41,18 @@ public sealed class Track : INotifyPropertyChanged
     }
     public string IndexText { get; set; } = "";
 
+    private string _coverDiag = "封面未載入";
+    public string CoverDiag
+    {
+        get => _coverDiag;
+        set
+        {
+            if (_coverDiag == value) return;
+            _coverDiag = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CoverDiag)));
+        }
+    }
+
     public string RealPath
     {
         get
@@ -185,6 +197,7 @@ public partial class MainWindow : Window
         RestoreWindowBounds();
         TrackList.ItemsSource = _visible;
         InitLyricsPanel();
+        InitQueuePanel();
         _shuffle = AppSettings.Get("shuffle") == "1";
         _repeatMode = Math.Clamp((int)AppSettings.GetDouble("repeatMode", 0), 0, 2);
         UpdateShuffleRepeatButtons();
@@ -380,8 +393,8 @@ public partial class MainWindow : Window
         }
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.7"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.7";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.8"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.8";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -453,6 +466,7 @@ public partial class MainWindow : Window
         _ = EnsureCoverAsync(track);
         _ = LoadLyricsAsync(track);
         PlayButton.Content = autoplay ? "⏸" : "▶";
+        RefreshQueuePanel();
         // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
         return true;
     }
@@ -571,6 +585,7 @@ public partial class MainWindow : Window
             BuildShuffleQueue(_current);
         }
         UpdateShuffleRepeatButtons();
+        RefreshQueuePanel();
     }
 
     private void RepeatButton_Click(object sender, RoutedEventArgs e)
@@ -578,6 +593,7 @@ public partial class MainWindow : Window
         _repeatMode = (_repeatMode + 1) % 3;
         AppSettings.SetDouble("repeatMode", _repeatMode);
         UpdateShuffleRepeatButtons();
+        RefreshQueuePanel();
     }
 
     private void UpdateShuffleRepeatButtons()
@@ -693,6 +709,106 @@ public partial class MainWindow : Window
     {
         if (sender is Button b && b.DataContext is Track t) ToggleLiked(t);
         e.Handled = true;
+    }
+
+
+    // 右鍵歌行：狀態列顯示封面來源/失敗原因，方便截圖診斷。
+    private void TrackList_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is FrameworkElement fe && fe.DataContext is Track t)
+        {
+            StatusText.Text = $"{t.Title}：{t.CoverDiag}";
+            _ = EnsureCoverAsync(t);
+        }
+    }
+
+    // ---------- 播放序列（接下來播放） ----------
+    // 顯示真實播放次序：隨機用洗牌佇列，否則目前清單次序；
+    // 目前歌標示，撳歌跳播（唔改次序）。同歌詞面板互斥，共用右欄。
+
+    public sealed class QueueItem : INotifyPropertyChanged
+    {
+        public Track Track { get; init; } = null!;
+        public string PosText { get; init; } = "";
+        private bool _isCurrent;
+        public bool IsCurrent
+        {
+            get => _isCurrent;
+            set
+            {
+                if (_isCurrent == value) return;
+                _isCurrent = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsCurrent)));
+            }
+        }
+        public event PropertyChangedEventHandler? PropertyChanged;
+    }
+
+    private readonly ObservableCollection<QueueItem> _queueItems = new();
+    private bool _queueVisible;
+
+    private void InitQueuePanel()
+    {
+        QueueList.ItemsSource = _queueItems;
+        _queueVisible = AppSettings.Get("rightPanel") == "queue";
+        if (_queueVisible) SetRightPanel("queue", save: false);
+        RefreshQueuePanel();
+    }
+
+    // 右欄互斥：歌詞/播放序列/收起，記住選擇。
+    private void SetRightPanel(string panel, bool save = true)
+    {
+        _queueVisible = panel == "queue";
+        _lyricsVisible = panel == "lyrics";
+        QueueColumn.Width = new GridLength(_queueVisible ? 300 : 0);
+        LyricsColumn.Width = new GridLength(_lyricsVisible ? 300 : 0);
+        if (save) AppSettings.Set("rightPanel", panel);
+        if (_queueVisible) RefreshQueuePanel(scrollToCurrent: true);
+        if (_lyricsVisible) UpdateActiveLyric(force: true);
+    }
+
+    private void QueueButton_Click(object sender, RoutedEventArgs e)
+        => SetRightPanel(_queueVisible ? "none" : "queue");
+
+    private void RefreshQueuePanel(bool scrollToCurrent = false)
+    {
+        var order = ActiveOrder();
+        bool same = _queueItems.Count == order.Count
+            && _queueItems.Select(q => q.Track).SequenceEqual(order);
+        if (!same)
+        {
+            _queueItems.Clear();
+            for (int i = 0; i < order.Count; i++)
+                _queueItems.Add(new QueueItem
+                {
+                    Track = order[i],
+                    PosText = (i + 1).ToString(),
+                });
+        }
+        QueueItem? currentItem = null;
+        foreach (var item in _queueItems)
+        {
+            item.IsCurrent = item.Track == _current;
+            if (item.IsCurrent) currentItem = item;
+        }
+        QueueModeText.Text = _repeatMode == 2
+            ? "單首循環中"
+            : _shuffle ? "隨機次序" : "清單次序";
+        if (_queueVisible && currentItem != null
+            && (scrollToCurrent || _queueItems.IndexOf(currentItem) >= 0))
+        {
+            // 只捲面板本身，唔郁主清單
+            QueueList.ScrollIntoView(currentItem);
+        }
+    }
+
+    private void QueueList_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is FrameworkElement fe && fe.DataContext is QueueItem item
+            && !item.Track.IsMissing)
+        {
+            PlayTrack(item.Track);
+        }
     }
 
     private void PlayButton_Click(object sender, RoutedEventArgs e)
@@ -996,7 +1112,13 @@ public partial class MainWindow : Window
             AppSettings.Set("updateAttemptedAt",
                 DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
             SaveWindowBounds(); // 重開前存低視窗大細/位置（音量/主題已即時存）
-            mgr.ApplyUpdatesAndRestart(update);
+            // 靜默套用：WaitExitThenApplyUpdates silent=true 唔彈更新進度視窗，
+            // 背景套用完自己重開。ApplyUpdatesAndRestart 無 silent 參數會彈窗。
+            // 注意 beta1.7 本身仲係舊碼，更新上 beta1.8 嗰次仍會彈一次，
+            // beta1.8 之後先完全靜默。
+            mgr.WaitExitThenApplyUpdates(update, silent: true, restart: true);
+            StopPlayback(manual: true);
+            Application.Current.Shutdown();
         }
         catch
         {

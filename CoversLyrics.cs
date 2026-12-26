@@ -42,22 +42,41 @@ public partial class MainWindow
     private readonly HashSet<string> _coverLoading = new();
 
     // 同 folder＋同專輯先共用封面，嚴格唔跨 folder／跨專輯。
-    // 專輯標籤空白唔分組（免同 folder 唔同專輯亂套）。
+    // 專輯字串先正規化（全形/半形、大小寫、多餘空格、尾隨碟號標記），
+    // 免同一專輯因標籤寫法少少唔同分唔到組、補唔到圖。
+    private static string NormalizeAlbum(string album)
+    {
+        string a = album.Normalize(System.Text.NormalizationForm.FormKC).Trim().ToLowerInvariant();
+        a = Regex.Replace(a, @"\s+", " ");
+        a = Regex.Replace(a, @"[\s\-–—]*[\(\[]?\s*(disc|disk|cd)\s*\d+\s*[\)\]]?\s*$", "");
+        return a.Trim();
+    }
+
     private static string? CoverGroupKey(Track t)
     {
-        string album = t.Album.Trim().ToLowerInvariant();
+        string album = NormalizeAlbum(t.Album);
         if (album.Length == 0) return null;
-        string dir = (Path.GetDirectoryName(t.RealPath) ?? "").ToLowerInvariant();
+        string dir = (Path.GetDirectoryName(t.RealPath) ?? "")
+            .Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
         return dir + "\n" + album;
     }
 
+    // thumbs-v2：舊版快取可能存低解唔到/空白縮圖，換目錄即失效重建。
     private static string ThumbDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "Music Player Native", "thumbs");
+        "Music Player Native", "thumbs-v2");
 
     private void CoverImage_Loaded(object sender, RoutedEventArgs e)
     {
         if (sender is Image img && img.DataContext is Track t)
+            _ = EnsureCoverAsync(t);
+    }
+
+    // 虛擬化行回收：容器換咗歌（DataContext 變）但 Loaded 唔會再觸發，
+    // 舊版只靠 Loaded 觸發載入，回收行就會一直空白。DataContext 一變即載。
+    private void CoverImage_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is Track t)
             _ = EnsureCoverAsync(t);
     }
 
@@ -77,7 +96,7 @@ public partial class MainWindow
                 if (_current == track) NowCoverImage.Source = bmp;
             }
         }
-        catch { /* 封面失敗唔阻播放 */ }
+        catch (Exception ex) { track.CoverDiag = $"封面載入失敗：{ex.Message}"; }
         finally
         {
             lock (_coverLoading) _coverLoading.Remove(track.Path);
@@ -92,47 +111,78 @@ public partial class MainWindow
         {
             if (_coverCache.TryGetValue(key, out var cached)) return cached;
         }
+        var notes = new List<string>();
         BitmapImage? result = null;
-        try
+        string thumbPath = Path.Combine(ThumbDir,
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..24] + ".jpg");
+        // 快取縮圖要驗證：檔案存在唔代表解到，解唔到就刪走重新搵來源，
+        // 舊版一見檔案存在就唔再試其他來源，爛快取會永久空白。
+        if (File.Exists(thumbPath))
         {
-            string thumbPath = Path.Combine(ThumbDir,
-                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..24] + ".jpg");
-            if (!File.Exists(thumbPath))
+            try
             {
-                byte[]? bytes = ReadCoverBytes(track);
-                // 自己冇封面：同 folder＋同專輯其他歌有就共用
-                // （實機同專輯有啲有封面有啲空白，就係逐首內嵌唔齊）。
-                if ((bytes == null || bytes.Length == 0) && groupKey != null)
+                if (new FileInfo(thumbPath).Length > 0)
                 {
-                    lock (_coverCache)
-                    {
-                        if (_groupCoverCache.TryGetValue(groupKey, out var groupCached))
-                            result = groupCached;
-                    }
-                    var donors = result != null
-                        ? Enumerable.Empty<Track>()
-                        : _all
-                        .Where(t => t != track && CoverGroupKey(t) == groupKey)
-                        .OrderByDescending(t => !string.IsNullOrEmpty(t.PinnedCover))
-                        .ThenByDescending(t => !string.IsNullOrEmpty(t.CoverPath));
-                    foreach (var donor in donors)
-                    {
-                        if (donor.CoverThumb != null) { result = donor.CoverThumb; break; }
-                        bytes = ReadCoverBytes(donor);
-                        if (bytes != null && bytes.Length > 0) break;
-                    }
-                }
-                if (result == null && bytes != null && bytes.Length > 0)
-                {
-                    Directory.CreateDirectory(ThumbDir);
-                    SaveThumbnail(bytes, thumbPath, 160);
+                    result = LoadBitmap(thumbPath, 96);
+                    if (result.PixelWidth <= 0) result = null;
+                    else notes.Add("來源：縮圖快取");
                 }
             }
-            if (result == null && File.Exists(thumbPath))
-                result = LoadBitmap(thumbPath, 96);
+            catch { result = null; }
+            if (result == null)
+            {
+                notes.Add("縮圖快取損壞，已刪除重建");
+                try { File.Delete(thumbPath); } catch { }
+            }
         }
-        catch { result = null; }
-        // 空白結果唔入快取，免之後補到圖都俾舊空白擋住。
+        if (result == null)
+        {
+            // 自己嘅來源逐個試：一個解唔到（爛檔/webp 無 codec/內嵌圖損壞）
+            // 就試下一個，唔好一失敗就空白。
+            foreach (var (label, bytes) in CoverCandidates(track))
+            {
+                result = TryMakeThumb(bytes, thumbPath, label, notes);
+                if (result != null) break;
+            }
+        }
+        if (result == null && groupKey != null)
+        {
+            lock (_coverCache)
+            {
+                if (_groupCoverCache.TryGetValue(groupKey, out var groupCached))
+                {
+                    result = groupCached;
+                    notes.Add("來源：同專輯共用（快取）");
+                }
+            }
+            if (result == null)
+            {
+                var donors = _all
+                    .Where(t => t != track && !t.IsMissing && CoverGroupKey(t) == groupKey)
+                    .OrderByDescending(t => t.CoverThumb != null)
+                    .ThenByDescending(t => !string.IsNullOrEmpty(t.PinnedCover))
+                    .ThenByDescending(t => !string.IsNullOrEmpty(t.CoverPath));
+                foreach (var donor in donors)
+                {
+                    if (donor.CoverThumb != null)
+                    {
+                        result = donor.CoverThumb;
+                        notes.Add($"來源：同專輯共用（{donor.Title}）");
+                        break;
+                    }
+                    foreach (var (label, bytes) in CoverCandidates(donor))
+                    {
+                        result = TryMakeThumb(bytes, thumbPath,
+                            $"同專輯共用（{donor.Title}）· {label}", notes);
+                        if (result != null) break;
+                    }
+                    if (result != null) break;
+                }
+            }
+        }
+        track.CoverDiag = result != null
+            ? "封面" + string.Join("；", notes)
+            : "封面找不到：" + (notes.Count > 0 ? string.Join("；", notes) : "無釘選/DB/內嵌/folder 圖，同專輯亦無");
         if (result != null)
         {
             lock (_coverCache)
@@ -149,44 +199,104 @@ public partial class MainWindow
         return result;
     }
 
-    private static byte[]? ReadCoverBytes(Track track)
+    // 解碼驗證＋存縮圖：解唔到回 null 俾呼叫方試下一個來源，唔拋例外中斷成條鏈。
+    private static BitmapImage? TryMakeThumb(byte[]? bytes, string thumbPath,
+        string label, List<string> notes)
     {
-        foreach (string? p in new[] { track.PinnedCover, track.CoverPath })
+        if (bytes == null || bytes.Length == 0) return null;
+        try
         {
+            Directory.CreateDirectory(ThumbDir);
+            string tmp = thumbPath + ".tmp";
+            SaveThumbnail(bytes, tmp, 160);
+            File.Move(tmp, thumbPath, overwrite: true);
+            var bmp = LoadBitmap(thumbPath, 96);
+            if (bmp.PixelWidth <= 0) throw new InvalidOperationException("縮圖尺寸為零");
+            notes.Add($"來源：{label}");
+            return bmp;
+        }
+        catch (Exception ex)
+        {
+            notes.Add($"{label} 解碼失敗（{ex.GetType().Name}）");
+            try { File.Delete(thumbPath + ".tmp"); } catch { }
+            return null;
+        }
+    }
+
+    // 封面候選來源（按次序）：釘選 > DB cover_path > 內嵌（全部圖，封面優先）
+    // > 同 folder 圖（評分揀選）。每個候選獨立，失敗逐個 fallback。
+    private static IEnumerable<(string Label, byte[] Bytes)> CoverCandidates(Track track)
+    {
+        foreach (var (label, p) in new[] { ("釘選封面", track.PinnedCover), ("DB 封面", track.CoverPath) })
+        {
+            byte[]? bytes = null;
             try
             {
                 if (!string.IsNullOrEmpty(p) && File.Exists(p))
-                    return File.ReadAllBytes(p);
+                    bytes = File.ReadAllBytes(p);
             }
             catch { }
+            if (bytes is { Length: > 0 }) yield return (label, bytes);
         }
-        // 內嵌封面
+        List<(string, byte[])> embedded = new();
         try
         {
             using var file = TagLib.File.Create(track.RealPath);
-            var pic = file.Tag.Pictures?.FirstOrDefault();
-            if (pic?.Data?.Data is { Length: > 0 } data) return data;
-        }
-        catch { }
-        // 同 folder 圖（嚴格範圍）
-        try
-        {
-            string? dir = Path.GetDirectoryName(track.RealPath);
-            if (dir != null && Directory.Exists(dir))
+            var pics = file.Tag.Pictures ?? Array.Empty<TagLib.IPicture>();
+            foreach (var pic in pics
+                         .OrderByDescending(p => p.Type == TagLib.PictureType.FrontCover))
             {
-                string[] exts = { ".jpg", ".jpeg", ".png", ".webp", ".bmp" };
-                var images = Directory.GetFiles(dir)
-                    .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant()))
-                    .ToList();
-                string[] preferred = { "cover", "folder", "front", "album", "artwork" };
-                string? pick = images.FirstOrDefault(f =>
-                    preferred.Contains(Path.GetFileNameWithoutExtension(f).ToLowerInvariant()));
-                pick ??= images.Count == 1 ? images[0] : null;
-                if (pick != null) return File.ReadAllBytes(pick);
+                // APIC 連結型（mime "-->"，data 係 URL）唔係圖，跳過
+                if (pic.MimeType == "-->") continue;
+                if (pic.Data?.Data is { Length: > 0 } data
+                    && !System.Text.Encoding.ASCII.GetString(
+                        data, 0, Math.Min(4, data.Length)).StartsWith("http"))
+                    embedded.Add(($"內嵌封面（{pic.Type}）", data));
             }
         }
         catch { }
-        return null;
+        foreach (var e in embedded) yield return e;
+        foreach (string imgPath in FolderImageCandidates(track.RealPath))
+        {
+            byte[]? bytes = null;
+            try { bytes = File.ReadAllBytes(imgPath); } catch { }
+            if (bytes is { Length: > 0 })
+                yield return ($"folder 圖 {Path.GetFileName(imgPath)}", bytes);
+        }
+    }
+
+    // 同 folder 圖評分：封面命名優先，避開背面/小冊子/碟面；
+    // 多張圖唔再直接放棄（舊版多張唔估係空白主因之一），
+    // 同分揀檔案較大嗰張（通常係封面原圖）。
+    private static List<string> FolderImageCandidates(string realPath)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(realPath);
+            if (dir == null || !Directory.Exists(dir)) return new List<string>();
+            string[] exts = { ".jpg", ".jpeg", ".png", ".webp", ".bmp" };
+            var images = Directory.GetFiles(dir)
+                .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant()))
+                .ToList();
+            int Score(string f)
+            {
+                string n = Path.GetFileNameWithoutExtension(f).ToLowerInvariant();
+                int score = 0;
+                if (n is "cover" or "folder" or "front" or "album" or "artwork" or "jacket") score += 100;
+                else if (n.Contains("cover") || n.Contains("front") || n.Contains("jacket")
+                         || n.Contains("artwork") || n.Contains("album")) score += 60;
+                if (n.Contains("back") || n.Contains("booklet") || n.Contains("disc")
+                    || n.Contains("cd") || n.Contains("label") || n.Contains("inlay")
+                    || n.Contains("obi") || n.Contains("spine")) score -= 80;
+                return score;
+            }
+            return images
+                .OrderByDescending(Score)
+                .ThenByDescending(f => { try { return new FileInfo(f).Length; } catch { return 0L; } })
+                .Take(4)
+                .ToList();
+        }
+        catch { return new List<string>(); }
     }
 
     private static void SaveThumbnail(byte[] bytes, string path, int maxSize)
@@ -194,13 +304,22 @@ public partial class MainWindow
         using var ms = new MemoryStream(bytes);
         var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
         var frame = decoder.Frames[0];
+        if (frame.PixelWidth <= 0 || frame.PixelHeight <= 0)
+            throw new InvalidOperationException("圖片尺寸為零");
         double scale = Math.Min(1.0, (double)maxSize / Math.Max(frame.PixelWidth, frame.PixelHeight));
-        BitmapSource source = frame;
-        if (scale < 1.0)
-            source = new TransformedBitmap(frame,
-                new System.Windows.Media.ScaleTransform(scale, scale));
+        int w = Math.Max(1, (int)Math.Round(frame.PixelWidth * scale));
+        int h = Math.Max(1, (int)Math.Round(frame.PixelHeight * scale));
+        // 合成到白底再存 JPEG：透明 PNG 直接入 JPEG encoder 會變黑/空白。
+        var visual = new System.Windows.Media.DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(System.Windows.Media.Brushes.White, null, new Rect(0, 0, w, h));
+            dc.DrawImage(frame, new Rect(0, 0, w, h));
+        }
+        var rtb = new RenderTargetBitmap(w, h, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        rtb.Render(visual);
         var encoder = new JpegBitmapEncoder { QualityLevel = 82 };
-        encoder.Frames.Add(BitmapFrame.Create(source));
+        encoder.Frames.Add(BitmapFrame.Create(rtb));
         using var fs = File.Create(path);
         encoder.Save(fs);
     }
@@ -225,17 +344,15 @@ public partial class MainWindow
     private int _activeLyricIndex = -1;
 
     private void LyricsButton_Click(object sender, RoutedEventArgs e)
-    {
-        _lyricsVisible = !_lyricsVisible;
-        LyricsColumn.Width = new GridLength(_lyricsVisible ? 300 : 0);
-        AppSettings.Set("lyricsVisible", _lyricsVisible ? "1" : "0");
-        if (_lyricsVisible) UpdateActiveLyric(force: true);
-    }
+        => SetRightPanel(_lyricsVisible ? "none" : "lyrics");
 
     private void InitLyricsPanel()
     {
         LyricsList.ItemsSource = _lyricLines;
-        _lyricsVisible = AppSettings.Get("lyricsVisible") == "1";
+        // 舊設定 lyricsVisible 遷移到 rightPanel
+        string panel = AppSettings.Get("rightPanel")
+            ?? (AppSettings.Get("lyricsVisible") == "1" ? "lyrics" : "none");
+        _lyricsVisible = panel == "lyrics";
         LyricsColumn.Width = new GridLength(_lyricsVisible ? 300 : 0);
     }
 
