@@ -488,7 +488,7 @@
                                                     <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">
                                                         <Setter TargetName="ThumbBd" Property="Background"
                                                                 Value="{DynamicResource TextBrush}"/>
-                                                        <Trigger.EnterActions>
+                                                        <DataTrigger.EnterActions>
                                                             <BeginStoryboard>
                                                                 <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
                                                                     <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
@@ -501,8 +501,8 @@
                                                                     </DoubleAnimation>
                                                                 </Storyboard>
                                                             </BeginStoryboard>
-                                                        </Trigger.EnterActions>
-                                                        <Trigger.ExitActions>
+                                                        </DataTrigger.EnterActions>
+                                                        <DataTrigger.ExitActions>
                                                             <BeginStoryboard>
                                                                 <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
                                                                     <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
@@ -513,7 +513,7 @@
                                                                                      To="0.5" Duration="0:0:0.24"/>
                                                                 </Storyboard>
                                                             </BeginStoryboard>
-                                                        </Trigger.ExitActions>
+                                                        </DataTrigger.ExitActions>
                                                     </DataTrigger>
                                                     <Trigger Property="IsDragging" Value="True">
                                                         <Setter TargetName="ThumbBd" Property="Background"
