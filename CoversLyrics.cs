@@ -212,11 +212,8 @@ public partial class MainWindow
                         if (_current == track)
                         {
                             NowCoverImage.Source = bmp;
-                            if (_largeCoverTrack != track)
-                            {
-                                PanelCoverImage.Source = bmp;
-                                FsCoverImage.Source = bmp;
-                            }
+                            // 面板/全螢幕大封面由 LoadLargeCoverAsync 原來源解碼，
+                            // 唔好用 68px 縮圖覆寫（會 blur）
                         }
                     });
             }
@@ -630,6 +627,7 @@ public partial class MainWindow
     private List<LyricLine> _lyricLines = new();
     private bool _lyricsVisible;
     private int _activeLyricIndex = -1;
+    private System.Windows.Threading.DispatcherTimer? _lyricScrollTimer;
 
     private void LyricsButton_Click(object sender, RoutedEventArgs e)
         => SetRightPanel(_lyricsVisible ? "none" : "lyrics");
@@ -642,7 +640,7 @@ public partial class MainWindow
         string panel = AppSettings.Get("rightPanel")
             ?? (AppSettings.Get("lyricsVisible") == "0" ? "none" : "lyrics");
         _lyricsVisible = panel == "lyrics";
-        LyricsColumn.Width = new GridLength(_lyricsVisible ? 320 : 0);
+        LyricsColumn.Width = new GridLength(_lyricsVisible ? 292 : 0);
     }
 
     private Track? _lyricsPendingTrack;
@@ -696,6 +694,7 @@ public partial class MainWindow
             FsLyricsList.ItemsSource = _lyricLines;
         if (_lyricLines.Count > 0) LyricsList.ScrollIntoView(_lyricLines[0]);
         UpdateActiveLyric(force: true);
+        UpdateFormatPill();
     }
 
     private static void CacheOnlineLyrics(Track track, string text)
@@ -855,10 +854,13 @@ public partial class MainWindow
             double target = Math.Max(0, y);
             double from = sv.VerticalOffset;
             if (Math.Abs(target - from) < 2) return;
+            // 單一 timer 重用：新一句即取消舊動畫，唔疊加逐幀捲動
+            _lyricScrollTimer?.Stop();
             var timer = new System.Windows.Threading.DispatcherTimer
             {
                 Interval = TimeSpan.FromMilliseconds(16),
             };
+            _lyricScrollTimer = timer;
             var start = DateTime.Now;
             timer.Tick += (_, _) =>
             {

@@ -70,7 +70,7 @@ public partial class MainWindow
         VisualiserButton.Visibility = _uiVersion == 2
             ? Visibility.Visible : Visibility.Collapsed;
         if (_uiVersion != 2) SetVisualiserVisible(false);
-        ApplyAlbumGrouping();
+        RefreshMainView();
         ApplyTitleBarStyle();
         // ui_V2 底欄顯示目前歌曲：確保底欄同歌名區可見（舊版 XP
         // 底欄冇 show 歌），切換即同步一次。
@@ -99,69 +99,6 @@ public partial class MainWindow
         Set("PlayingRowBrush", "#C9D7F2");
         Set("InputBrush", "#FFFFFF");
         Set("TrackBrush", "#A8BCE0");
-    }
-
-    // ui_V1 全部歌曲專輯分組：CollectionView 按「歌手 – 專輯」分組，
-    // 標題行大封面+專輯名+首數；播放清單/讚好/搜尋以外清單形式，
-    // ui_V2 亦清單形式。
-    private void ApplyAlbumGrouping()
-    {
-        var view = CollectionViewSource.GetDefaultView(TrackList.ItemsSource);
-        if (view == null) return;
-        view.GroupDescriptions.Clear();
-        TrackList.GroupStyle.Clear();
-        if (_uiVersion != 1 || _navOrder != null) { view.Refresh(); return; }
-        view.GroupDescriptions.Add(
-            new PropertyGroupDescription(nameof(Track.AlbumGroup)));
-        var headerTemplate = new DataTemplate();
-        var border = new FrameworkElementFactory(typeof(Border));
-        border.SetValue(Border.BackgroundProperty,
-            new DynamicResourceExtension("SelectedBrush"));
-        border.SetValue(Border.PaddingProperty, new Thickness(28, 18, 28, 14));
-        border.SetValue(Border.BorderBrushProperty,
-            new DynamicResourceExtension("BorderBrush"));
-        border.SetValue(Border.BorderThicknessProperty, new Thickness(0, 0, 0, 1));
-        var grid = new FrameworkElementFactory(typeof(Grid));
-        var col1 = new FrameworkElementFactory(typeof(ColumnDefinition));
-        col1.SetValue(ColumnDefinition.WidthProperty, new GridLength(164));
-        var col2 = new FrameworkElementFactory(typeof(ColumnDefinition));
-        col2.SetValue(ColumnDefinition.WidthProperty,
-            new GridLength(1, GridUnitType.Star));
-        grid.AppendChild(col1);
-        grid.AppendChild(col2);
-        var coverBorder = new FrameworkElementFactory(typeof(Border));
-        coverBorder.SetValue(Border.WidthProperty, 148.0);
-        coverBorder.SetValue(Border.HeightProperty, 148.0);
-        coverBorder.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
-        coverBorder.SetValue(Border.BackgroundProperty,
-            new DynamicResourceExtension("HoverBrush"));
-        var cover = new FrameworkElementFactory(typeof(Image));
-        cover.SetValue(Image.StretchProperty, Stretch.UniformToFill);
-        cover.SetBinding(Image.SourceProperty, new Binding("Items[0].CoverThumb"));
-        coverBorder.AppendChild(cover);
-        var stack = new FrameworkElementFactory(typeof(StackPanel));
-        stack.SetValue(Grid.ColumnProperty, 1);
-        stack.SetValue(StackPanel.VerticalAlignmentProperty, VerticalAlignment.Center);
-        var title = new FrameworkElementFactory(typeof(TextBlock));
-        title.SetBinding(TextBlock.TextProperty, new Binding("Name"));
-        title.SetValue(TextBlock.FontSizeProperty, 19.0);
-        title.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
-        title.SetValue(TextBlock.ForegroundProperty,
-            new DynamicResourceExtension("TextBrush"));
-        var count = new FrameworkElementFactory(typeof(TextBlock));
-        count.SetBinding(TextBlock.TextProperty,
-            new Binding("ItemCount") { StringFormat = "{0} 首歌曲" });
-        count.SetValue(TextBlock.FontSizeProperty, 12.0);
-        count.SetValue(TextBlock.ForegroundProperty,
-            new DynamicResourceExtension("MutedBrush"));
-        stack.AppendChild(title);
-        stack.AppendChild(count);
-        grid.AppendChild(coverBorder);
-        grid.AppendChild(stack);
-        border.AppendChild(grid);
-        headerTemplate.VisualTree = border;
-        TrackList.GroupStyle.Add(new GroupStyle { HeaderTemplate = headerTemplate });
-        view.Refresh();
     }
 
     // ---------- 拖動排序 ----------
@@ -220,8 +157,8 @@ public partial class MainWindow
         ReorderAllToMatchVisible();
         _queue = new List<Track>(_visible);
         SaveCustomOrder();
-        ApplyAlbumGrouping();
-        StatusText.Text = $"已重新排序（{moving.Count} 首）· 原生試用版 beta1.16";
+        RefreshMainView();
+        StatusText.Text = $"已重新排序（{moving.Count} 首）";
         e.Handled = true;
     }
 

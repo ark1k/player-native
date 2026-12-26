@@ -40,6 +40,19 @@ public sealed class Track : INotifyPropertyChanged
         }
     }
     public string IndexText { get; set; } = "";
+    public string AlbumIndexText { get; set; } = "";
+
+    private string _currentMarkText = "▶";
+    public string CurrentMarkText
+    {
+        get => _currentMarkText;
+        set
+        {
+            if (_currentMarkText == value) return;
+            _currentMarkText = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CurrentMarkText)));
+        }
+    }
 
     private string _coverDiag = "封面未載入";
     public string CoverDiag
@@ -229,6 +242,7 @@ public partial class MainWindow : Window
         InitQueuePanel();
         InitSettingsPanel();
         InitUiVersions();
+        InitUiV17();
         InitFrameless();
         InitMotion();
         _shuffle = AppSettings.Get("shuffle") == "1";
@@ -353,7 +367,9 @@ public partial class MainWindow : Window
         // 重開後 ActiveOrder 跌返順序清單。載入完即重建。
         if (_shuffle) BuildShuffleQueue(_current);
         BuildPlaylistNav();
+        BuildSidebarAlbums();
         ApplyFilter();
+        UpdateNavSelection();
     }
 
     private static (List<Track>, List<(string Id, string Name, List<string> Paths)>)
@@ -461,11 +477,13 @@ public partial class MainWindow : Window
         TrackList.ItemsSource = _visible;
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.16"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.16";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）"
+            : _albumView && _uiVersion == 1
+                ? $"大封面 · 按專輯排列 · {_visible.Count} 首歌曲"
+                : $"{_visible.Count} 首歌曲";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         PreloadCoversAround(0);
-        ApplyAlbumGrouping();
+        RefreshMainView();
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -603,7 +621,8 @@ public partial class MainWindow : Window
         {
             _activeLyricIndex = -1; // 歌詞唔重載，timer 會由頭高亮
         }
-        PlayButton.Content = FsPlayButton.Content = autoplay ? "⏸" : "▶";
+        SyncPlayState(autoplay);
+        UpdateFormatPill();
         if (!sameTrack) RefreshQueuePanel();
         UpdateIntegrations(trackChanged: !sameTrack);
         // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
@@ -667,7 +686,7 @@ public partial class MainWindow : Window
             StatusText.Text = $"播放失敗：{track.Title}（{error?.Message}）";
             try { output?.Dispose(); } catch { }
             try { reader?.Dispose(); } catch { }
-            PlayButton.Content = FsPlayButton.Content = "▶";
+            SyncPlayState(false);
             return;
         }
         _reader = reader;
@@ -828,7 +847,7 @@ public partial class MainWindow : Window
         _pendingRandomNext = null; // 抽咗就用，下一首再重新抽
         if (next == null)
         {
-            if (auto) PlayButton.Content = FsPlayButton.Content = "▶";
+            if (auto) SyncPlayState(false);
             return;
         }
         PlayTrack(next);
@@ -1075,18 +1094,24 @@ public partial class MainWindow : Window
     private void InitQueuePanel()
     {
         QueueList.ItemsSource = _queueItems;
-        _queueVisible = AppSettings.Get("rightPanel") == "queue";
-        if (_queueVisible) SetRightPanel("queue", save: false);
+        _queueVisible = false; // 序列喺全螢幕覆蓋層，開機唔自動開
         RefreshQueuePanel();
     }
 
     // 右欄互斥：歌詞/播放序列/收起，記住選擇。
     private void SetRightPanel(string panel, bool save = true)
     {
-        _queueVisible = panel == "queue";
+        if (panel == "queue")
+        {
+            // 接下來播放照舊版：全螢幕覆蓋層分頁，唔再開右欄
+            OpenFullscreen("queue");
+            return;
+        }
+        _queueVisible = false;
         _lyricsVisible = panel == "lyrics";
-        AnimateColumn(QueueColumn, _queueVisible ? 300 : 0, QueuePanel);
-        AnimateColumn(LyricsColumn, _lyricsVisible ? 320 : 0, NowPanel);
+        // 寬度一次過改，內容 transform/opacity 滑入（唔逐幀排版）
+        LyricsColumn.Width = new GridLength(_lyricsVisible ? 292 : 0);
+        if (_lyricsVisible) FadeSlideIn(NowPanel, fromY: 0, fromX: 18, ms: 220);
         if (save) AppSettings.Set("rightPanel", panel);
         if (_queueVisible) RefreshQueuePanel(scrollToCurrent: true);
         if (_lyricsVisible)
@@ -1099,7 +1124,11 @@ public partial class MainWindow : Window
     }
 
     private void QueueButton_Click(object sender, RoutedEventArgs e)
-        => SetRightPanel(_queueVisible ? "none" : "queue");
+    {
+        // 舊版分頁切換：開住接下來播放再撳返去封面頁，唔收起
+        if (_fullscreen && _fsPane == "queue") SetFsPane("cover");
+        else OpenFullscreen("queue");
+    }
 
     private bool _queueDirty = true;
 
@@ -1108,7 +1137,7 @@ public partial class MainWindow : Window
         // 面板收起嗰陣唔重建千幾行序列（舊版每次切歌/隨機重抽都
         // Clear+逐行 Add 觸發千幾次通知，面板冇開都凍結介面）；
         // 標記 dirty，開面板嗰陣 SetRightPanel 會 refresh。
-        if (!_queueVisible) { _queueDirty = true; return; }
+        if (!_fullscreen || _fsPane != "queue") { _queueDirty = true; return; }
         _queueDirty = false;
         var order = ActiveOrder();
         bool same = _queueItems.Count == order.Count;
@@ -1132,6 +1161,7 @@ public partial class MainWindow : Window
             }
             _queueItems = next;
             QueueList.ItemsSource = _queueItems;
+            FsQueueList.ItemsSource = _queueItems;
             _queueCurrentItem = null;
         }
         // 只更新舊/新目前歌兩行，唔掃成個清單寫 IsCurrent
@@ -1144,16 +1174,16 @@ public partial class MainWindow : Window
             if (currentItem != null) currentItem.IsCurrent = true;
             _queueCurrentItem = currentItem;
         }
-        QueueModeText.Text = _repeatMode == 2
+        QueueModeText.Text = FsQueueModeText.Text = _repeatMode == 2
             ? "單首循環中"
             : _shuffle && _repeatMode == 1 ? "隨機次序（全部循環）"
             : _shuffle ? "隨機預覽：下一首重新抽取"
             : "清單次序";
-        if (_queueVisible && currentItem != null && scrollToCurrent)
+        if (_fullscreen && _fsPane == "queue" && currentItem != null && scrollToCurrent)
         {
             // 只捲面板本身，唔郁主清單；每次切歌都 ScrollIntoView
             // 會令千幾行虛擬清單反覆佈局，係重播 lag 來源之一。
-            QueueList.ScrollIntoView(currentItem);
+            FsQueueList.ScrollIntoView(currentItem);
         }
     }
 
@@ -1166,13 +1196,19 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SyncPlayState(bool playing)
+    {
+        PlayButton.Content = FsPlayButton.Content = playing ? "⏸" : "▶";
+        if (_current != null) _current.CurrentMarkText = playing ? "❚❚" : "▶";
+    }
+
     private void PlayButton_Click(object sender, RoutedEventArgs e)
     {
         if (_seekPreparing)
         {
             // 背景預備緊 seek 管線：記低意願，換入嗰陣照做，唔好誤觸切歌
             _pendingAutoplay = !_pendingAutoplay;
-            PlayButton.Content = FsPlayButton.Content = _pendingAutoplay ? "⏸" : "▶";
+            SyncPlayState(_pendingAutoplay);
             return;
         }
         if (_output == null || _reader == null)
@@ -1184,12 +1220,12 @@ public partial class MainWindow : Window
         if (_output.PlaybackState == PlaybackState.Playing)
         {
             _output.Pause();
-            PlayButton.Content = FsPlayButton.Content = "▶";
+            SyncPlayState(false);
         }
         else
         {
             _output.Play();
-            PlayButton.Content = FsPlayButton.Content = "⏸";
+            SyncPlayState(true);
         }
         UpdateIntegrations();
     }
@@ -1481,7 +1517,8 @@ public partial class MainWindow : Window
             var btn = new Button
             {
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(10, 8, 10, 8),
+                Padding = new Thickness(10, 0, 10, 0),
+                Height = 36,
                 Margin = new Thickness(0, 0, 0, 2),
                 Tag = p,
             };
@@ -1499,13 +1536,17 @@ public partial class MainWindow : Window
                 Foreground = (System.Windows.Media.Brush)FindResource("FaintBrush"),
             });
             btn.Content = grid;
-            btn.Click += (_, _) => SetNav(p.Name, new List<string>(p.Paths));
+            btn.Click += (_, _) => SetNavKind(p.Name, new List<string>(p.Paths), "playlist");
             PlaylistPanel.Children.Add(btn);
         }
     }
 
     private void SetNav(string title, List<string>? order)
     {
+        // 轉播放清單/讚好變清單形式，專輯/歌手/單一專輯用分組形式
+        if (_navKind is "playlist" or "liked") _albumView = false;
+        else if (_navKind is "albums" or "artists" or "album") _albumView = true;
+        UpdateViewToggleButtons();
         _navTitle = title;
         _navOrder = order;
         PageTitleText.Text = title;
@@ -1521,11 +1562,18 @@ public partial class MainWindow : Window
         PreloadCoversAround(0);
     }
 
-    private void NavAll_Click(object sender, RoutedEventArgs e) => SetNav("全部歌曲", null);
+    private void NavAll_Click(object sender, RoutedEventArgs e)
+    {
+        ClearAlbumNavSelection();
+        _artistView = false;
+        SetNavKind("全部歌曲", null, "all");
+    }
 
     private void NavLiked_Click(object sender, RoutedEventArgs e)
     {
-        SetNav("讚好過的歌曲", new List<string>(_likedOrder));
+        ClearAlbumNavSelection();
+        _artistView = false;
+        SetNavKind("讚好過的歌曲", new List<string>(_likedOrder), "liked");
     }
 
     private void ThemeButton_Click(object sender, RoutedEventArgs e)
@@ -1538,16 +1586,7 @@ public partial class MainWindow : Window
                 Header = (theme.Id == _theme.Id ? "✓ " : "　") + theme.Name,
                 Tag = theme,
             };
-            item.Click += (_, _) =>
-            {
-                _theme = theme;
-                Themes.Apply(theme);
-                if (_uiVersion == 2) ApplyXpPalette();
-                ThemeButtonText.Text = $"主題：{theme.Name}";
-                BuildPlaylistNav();
-                UpdateShuffleRepeatButtons();
-                UpdateNowHeart();
-            };
+            item.Click += (_, _) => ApplyTheme(theme);
             menu.Items.Add(item);
         }
         menu.PlacementTarget = ThemeButton;
