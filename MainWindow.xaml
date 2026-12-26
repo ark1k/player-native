@@ -554,7 +554,7 @@
                 Background="{DynamicResource SideBrush}">
             <DockPanel Margin="20,22,20,14">
                 <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-                    <TextBlock Text="接下來播放" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
+                    <TextBlock Text="佇列" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
                     <TextBlock x:Name="QueueModeText" FontSize="12" Margin="0,3,0,0" Foreground="{DynamicResource MutedBrush}"/>
                 </StackPanel>
                 <ListBox x:Name="QueueList" Background="Transparent" BorderThickness="0"
@@ -692,12 +692,12 @@
                     </Grid>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="LyricsButton" Content="歌詞" FontSize="13" Width="58" Height="34"
-                            Background="{DynamicResource SelectedBrush}" Click="LyricsButton_Click"
-                            ToolTip="顯示／隱藏右邊正在播放面板"/>
-                    <Button x:Name="QueueButton" Content="序列" FontSize="13" Width="58" Height="34" Margin="8,0,0,0"
-                            Background="{DynamicResource HoverBrush}" Click="QueueButton_Click" ToolTip="接下來播放"/>
-                    <Button x:Name="VisualiserButton" Content="視覺效果" FontSize="13" Width="72" Height="34"
+                    <Button x:Name="LyricsButton" Content="♫" FontSize="17" Width="42" Height="38"
+                            Click="LyricsButton_Click"
+                            ToolTip="歌詞：顯示／隱藏右邊正在播放面板"/>
+                    <Button x:Name="QueueButton" Content="☰" FontSize="17" Width="42" Height="38" Margin="4,0,0,0"
+                            Click="QueueButton_Click" ToolTip="佇列（接下來播放）"/>
+                    <Button x:Name="VisualiserButton" Content="◐" FontSize="17" Width="42" Height="38"
                             Margin="8,0,0,0" Visibility="Collapsed" Click="VisualiserButton_Click" ToolTip="視覺效果（ui_V2）"/>
                     <Button x:Name="FullscreenButton" Content="⤢" FontSize="15" Width="38" Height="34"
                             Margin="6,0,0,0" Click="FullscreenButton_Click" ToolTip="全螢幕播放（Esc 退出）"/>
@@ -729,7 +729,7 @@
                                     Click="FsTabCover_Click"/>
                             <Button x:Name="FsTabLyrics" Content="歌詞" FontSize="13" Width="76" Height="32"
                                     Click="FsTabLyrics_Click"/>
-                            <Button x:Name="FsTabQueue" Content="接下來播放" FontSize="13" Width="104" Height="32"
+                            <Button x:Name="FsTabQueue" Content="佇列" FontSize="13" Width="76" Height="32"
                                     Click="FsTabQueue_Click"/>
                         </StackPanel>
                     </Border>

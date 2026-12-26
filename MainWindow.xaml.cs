@@ -1176,9 +1176,9 @@ public partial class MainWindow : Window
         }
         QueueModeText.Text = FsQueueModeText.Text = _repeatMode == 2
             ? "單首循環中"
-            : _shuffle && _repeatMode == 1 ? "隨機次序（全部循環）"
+            : _shuffle && _repeatMode == 1 ? "隨機佇列（全部循環）"
             : _shuffle ? "隨機預覽：下一首重新抽取"
-            : "清單次序";
+            : "清單佇列";
         if (_fullscreen && _fsPane == "queue" && currentItem != null && scrollToCurrent)
         {
             // 只捲面板本身，唔郁主清單；每次切歌都 ScrollIntoView
