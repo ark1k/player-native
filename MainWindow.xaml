@@ -39,7 +39,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.17" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.18" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -692,15 +692,31 @@
                     </Grid>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="LyricsButton" Content="♫" FontSize="17" Width="42" Height="38"
+                    <Button x:Name="LyricsButton" Width="42" Height="38"
                             Click="LyricsButton_Click"
-                            ToolTip="歌詞：顯示／隱藏右邊正在播放面板"/>
-                    <Button x:Name="QueueButton" Content="☰" FontSize="17" Width="42" Height="38" Margin="4,0,0,0"
-                            Click="QueueButton_Click" ToolTip="佇列（接下來播放）"/>
+                            ToolTip="歌詞：顯示／隱藏右邊正在播放面板">
+                        <Path Data="M12,2 A3,3 0 0 0 9,5 L9,12 A3,3 0 0 0 15,12 L15,5 A3,3 0 0 0 12,2 M19,10 L19,12 A7,7 0 0 1 5,12 L5,10 M12,19 L12,22"
+                              Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.8"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"
+                              Width="20" Height="20" Stretch="Uniform"/>
+                    </Button>
+                    <Button x:Name="QueueButton" Width="42" Height="38" Margin="4,0,0,0"
+                            Click="QueueButton_Click" ToolTip="佇列（接下來播放）">
+                        <Path Data="M8,6 L21,6 M8,12 L21,12 M8,18 L21,18 M3,6 L3.01,6 M3,12 L3.01,12 M3,18 L3.01,18"
+                              Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.8"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"
+                              Width="20" Height="20" Stretch="Uniform"/>
+                    </Button>
                     <Button x:Name="VisualiserButton" Content="◐" FontSize="17" Width="42" Height="38"
                             Margin="8,0,0,0" Visibility="Collapsed" Click="VisualiserButton_Click" ToolTip="視覺效果（ui_V2）"/>
-                    <Button x:Name="FullscreenButton" Content="⤢" FontSize="15" Width="38" Height="34"
-                            Margin="6,0,0,0" Click="FullscreenButton_Click" ToolTip="全螢幕播放（Esc 退出）"/>
+                    <Button x:Name="FullscreenButton" Width="42" Height="38"
+                            Margin="4,0,0,0" Click="FullscreenButton_Click" ToolTip="全螢幕播放（Esc 退出）">
+                        <Path Data="M18,15 L12,9 L6,15"
+                              Stroke="{DynamicResource MutedBrush}" StrokeThickness="2"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              StrokeLineJoin="Round" Fill="Transparent"
+                              Width="20" Height="20" Stretch="Uniform"/>
+                    </Button>
                     <TextBlock Text="🔊" FontSize="14" VerticalAlignment="Center" Margin="12,0,6,0"
                                Foreground="{DynamicResource MutedBrush}"/>
                     <Slider x:Name="VolumeSlider" Style="{StaticResource FlatSliderMuted}" Width="110"
