@@ -30,6 +30,8 @@ public sealed class SmtcControls
 
     private SystemMediaTransportControls? _controls;
     private string _lastMetaKey = "";
+    private bool? _lastPlaying;
+    private bool _buttonsEnabled;
 
     // 診斷：Init 失敗原因唔再靜默吞，俾狀態列顯示截圖判斷。
     public bool IsInitialized => _controls != null;
@@ -135,7 +137,11 @@ public sealed class SmtcControls
             {
                 // 保持 session 啟用，唔好熄咗令媒體鍵派唔到。
                 c.IsEnabled = true;
-                c.PlaybackStatus = MediaPlaybackStatus.Stopped;
+                if (_lastPlaying != null)
+                {
+                    _lastPlaying = null;
+                    c.PlaybackStatus = MediaPlaybackStatus.Stopped;
+                }
                 _lastMetaKey = "";
                 return;
             }
@@ -172,13 +178,25 @@ public sealed class SmtcControls
                 };
                 c.UpdateTimelineProperties(props);
             }
-            c.IsPlayEnabled = true;
-            c.IsPauseEnabled = true;
-            c.IsNextEnabled = true;
-            c.IsPreviousEnabled = true;
-            c.IsEnabled = true;
-            c.PlaybackStatus = playing
-                ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
+            // 按鍵啟用同播放狀態只喺改變嗰陣先寫，唔好每次更新
+            // 同步寫一堆 WinRT 屬性阻塞 UI 線程。PlaybackStatus 正確
+            // 報 Playing 係系統選中呢個 session 派背景媒體鍵嘅關鍵。
+            if (!_buttonsEnabled)
+            {
+                _buttonsEnabled = true;
+                c.IsPlayEnabled = true;
+                c.IsPauseEnabled = true;
+                c.IsNextEnabled = true;
+                c.IsPreviousEnabled = true;
+                c.IsStopEnabled = true;
+                c.IsEnabled = true;
+            }
+            if (_lastPlaying != playing)
+            {
+                _lastPlaying = playing;
+                c.PlaybackStatus = playing
+                    ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
+            }
         }
         catch { /* SMTC 更新失敗唔阻播放 */ }
     }

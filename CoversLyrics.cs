@@ -54,13 +54,47 @@ public partial class MainWindow
         return a.Trim();
     }
 
+    private static readonly Dictionary<string, string?> _groupKeyCache = new();
+    private Dictionary<string, List<Track>>? _coverGroups;
+
     private static string? CoverGroupKey(Track t)
     {
+        // 快取：舊版每次封面 miss 都對全庫千幾首重算正規化+regex，
+        // 預載 80 首即幾萬次，背景 CPU 塞滿拖慢成個程式。
+        lock (_groupKeyCache)
+        {
+            if (_groupKeyCache.TryGetValue(t.Path, out string? hit)) return hit;
+        }
         string album = NormalizeAlbum(t.Album);
-        if (album.Length == 0) return null;
-        string dir = (Path.GetDirectoryName(t.RealPath) ?? "")
-            .Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
-        return dir + "\n" + album;
+        string? key = null;
+        if (album.Length > 0)
+        {
+            string dir = (Path.GetDirectoryName(t.RealPath) ?? "")
+                .Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
+            key = dir + "\n" + album;
+        }
+        lock (_groupKeyCache) _groupKeyCache[t.Path] = key;
+        return key;
+    }
+
+    private List<Track> CoverDonors(string groupKey, Track exclude)
+    {
+        // 同專輯分組索引建一次重用，唔好每次全庫掃描
+        if (_coverGroups == null)
+        {
+            _coverGroups = new Dictionary<string, List<Track>>();
+            foreach (var t in _all)
+            {
+                string? k = CoverGroupKey(t);
+                if (k == null) continue;
+                if (!_coverGroups.TryGetValue(k, out var list))
+                    _coverGroups[k] = list = new List<Track>();
+                list.Add(t);
+            }
+        }
+        return _coverGroups.TryGetValue(groupKey, out var donors)
+            ? donors.Where(t => t != exclude && !t.IsMissing).ToList()
+            : new List<Track>();
     }
 
     // thumbs-v2：舊版快取可能存低解唔到/空白縮圖，換目錄即失效重建。
@@ -133,7 +167,11 @@ public partial class MainWindow
             if (bmp != null)
             {
                 track.CoverThumb = bmp;
-                if (_current == track) NowCoverImage.Source = bmp;
+                if (_current == track)
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_current == track) NowCoverImage.Source = bmp;
+                    });
             }
         }
         catch (Exception ex) { track.CoverDiag = $"封面載入失敗：{ex.Message}"; }
@@ -197,8 +235,7 @@ public partial class MainWindow
             }
             if (result == null)
             {
-                var donors = _all
-                    .Where(t => t != track && !t.IsMissing && CoverGroupKey(t) == groupKey)
+                var donors = CoverDonors(groupKey, track)
                     .OrderByDescending(t => t.CoverThumb != null)
                     .ThenByDescending(t => !string.IsNullOrEmpty(t.PinnedCover))
                     .ThenByDescending(t => !string.IsNullOrEmpty(t.CoverPath));
@@ -371,8 +408,7 @@ public partial class MainWindow
         var sources = new List<Track> { track };
         string? gk = CoverGroupKey(track);
         if (gk != null)
-            sources.AddRange(_all.Where(t => t != track && !t.IsMissing
-                && CoverGroupKey(t) == gk).Take(3));
+            sources.AddRange(CoverDonors(gk, track).Take(3));
         foreach (var src in sources)
         {
             foreach (var (_, bytes) in CoverCandidates(src))
@@ -442,16 +478,27 @@ public partial class MainWindow
         LyricsColumn.Width = new GridLength(_lyricsVisible ? 300 : 0);
     }
 
+    private Track? _lyricsPendingTrack;
+
     private async System.Threading.Tasks.Task LoadLyricsAsync(Track track)
     {
+        // 面板收起唔載歌詞（讀檔+解析+逐行入集合都係切歌成本），
+        // 開面板嗰陣先載目前嗰首。
+        if (!_lyricsVisible)
+        {
+            _lyricsPendingTrack = track;
+            return;
+        }
+        _lyricsPendingTrack = null;
         _lyricLines.Clear();
         _activeLyricIndex = -1;
-        string? text = await System.Threading.Tasks.Task.Run(() => ReadLyricsText(track));
+        var parsed = await System.Threading.Tasks.Task.Run(
+            () => ParseLyrics(ReadLyricsText(track)));
         if (_current != track) return; // 已切歌
-        foreach (var line in ParseLyrics(text))
-            _lyricLines.Add(line);
-        if (_lyricLines.Count == 0)
-            _lyricLines.Add(new LyricLine { Text = "找不到本地歌詞" });
+        if (parsed.Count == 0)
+            parsed.Add(new LyricLine { Text = "找不到本地歌詞" });
+        _lyricLines.Clear();
+        foreach (var line in parsed) _lyricLines.Add(line);
         LyricsScroll.ScrollToTop();
         UpdateActiveLyric(force: true);
     }
@@ -559,13 +606,14 @@ public partial class MainWindow
     {
         if (_lyricLines.Count == 0 || _current == null) return;
         double pos = CurrentRelSecs() + (_current.LyricsOffset ?? 0);
-        int idx = -1;
-        for (int i = 0; i < _lyricLines.Count; i++)
+        // 二分搜尋，唔好每 100ms 由頭線性掃成首歌詞
+        int idx = -1, lo = 0, hi = _lyricLines.Count - 1;
+        while (lo <= hi)
         {
-            if (_lyricLines[i].TimeSecs >= 0 && _lyricLines[i].TimeSecs <= pos)
-                idx = i;
-            else if (_lyricLines[i].TimeSecs > pos)
-                break;
+            int mid = (lo + hi) / 2;
+            double t = _lyricLines[mid].TimeSecs;
+            if (t >= 0 && t <= pos) { idx = mid; lo = mid + 1; }
+            else hi = mid - 1;
         }
         if (idx == _activeLyricIndex && !force) return;
         if (_activeLyricIndex >= 0 && _activeLyricIndex < _lyricLines.Count)

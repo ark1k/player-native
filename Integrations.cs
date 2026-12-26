@@ -17,6 +17,7 @@ public partial class MainWindow
     private string _lastMediaKeyAction = "";
     private string? _smtcCoverPath;
     private string? _smtcCoverTrackPath;
+    private DateTime _smtcInitRetryAt = DateTime.MinValue;
 
     private bool DiscordEnabled => AppSettings.Get("discordEnabled") != "0";
     private bool DiscordShowPaused => AppSettings.Get("discordShowPaused") == "1";
@@ -27,8 +28,8 @@ public partial class MainWindow
         // SMTC：主視窗 hwnd 攞 controls，媒體鍵由系統分派。
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
         _smtc.ButtonPressed += action =>
-            Dispatcher.Invoke(() => HandleMediaKey(action, "SMTC"));
-        _smtc.SeekRequested += secs => Dispatcher.Invoke(() =>
+            Dispatcher.BeginInvoke(() => HandleMediaKey(action, "SMTC"));
+        _smtc.SeekRequested += secs => Dispatcher.BeginInvoke(() =>
         {
             if (_current != null)
                 SeekTo(secs + (_current.CueStartSecs ?? 0));
@@ -68,7 +69,7 @@ public partial class MainWindow
         };
         if (action == null) return IntPtr.Zero;
         handled = true;
-        Dispatcher.Invoke(() => HandleMediaKey(action, "鍵盤"));
+        Dispatcher.BeginInvoke(() => HandleMediaKey(action, "鍵盤"));
         return new IntPtr(1);
     }
 
@@ -116,41 +117,73 @@ public partial class MainWindow
     // 播放狀態改變（切歌/播放/暫停/seek）同步 Discord + SMTC + 迷你。
     private void UpdateIntegrations(bool trackChanged = false)
     {
-        if (!_smtc.IsInitialized)
+        if (!_smtc.IsInitialized
+            && DateTime.Now - _smtcInitRetryAt > TimeSpan.FromSeconds(30))
+        {
+            // 初始化失敗唔好每次切歌同步重試 COM，30 秒先再試
+            _smtcInitRetryAt = DateTime.Now;
             _smtc.Init(new WindowInteropHelper(this).Handle);
+        }
         bool playing = _output?.PlaybackState == PlaybackState.Playing;
         if (trackChanged && _current != null)
-            _smtcCoverPath = PrepareSmtcCover(_current);
+            PrepareSmtcCoverAsync(_current); // 背景解碼寫檔，唔阻塞 UI
         _smtc.Update(_current, playing, CurrentRelSecs(), CurrentRelDuration(),
             _smtcCoverPath);
         _discord.Update(_current, paused: !playing, CurrentRelSecs(),
             CurrentRelDuration(), DiscordEnabled, DiscordShowPaused,
             DiscordUploadCover,
-            track => Dispatcher.Invoke(() => GetCoverJpeg512(track)));
+            // 封面解碼喺 Discord 背景線程直接做，唔好 Invoke 返 UI
+            // 線程同步解 512 圖（舊版每次切歌凍結介面來源之一）
+            track => GetCoverJpeg512(track));
         _mini?.SyncFromMain();
     }
 
-    // SMTC 縮圖要檔案路徑：釘選/DB 封面存在就用，否則將封面寫去自己快取。
-    private string? PrepareSmtcCover(Track track)
+    // SMTC 縮圖要檔案路徑：釘選/DB 封面存在就用，否則背景將封面
+    // 解碼縮放寫去自己快取，寫好先更新 SMTC。舊版喺 UI 線程同步
+    // GetCoverJpeg512（讀檔+解碼大圖+縮放+寫檔）每次切歌都凍結。
+    private void PrepareSmtcCoverAsync(Track track)
     {
-        // 同一首唔重做：GetCoverJpeg512 同步解碼+縮放+寫檔喺 UI 線程，
-        // 單首循環每次重播都做係凍結來源之一。
         if (_smtcCoverTrackPath == track.Path && _smtcCoverPath != null
             && File.Exists(_smtcCoverPath))
-            return _smtcCoverPath;
+            return;
         _smtcCoverTrackPath = track.Path;
+        _smtcCoverPath = null;
         foreach (string? p in new[] { track.PinnedCover, track.CoverPath })
-            if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
-        try
         {
-            byte[]? jpeg = GetCoverJpeg512(track);
-            if (jpeg == null || jpeg.Length == 0) return null;
-            Directory.CreateDirectory(NativeDataDir);
-            string path = Path.Combine(NativeDataDir, "smtc-cover.jpg");
-            File.WriteAllBytes(path, jpeg);
-            return path;
+            if (!string.IsNullOrEmpty(p) && File.Exists(p))
+            {
+                _smtcCoverPath = p;
+                return;
+            }
         }
-        catch { return null; }
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            string? path = null;
+            try
+            {
+                byte[]? jpeg = GetCoverJpeg512(track);
+                if (jpeg is { Length: > 0 })
+                {
+                    string dir = Path.Combine(NativeDataDir, "smtc-covers");
+                    Directory.CreateDirectory(dir);
+                    string name = Convert.ToHexString(
+                        System.Security.Cryptography.SHA256.HashData(
+                            System.Text.Encoding.UTF8.GetBytes(track.Path)))[..16] + ".jpg";
+                    path = Path.Combine(dir, name);
+                    if (!File.Exists(path)) File.WriteAllBytes(path, jpeg);
+                }
+            }
+            catch { path = null; }
+            if (path == null) return;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_current != track) return; // 已切歌
+                _smtcCoverPath = path;
+                _smtc.Update(_current,
+                    _output?.PlaybackState == PlaybackState.Playing,
+                    CurrentRelSecs(), CurrentRelDuration(), _smtcCoverPath);
+            });
+        });
     }
 
     // ---------- 系統匣（跟舊版：左鍵顯示主視窗，右鍵選單） ----------

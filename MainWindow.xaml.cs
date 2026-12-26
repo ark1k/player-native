@@ -116,7 +116,7 @@ public sealed class SkipWaveStream : WaveStream
     private long _skipRemaining;
     private readonly long _skipTotal;
     private long _readTotal;
-    private readonly byte[] _scratch = new byte[65536];
+    private readonly byte[] _scratch = new byte[262144];
 
     public SkipWaveStream(WaveStream inner, long skipBytes)
     {
@@ -134,7 +134,10 @@ public sealed class SkipWaveStream : WaveStream
         set { /* 跳轉靠重建管線，唔支援原地改位置 */ }
     }
 
-    public override int Read(byte[] buffer, int offset, int count)
+    // 丟棄目標位置之前嘅解碼數據。seek 近結尾要丟棄近乎成首歌，
+    // 必須喺背景線程做（見 StartPlaybackSkipAsync）；Read 入面只係
+    // 保底，正常情況 PreSkip 已喺背景做完，呢度即刻返。
+    public void PreSkip()
     {
         while (_skipRemaining > 0)
         {
@@ -143,6 +146,11 @@ public sealed class SkipWaveStream : WaveStream
             if (got <= 0) { _skipRemaining = 0; break; }
             _skipRemaining -= got;
         }
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        PreSkip();
         int read = _inner.Read(buffer, offset, count);
         _readTotal += read;
         return read;
@@ -158,7 +166,9 @@ public sealed class SkipWaveStream : WaveStream
 public partial class MainWindow : Window
 {
     private readonly List<Track> _all = new();
-    private readonly ObservableCollection<Track> _visible = new();
+    private ObservableCollection<Track> _visible = new();
+    private Dictionary<string, Track>? _byPath;
+    private System.Windows.Threading.DispatcherTimer? _searchDebounce;
     private WaveOutEvent? _output;
     private WaveStream? _reader;
     private Track? _current;
@@ -169,6 +179,9 @@ public partial class MainWindow : Window
     private DateTime _seekDiagAt = DateTime.MinValue;
     private double _seekFraction;
     private DateTime _seekSuppressUntil = DateTime.MinValue;
+    private int _playbackGen; // 背景 seek 預備世代，過期結果丟棄
+    private bool _seekPreparing; // 背景預備緊 seek 管線
+    private bool _pendingAutoplay; // 預備期間用戶撳播放/暫停嘅意願
     private ThemePalette _theme = Themes.All[0];
     private List<string>? _navOrder; // null=全部歌曲；否則按清單本身次序
     private string _navTitle = "全部歌曲";
@@ -216,7 +229,7 @@ public partial class MainWindow : Window
         _timer.Tick += Timer_Tick;
         _timer.Start();
         Loaded += (_, _) => { LoadLibrary(); HookTrackListScroll(); InitIntegrations(); _ = CheckForUpdatesAsync(manual: false); };
-        Closing += (_, _) => SaveWindowBounds();
+        Closing += (_, _) => { SaveWindowBounds(); AppSettings.Flush(); };
         Closed += (_, _) => { StopPlayback(manual: true); DisposeIntegrations(); };
     }
 
@@ -264,8 +277,10 @@ public partial class MainWindow : Window
 
     // ---------- 音樂庫（只讀現有 library.db） ----------
 
-    private void LoadLibrary()
+    private async void LoadLibrary()
     {
+        // DB 讀取+千幾次 File.Exists 喺背景做，開程式唔凍結介面
+        StatusText.Text = "載入音樂庫中…";
         string dbPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "Music Player", "library.db");
@@ -274,34 +289,39 @@ public partial class MainWindow : Window
             StatusText.Text = $"找不到音樂庫：{dbPath}（請先用現有版加入歌曲）";
             return;
         }
+        (List<Track> Tracks, List<(string Id, string Name, List<string> Paths)> Playlists) data;
         try
         {
-            ReadTracks(dbPath, readOnly: true);
-        }
-        catch
-        {
-            // WAL 模式下只讀開啟可能失敗（例如現有版開住）：複製一份去暫存再讀，
-            // 原檔完全唔掂。
-            try
+            data = await System.Threading.Tasks.Task.Run(() =>
             {
-                string copyDir = Path.Combine(Path.GetTempPath(), "MusicPlayerNative");
-                Directory.CreateDirectory(copyDir);
-                string copyPath = Path.Combine(copyDir, "library-copy.db");
-                File.Copy(dbPath, copyPath, overwrite: true);
-                foreach (string suffix in new[] { "-wal", "-shm" })
+                try { return ReadTracks(dbPath, readOnly: true); }
+                catch
                 {
-                    string side = dbPath + suffix;
-                    if (File.Exists(side)) File.Copy(side, copyPath + suffix, overwrite: true);
-                    else if (File.Exists(copyPath + suffix)) File.Delete(copyPath + suffix);
+                    // WAL 只讀失敗：複製一份去暫存再讀，原檔完全唔掂
+                    string copyDir = Path.Combine(Path.GetTempPath(), "MusicPlayerNative");
+                    Directory.CreateDirectory(copyDir);
+                    string copyPath = Path.Combine(copyDir, "library-copy.db");
+                    File.Copy(dbPath, copyPath, overwrite: true);
+                    foreach (string suffix in new[] { "-wal", "-shm" })
+                    {
+                        string side = dbPath + suffix;
+                        if (File.Exists(side)) File.Copy(side, copyPath + suffix, overwrite: true);
+                        else if (File.Exists(copyPath + suffix)) File.Delete(copyPath + suffix);
+                    }
+                    return ReadTracks(copyPath, readOnly: false);
                 }
-                ReadTracks(copyPath, readOnly: false);
-            }
-            catch (Exception ex)
-            {
-                StatusText.Text = $"讀取音樂庫失敗：{ex.Message}";
-                return;
-            }
+            });
         }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"讀取音樂庫失敗：{ex.Message}";
+            return;
+        }
+        _all.Clear();
+        _all.AddRange(data.Tracks);
+        _playlists.Clear();
+        _playlists.AddRange(data.Playlists);
+        _byPath = null;
         InitLiked();
         _queue = new List<Track>(_all);
         // 隨機狀態記低咗但洗牌佇列冇重建，係「開隨機下一首唔隨機」主因：
@@ -311,8 +331,11 @@ public partial class MainWindow : Window
         ApplyFilter();
     }
 
-    private void ReadTracks(string dbPath, bool readOnly)
+    private static (List<Track>, List<(string Id, string Name, List<string> Paths)>)
+        ReadTracks(string dbPath, bool readOnly)
     {
+        var tracks = new List<Track>();
+        var playlists = new List<(string Id, string Name, List<string> Paths)>();
         var builder = new SqliteConnectionStringBuilder
         {
             DataSource = dbPath,
@@ -329,7 +352,6 @@ public partial class MainWindow : Window
             ORDER BY COALESCE(sort_order, 9223372036854775807), COALESCE(added_at, 0), title
             """;
         using var reader = cmd.ExecuteReader();
-        _all.Clear();
         while (reader.Read())
         {
             string path = reader.GetString(0);
@@ -341,7 +363,7 @@ public partial class MainWindow : Window
                 : reader.GetString(1);
             string artist = reader.IsDBNull(2) ? "" : reader.GetString(2);
             string album = reader.IsDBNull(3) ? "" : reader.GetString(3);
-            _all.Add(new Track
+            tracks.Add(new Track
             {
                 Path = path,
                 Title = title,
@@ -358,7 +380,6 @@ public partial class MainWindow : Window
                 IsMissing = !File.Exists(realPath),
             });
         }
-        _playlists.Clear();
         try
         {
             using var pcmd = conn.CreateCommand();
@@ -368,12 +389,13 @@ public partial class MainWindow : Window
             {
                 string id = pr.GetString(0);
                 string name = pr.IsDBNull(1) ? "" : pr.GetString(1);
-                var entry = _playlists.FirstOrDefault(p => p.Id == id);
-                if (entry.Id == null) { entry = (id, name, new List<string>()); _playlists.Add(entry); }
+                var entry = playlists.FirstOrDefault(p => p.Id == id);
+                if (entry.Id == null) { entry = (id, name, new List<string>()); playlists.Add(entry); }
                 if (!pr.IsDBNull(2)) entry.Paths.Add(pr.GetString(2));
             }
         }
         catch { /* 冇播放清單表就當冇 */ }
+        return (tracks, playlists);
     }
 
     // 搜尋比對前統一正規化：全形/半形、unicode 組合字都對得上。
@@ -383,12 +405,16 @@ public partial class MainWindow : Window
 
     private List<Track> NavTracks()
     {
-        if (_navOrder == null) return new List<Track>(_all);
-        var byPath = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
-        foreach (var t in _all) byPath.TryAdd(t.Path, t);
-        var list = new List<Track>();
+        if (_navOrder == null) return _all;
+        // 路徑對照表建一次重用，唔好每次篩選重建千幾項字典
+        if (_byPath == null)
+        {
+            _byPath = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
+            foreach (var t in _all) _byPath.TryAdd(t.Path, t);
+        }
+        var list = new List<Track>(_navOrder.Count);
         foreach (string p in _navOrder)
-            if (byPath.TryGetValue(p, out var t)) list.Add(t);
+            if (_byPath.TryGetValue(p, out var t)) list.Add(t);
         return list;
     }
 
@@ -396,24 +422,44 @@ public partial class MainWindow : Window
     {
         string[] tokens = NormalizeForSearch(SearchBox.Text)
             .Split(new[] { ' ', '\t', '　' }, StringSplitOptions.RemoveEmptyEntries);
-        _visible.Clear();
+        // 一次過換成個集合，唔好逐行 Add 觸發千幾次集合通知重排版
+        var filtered = new List<Track>();
         foreach (var t in NavTracks())
         {
             if (tokens.Length == 0 || tokens.All(tok => t.SearchText.Contains(tok)))
             {
-                t.IndexText = (_visible.Count + 1).ToString();
-                _visible.Add(t);
+                t.IndexText = (filtered.Count + 1).ToString();
+                filtered.Add(t);
             }
         }
+        _visible = new ObservableCollection<Track>(filtered);
+        TrackList.ItemsSource = _visible;
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.11"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.11";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.12"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.12";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         PreloadCoversAround(0);
     }
 
-    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        // 去抖：打字期間唔好每個字元重篩千幾首+重排清單，停低 180ms 先篩
+        _searchDebounce ??= new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(180),
+        };
+        _searchDebounce.Stop();
+        _searchDebounce.Tick -= SearchDebounce_Tick;
+        _searchDebounce.Tick += SearchDebounce_Tick;
+        _searchDebounce.Start();
+    }
+
+    private void SearchDebounce_Tick(object? sender, EventArgs e)
+    {
+        _searchDebounce?.Stop();
+        ApplyFilter();
+    }
 
     // ---------- 播放 ----------
 
@@ -432,7 +478,7 @@ public partial class MainWindow : Window
         }
         // 隨機+冇循環：每次切歌重新洗預覽 list（目前歌排頭），
         // 下一首再重新抽，抽中邊首就將佢推上 list 第二位顯示。
-        if (_shuffle && _repeatMode == 0 && _current == track)
+        if (_shuffle && _repeatMode == 0) // 管線背景預備，_current 未換入，唔好靠佢判斷
         {
             BuildShuffleQueue(track);
             RefreshQueuePanel();
@@ -456,13 +502,26 @@ public partial class MainWindow : Window
     // （beta1.1 直接設、beta1.2 暫停+byte 對齊都係撳位閃一下唔跳，異常仲被靜默吞），
     // 但未播之前設定始位置係 work 嘅（CUE 分曲就係咁播），所以跳轉改為
     // 拆走舊管線、重建新管線由目標位置播，唔再依賴播緊改位置。
-    private bool StartPlayback(Track track, double startSecs, bool autoplay, bool useSkip = false)
+    private bool StartPlayback(Track track, double startSecs, bool autoplay,
+        bool useSkip = false, bool prepareInBackground = true)
     {
         if (track.IsMissing)
         {
             StatusText.Text = $"檔案不存在，無法播放：{track.RealPath}";
             return false;
         }
+        // 管線預備全部背景做：開檔、MediaFoundation 初始化、WaveOut Init
+        // 預緩衝（seek 仲要解碼丟棄到目標，拉去最後幾秒即解近乎成首歌）
+        // 舊版全部喺 UI 線程同步做，任何切歌/seek 都凍結介面。
+        // 背景預備好先換入嚟播，UI 即刻返。crossfade 預載 deck 要同步
+        // 換入先做到重疊淡出，嗰條路傳 prepareInBackground:false。
+        if (prepareInBackground)
+        {
+            StartPlaybackAsync(track, startSecs, autoplay, useSkip);
+            return true;
+        }
+        _playbackGen++; // 取消任何背景 seek 預備
+        _seekPreparing = false;
         // 同一首重播（單首循環/seek）：封面、歌詞、序列、Discord/SMTC
         // 封面都唔使重做，舊版每次重播同步解碼 512 封面+寫檔+重建歌詞
         // +捲序列，介面凍結幾秒。
@@ -504,6 +563,13 @@ public partial class MainWindow : Window
             StopPlayback(manual: true);
             return false;
         }
+        FinishStartPlayback(track, autoplay, sameTrack);
+        return true;
+    }
+
+    // 管線已就緒（_reader/_output 已換入）之後嘅 UI 更新，同步/背景共用。
+    private void FinishStartPlayback(Track track, bool autoplay, bool sameTrack)
+    {
         if (_current != null && _current != track) _current.IsCurrent = false;
         _current = track;
         _current.IsCurrent = true;
@@ -524,7 +590,96 @@ public partial class MainWindow : Window
         if (!sameTrack) RefreshQueuePanel();
         UpdateIntegrations(trackChanged: !sameTrack);
         // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
-        return true;
+    }
+
+    // 背景預備 seek 管線：建立 reader、解碼丟棄到目標、WaveOut Init
+    // 預緩衝全部喺背景線程，UI 唔凍結。預備期間舊管線已停（seek 本身
+    // 都要停），進度條停喺目標位置；用戶再 seek/切歌會令世代過期，
+    // 過期管線直接釋放唔換入。播唔播等換入 UI 線程先 Play，免播完
+    // 事件喺換入之前發生而遺失（seek 去最後幾秒尤其重要）。
+    private async void StartPlaybackAsync(Track track, double startSecs, bool autoplay, bool useSkip)
+    {
+        bool sameTrack = _current == track;
+        int gen = ++_playbackGen;
+        _seekPreparing = true;
+        _pendingAutoplay = autoplay;
+        StopPlayback(manual: true);
+        // 設定喺 UI 線程先拎，背景唔掂 UI 控件
+        float volume = (float)(VolumeSlider.Value / 100.0);
+        int device = Math.Clamp(AudioSettings.OutputDevice, -1,
+            Math.Max(-1, WaveOut.DeviceCount - 1));
+        bool normalize = AudioSettings.Normalize;
+        bool eqEnabled = AudioSettings.EqEnabled;
+        double[] eqGains = AudioSettings.EqGains();
+        WaveStream? reader = null;
+        WaveOutEvent? output = null;
+        NormalizeSampleProvider? norm = null;
+        EqSampleProvider? eq = null;
+        Exception? error = null;
+        await System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                var mf = new MediaFoundationReader(track.RealPath);
+                if (useSkip && startSecs > 0)
+                {
+                    long skipBytes = (long)(startSecs * mf.WaveFormat.AverageBytesPerSecond);
+                    var skip = new SkipWaveStream(mf, skipBytes);
+                    reader = skip;
+                    skip.PreSkip(); // 成段解碼丟棄喺背景，唔阻塞 UI
+                }
+                else
+                {
+                    reader = mf;
+                    if (startSecs > 0)
+                        mf.CurrentTime = TimeSpan.FromSeconds(startSecs);
+                }
+                output = new WaveOutEvent { DesiredLatency = 100, DeviceNumber = device };
+                output.Volume = volume;
+                ISampleProvider chain = reader.ToSampleProvider();
+                norm = new NormalizeSampleProvider(chain, normalize);
+                eq = new EqSampleProvider(norm, eqGains, eqEnabled);
+                output.Init(eq); // 預緩衝讀取亦喺背景
+            }
+            catch (Exception ex) { error = ex; }
+        });
+        if (gen != _playbackGen)
+        {
+            // 已被新 seek/切歌取代，釋放過期管線
+            var staleOutput = output;
+            var staleReader = reader;
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                try { staleOutput?.Dispose(); } catch { }
+                try { staleReader?.Dispose(); } catch { }
+            });
+            return;
+        }
+        _seekPreparing = false;
+        if (error != null || reader == null || output == null)
+        {
+            StatusText.Text = $"播放失敗：{track.Title}（{error?.Message}）";
+            try { output?.Dispose(); } catch { }
+            try { reader?.Dispose(); } catch { }
+            PlayButton.Content = "▶";
+            return;
+        }
+        _reader = reader;
+        _output = output;
+        _norm = norm;
+        _eq = eq;
+        _manualStop = false;
+        // 預備期間改過嘅音量/EQ/正常化即刻套用返
+        _output.Volume = (float)(VolumeSlider.Value / 100.0);
+        _norm?.SetEnabled(AudioSettings.Normalize);
+        _eq?.Update(AudioSettings.EqGains(), AudioSettings.EqEnabled);
+        _output.PlaybackStopped += Output_PlaybackStopped;
+        bool play = _pendingAutoplay;
+        if (play) _output.Play();
+        _seekSuppressUntil = DateTime.Now.AddMilliseconds(250);
+        if (_seekDiagTarget >= 0)
+            _seekDiagAt = DateTime.Now.AddSeconds(1); // 診斷由真正出聲起計
+        FinishStartPlayback(track, play, sameTrack);
     }
 
     private void StopPlayback(bool manual)
@@ -796,13 +951,19 @@ public partial class MainWindow : Window
 
     private void SaveLikedFiles()
     {
-        try
+        // 背景寫，唔喺 UI 線程同步寫檔
+        string[] added = _likedAdded.ToArray();
+        string[] removed = _likedRemoved.ToArray();
+        _ = System.Threading.Tasks.Task.Run(() =>
         {
-            Directory.CreateDirectory(NativeDataDir);
-            File.WriteAllLines(Path.Combine(NativeDataDir, "liked-added.txt"), _likedAdded);
-            File.WriteAllLines(Path.Combine(NativeDataDir, "liked-removed.txt"), _likedRemoved);
-        }
-        catch { }
+            try
+            {
+                Directory.CreateDirectory(NativeDataDir);
+                File.WriteAllLines(Path.Combine(NativeDataDir, "liked-added.txt"), added);
+                File.WriteAllLines(Path.Combine(NativeDataDir, "liked-removed.txt"), removed);
+            }
+            catch { }
+        });
     }
 
     private void ToggleLiked(Track track)
@@ -907,14 +1068,27 @@ public partial class MainWindow : Window
         LyricsColumn.Width = new GridLength(_lyricsVisible ? 300 : 0);
         if (save) AppSettings.Set("rightPanel", panel);
         if (_queueVisible) RefreshQueuePanel(scrollToCurrent: true);
-        if (_lyricsVisible) UpdateActiveLyric(force: true);
+        if (_lyricsVisible)
+        {
+            if (_lyricsPendingTrack != null && _lyricsPendingTrack == _current)
+                _ = LoadLyricsAsync(_lyricsPendingTrack);
+            else
+                UpdateActiveLyric(force: true);
+        }
     }
 
     private void QueueButton_Click(object sender, RoutedEventArgs e)
         => SetRightPanel(_queueVisible ? "none" : "queue");
 
+    private bool _queueDirty = true;
+
     private void RefreshQueuePanel(bool scrollToCurrent = false)
     {
+        // 面板收起嗰陣唔重建千幾行序列（舊版每次切歌/隨機重抽都
+        // Clear+逐行 Add 觸發千幾次通知，面板冇開都凍結介面）；
+        // 標記 dirty，開面板嗰陣 SetRightPanel 會 refresh。
+        if (!_queueVisible) { _queueDirty = true; return; }
+        _queueDirty = false;
         var order = ActiveOrder();
         bool same = _queueItems.Count == order.Count
             && _queueItems.Select(q => q.Track).SequenceEqual(order);
@@ -958,6 +1132,13 @@ public partial class MainWindow : Window
 
     private void PlayButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_seekPreparing)
+        {
+            // 背景預備緊 seek 管線：記低意願，換入嗰陣照做，唔好誤觸切歌
+            _pendingAutoplay = !_pendingAutoplay;
+            PlayButton.Content = _pendingAutoplay ? "⏸" : "▶";
+            return;
+        }
         if (_output == null || _reader == null)
         {
             var target = TrackList.SelectedItem as Track ?? _visible.FirstOrDefault(t => !t.IsMissing);
@@ -1018,8 +1199,8 @@ public partial class MainWindow : Window
     private void Timer_Tick(object? sender, EventArgs e)
     {
         UpdateFade();
-        _mini?.SyncFromMain();
-        if (++_smtcTick >= 10) // 約每秒同步 SMTC timeline
+        if (_mini?.IsVisible == true) _mini.SyncFromMain();
+        if (++_smtcTick >= 50) // SMTC timeline 約每 5 秒同步（系統自己推算位置）
         {
             _smtcTick = 0;
             if (_current != null)
@@ -1136,7 +1317,9 @@ public partial class MainWindow : Window
             StatusText.Text = $"跳轉失敗：{track.Title}";
             return;
         }
-        _seekSuppressUntil = DateTime.Now.AddMilliseconds(250);
+        // 背景預備期間 _reader 未換入，timer 位置係 0；抑制視覺更新
+        // 直到換入（Finish 前會重置），免進度條閃返起點。
+        _seekSuppressUntil = DateTime.Now.AddSeconds(30);
         double rel = Math.Max(0, targetSecs - cueStart);
         TimeCurText.Text = Track.FormatTime(rel);
         double dur = CurrentRelDuration();
@@ -1328,7 +1511,7 @@ public partial class MainWindow : Window
         if (oldOutput != null) oldOutput.PlaybackStopped -= Output_PlaybackStopped;
         _output = null;
         _reader = null;
-        if (!StartPlayback(next, next.CueStartSecs ?? 0, autoplay: true))
+        if (!StartPlayback(next, next.CueStartSecs ?? 0, autoplay: true, prepareInBackground: false))
         {
             _output = oldOutput;
             _reader = oldReader;
