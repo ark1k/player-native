@@ -223,7 +223,6 @@
                             </Grid>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding IsCurrent}" Value="True">
-                                    <Setter Property="Background" Value="{DynamicResource HoverBrush}"/>
                                     <Setter TargetName="QTitle" Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
                                     <Setter TargetName="QPos" Property="Visibility" Value="Collapsed"/>
                                     <Setter TargetName="QMark" Property="Visibility" Value="Visible"/>
