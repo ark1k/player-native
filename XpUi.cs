@@ -207,8 +207,9 @@ public partial class MainWindow
 
     private void RestoreModernChrome()
     {
-        TitleBar.SetResourceReference(Border.BackgroundProperty, "SideBrush");
-        TitleBar.BorderThickness = new Thickness(0, 0, 0, 1);
+        // 返 ui_V1：頂欄透明漸變照舊版，唔好留 XP 藍/實色底
+        TitleBar.Background = TitleBarGradientBrush();
+        TitleBar.BorderThickness = new Thickness(0);
         TitleBarText.ClearValue(TextBlock.FontFamilyProperty);
         TitleBarText.FontSize = 13;
         TitleBarText.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
@@ -302,6 +303,7 @@ public partial class MainWindow
     private void SetXpTab(bool now, string? tab = null)
     {
         if (_uiVersion != 2) return;
+        NavBeforeChange();
         _xpNowTab = now;
         _xpTab = tab ?? (now ? "now" : "library");
         StyleXpTabs();
@@ -335,6 +337,7 @@ public partial class MainWindow
                 : _xpPane == "visualizer" ? "cover" : _xpPane);
             SyncXpNowInfo();
         }
+        NavRecord();
     }
 
     private void SetXpPane(string pane)

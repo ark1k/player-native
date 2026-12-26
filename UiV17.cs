@@ -123,7 +123,8 @@ public partial class MainWindow
             {
                 if (_sidebarCollapsed)
                     SidebarPanel.Visibility = Visibility.Collapsed;
-            });
+            },
+            panel: SidebarPanel);
     }
 
     // ---------- 配色圓點（預覽左下） ----------
@@ -186,6 +187,7 @@ public partial class MainWindow
         _theme = theme;
         Themes.Apply(theme);
         if (_uiVersion == 2) { ApplyXpPalette(); StyleXpChrome(); }
+        else ApplyTitleBarStyle(); // 頂欄漸變深淺跟返新主題
         ThemeButtonText.Text = $"主題：{theme.Name}";
         BuildThemeDots();
         BuildPlaylistNav();
@@ -226,9 +228,11 @@ public partial class MainWindow
 
     private void SetNavKind(string title, List<string>? order, string kind)
     {
+        NavBeforeChange();
         _navKind = kind;
         SetNav(title, order);
         UpdateNavSelection();
+        NavRecord();
     }
 
     private void UpdateNavSelection()
@@ -278,10 +282,12 @@ public partial class MainWindow
 
     private void SetMainView(bool album)
     {
+        NavBeforeChange();
         _albumView = album;
         AppSettings.Set("mainView", album ? "album" : "list");
         UpdateViewToggleButtons();
         RefreshMainView();
+        NavRecord();
     }
 
     private void UpdateViewToggleButtons() => SlideViewToggleIndicator();
@@ -505,6 +511,7 @@ public partial class MainWindow
 
     private void SetFsPane(string pane)
     {
+        NavBeforeChange();
         _fsPane = pane;
         FsCoverPane.Visibility = pane == "cover" ? Visibility.Visible : Visibility.Collapsed;
         FsLyricsPane.Visibility = pane == "lyrics" ? Visibility.Visible : Visibility.Collapsed;
@@ -528,6 +535,7 @@ public partial class MainWindow
                 UpdateActiveLyric(force: true);
         }
         SyncNowPlayingPanel(animate: false);
+        NavRecord();
     }
 
     private void NowPlayingArea_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)

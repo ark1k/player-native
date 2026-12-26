@@ -46,15 +46,44 @@ public partial class MainWindow
         else if (target is Animatable a) a.BeginAnimation(prop, anim);
     }
 
-    // ---------- 欄寬補間（側欄/右面板） ----------
+    // ---------- 欄寬補間（側欄/右面板收起/展開） ----------
+    // 收起動畫震下震下根源（用戶回報）：
+    // 1. EaseTension 起步斜率 3.35，首幀（t≈1/18）已行咗約 17%
+    //    路程（側欄約 40px）一跳，之後先慢落嚟，睇落震一震。
+    // 2. DateTime.UtcNow 喺 Windows 預設得約 15.6ms 粒度，60fps
+    //    逐幀攞到嘅 t 幾幀唔變、跟住跳一格，步距唔均勻。
+    // 3. 欄寬係分數像素，主區文字逐幀亞像素移位重新光柵化，
+    //    同平滑捲動之前震嘅成因一樣。
+    // 4. 面板內容跟住欄寬逐幀重排（文字截斷/置中位移），
+    //    虛擬清單亦逐幀重排，幀時間唔穩。
+    // 修法：RenderingTime（同幀同步）計時、smootherstep 兩端
+    // 斜率為零唔跳、欄寬對齊整數像素、面板內容定寬裁剪唔重排
+    // （側欄靠左、右面板靠右，收起即係滑出畫面嗰種感覺）。
     private readonly Dictionary<ColumnDefinition, int> _colAnimGen = new();
+    private readonly Dictionary<ColumnDefinition, Action> _colAnimCleanup = new();
+
+    private static double EasePanelSlide(double t)
+    {
+        t = Math.Clamp(t, 0, 1);
+        // smootherstep：兩端斜率 0，中段最快約 1.875 倍平均速，
+        // 唔會首幀跳、尾段亦唔會硬停。
+        return t * t * t * (t * (t * 6 - 15) + 10);
+    }
 
     private void AnimateColumnWidth(ColumnDefinition col, double to,
-        double ms = 300, Action? onDone = null)
+        double ms = 320, Action? onDone = null,
+        Border? panel = null, bool anchorRight = false)
     {
-        // 界面動畫開關/動畫速度（設定頁，舊版冇消費端）
+        // 界面動畫開關/動畫速度（設定頁）
         if (!AnimationsEnabled) ms = 0;
         else ms /= AnimSpeedFactor;
+        // 上一個動畫未完就俾新嘅取代：先還原佢定寬嘅內容，
+        // 唔好留低固定 Width 令之後版面錯位。
+        if (_colAnimCleanup.TryGetValue(col, out var prevCleanup))
+        {
+            _colAnimCleanup.Remove(col);
+            prevCleanup();
+        }
         double from = col.ActualWidth;
         if (!IsLoaded || ms <= 0 || Math.Abs(from - to) < 1)
         {
@@ -64,24 +93,69 @@ public partial class MainWindow
         }
         int gen = _colAnimGen.TryGetValue(col, out int g) ? g + 1 : 1;
         _colAnimGen[col] = gen;
-        var start = DateTime.UtcNow;
+
+        // 面板內容定寬：用展開嗰陣嘅闊度，動畫期間只裁剪唔重排。
+        FrameworkElement? child = panel?.Child as FrameworkElement;
+        double fullWidth = Math.Max(from, to);
+        bool frozeChild = false;
+        if (panel != null && child != null && fullWidth > 0)
+        {
+            double inner = fullWidth
+                - panel.BorderThickness.Left - panel.BorderThickness.Right
+                - child.Margin.Left - child.Margin.Right;
+            if (inner > 0)
+            {
+                child.Width = inner;
+                child.HorizontalAlignment = anchorRight
+                    ? HorizontalAlignment.Right
+                    : HorizontalAlignment.Left;
+                panel.ClipToBounds = true;
+                frozeChild = true;
+            }
+        }
+        void Cleanup()
+        {
+            if (!frozeChild || child == null || panel == null) return;
+            frozeChild = false;
+            child.Width = double.NaN;
+            child.HorizontalAlignment = HorizontalAlignment.Stretch;
+            panel.ClipToBounds = false;
+        }
+        _colAnimCleanup[col] = Cleanup;
+
+        TimeSpan? start = null;
+        double lastWidth = from;
         EventHandler? handler = null;
-        handler = (_, _) =>
+        handler = (_, args) =>
         {
             if (!_colAnimGen.TryGetValue(col, out int cur) || cur != gen)
             {
                 CompositionTarget.Rendering -= handler;
                 return;
             }
-            double t = (DateTime.UtcNow - start).TotalMilliseconds / ms;
+            // RenderingTime 同幀同步，唔受系統計時器粒度影響；
+            // 首幀 t=0，唔會一開始就跳一截。
+            var now = ((RenderingEventArgs)args).RenderingTime;
+            start ??= now;
+            double t = (now - start.Value).TotalMilliseconds / ms;
             if (t >= 1)
             {
                 CompositionTarget.Rendering -= handler;
+                _colAnimCleanup.Remove(col);
                 col.Width = new GridLength(to);
+                Cleanup();
                 onDone?.Invoke();
                 return;
             }
-            col.Width = new GridLength(from + (to - from) * EaseOld(t));
+            // 整數像素：主區文字唔亞像素移位，唔閃唔震；
+            // 同一闊度唔重寫，免無謂重排。
+            double width = Math.Round(
+                from + (to - from) * EasePanelSlide(t));
+            if (Math.Abs(width - lastWidth) >= 1)
+            {
+                lastWidth = width;
+                col.Width = new GridLength(width);
+            }
         };
         CompositionTarget.Rendering += handler;
     }
@@ -91,6 +165,7 @@ public partial class MainWindow
     {
         public double Target;
         public bool Active;
+        public long LastTickMs;
     }
 
     private readonly Dictionary<ScrollViewer, SmoothScrollState> _smoothScroll = new();
@@ -123,20 +198,30 @@ public partial class MainWindow
             0, sv.ScrollableHeight);
         if (st.Active) return;
         st.Active = true;
+        st.LastTickMs = Environment.TickCount64;
         EventHandler? handler = null;
         handler = (_, _) =>
         {
+            long now = Environment.TickCount64;
+            double dt = Math.Clamp(now - st.LastTickMs, 1, 50);
+            st.LastTickMs = now;
             double cur = sv.VerticalOffset;
             double diff = st.Target - cur;
-            if (Math.Abs(diff) < 0.5)
+            if (Math.Abs(diff) < 1.0)
             {
-                sv.ScrollToVerticalOffset(st.Target);
+                sv.ScrollToVerticalOffset(Math.Round(st.Target));
                 st.Active = false;
                 CompositionTarget.Rendering -= handler;
                 return;
             }
-            // 指數趨近：每幀行剩餘距離 22%，連續輸入都順
-            sv.ScrollToVerticalOffset(cur + diff * 0.22);
+            // 時間基準指數趨近（時間常數約 70ms）：幀率唔同
+            // 手感都一樣；offset 對齊整數像素，文字唔逐幀
+            // 重新光柵化，唔再震下震下。
+            double step = diff * (1 - Math.Exp(-dt / 70.0));
+            double next = Math.Round(cur + step);
+            if (Math.Abs(next - cur) < 1)
+                next = cur + Math.Sign(diff);
+            sv.ScrollToVerticalOffset(next);
         };
         CompositionTarget.Rendering += handler;
     }

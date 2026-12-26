@@ -64,7 +64,7 @@ public sealed class MediaKeyHook : IDisposable
             GetModuleHandle(module?.ModuleName), 0);
         if (_hook == IntPtr.Zero)
         {
-            LastError = $"SetWindowsHookEx 失敗（{Marshal.GetLastWin32Error()}）";
+            LastError = $"鍵盤後備啟用失敗（代碼 {Marshal.GetLastWin32Error()}）";
             return false;
         }
         LastError = "";

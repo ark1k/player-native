@@ -118,108 +118,464 @@ public partial class MainWindow
     // 整行拖動（撳住移動超過門檻先開始，唔影響單擊選取/雙擊播放），
     // 多選一齊拖；放低即重排目前清單+音樂庫次序並存自己 order.txt
     // （舊 library.db 只讀，唔寫入）。搜尋中唔俾拖，免次序含糊。
+    //
+    // 落點對唔上根源（2026-12-27）：舊 code 寫死行高 43，但行模板
+    // 早已改 54 + 底邊框 1 = 55，捲得愈遠插入線同實際落點差愈多。
+    // 而家行高由實際容器量度，落點以「抽走被拖歌曲後嘅空位序號」
+    // (_dragInsertRest) 為準：其他行用 transform 讓位填補空位、
+    // 喺落點打開空位（照舊版 gap fill），插入線畫喺空位頂邊，
+    // 放低就插入嗰個空位，線同落點永遠一致。
+    // 堆疊照舊版 collapseDragEl：頂卡係原本歌曲行（封面+歌名+
+    // 歌手+時長實心），下層最多 3 層半透明標題卡逐層收窄 8px、
+    // 向下錯開 26px 露標題（歌名+歌手），數量徽章右上角彈出；
+    // 原行隱藏，空位由其他行滑動填補。全部 transform/opacity，
+    // 只郁視窗內已實現嘅行（約廿行），千首唔 lag。
     private Point _dragStart;
     private Track? _dragTrack;
     private DragInsertAdorner? _dragAdorner;
-    private int _dragInsertIndex = -1;
+    private List<Track> _dragMoving = new();
+    private HashSet<Track> _dragMovingSet = new();
+    private int _dragInsertRest = -1;
+    private double _dragRowH = 55;
+    private double _dragItemsTop;
+    private Point _dragLastPos;
+    private Point _dragGrabOffset;
+    private bool _dragInside;
+    private double _dragLineShown = double.NaN;
+    private Point _dragGhostShown;
+    private bool _dragGhostInit;
+    private DispatcherTimer? _dragTimer;
+    private double _dragAppliedOffset = double.NaN;
+    private int _dragAppliedInsert = int.MinValue;
+    private readonly Dictionary<ListBoxItem, double> _dragShifted = new();
+    private readonly HashSet<ListBoxItem> _dragHidden = new();
 
-    // 拖動視覺（跟舊版）：插入橫線 + 疊層幽靈（多選疊起+首數）。
-    // 舊原生版拖動乜都唔顯示，放低先知去邊。
     private sealed class DragInsertAdorner : Adorner
     {
         public double LineY = -1;
+        public bool LineDim;
         public Point GhostPos;
-        public int GhostCount;
-        public string GhostTitle = "";
+        public double GhostWidth = 320;
+        public double RowH = 55;
+        public double Progress; // 0..1 入場（淡入+徽章彈出+下層滑出）
+        public List<Track> Moving = new();
+        public Brush Surface = Brushes.DarkGray;
+        public Brush TextBrush2 = Brushes.White;
+        public Brush MutedBrush2 = Brushes.Gray;
+        public Brush AccentBrush2 = Brushes.OrangeRed;
+        public Brush BorderBrush2 = Brushes.Gray;
+
+        private string _cacheKey = "";
+        private FormattedText? _titleText;
+        private FormattedText? _artistText;
+        private FormattedText? _durText;
+        private readonly List<FormattedText?> _layerTexts = new();
 
         public DragInsertAdorner(UIElement adorned) : base(adorned)
         {
             IsHitTestVisible = false;
         }
 
-        protected override void OnRender(DrawingContext dc)
+        private FormattedText MakeText(string s, double size, Brush brush,
+            bool bold, double maxW)
+            => new(s, System.Globalization.CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight,
+                new Typeface(new FontFamily("Segoe UI Variable, Microsoft JhengHei UI"),
+                    FontStyles.Normal,
+                    bold ? FontWeights.SemiBold : FontWeights.Normal,
+                    FontStretches.Normal),
+                size, brush, 1.0)
+            {
+                MaxTextWidth = Math.Max(10, maxW),
+                MaxLineCount = 1,
+                Trimming = TextTrimming.CharacterEllipsis,
+            };
+
+        private void EnsureTexts()
         {
-            double w = AdornedElement.RenderSize.Width;
-            if (LineY >= 0)
+            string key = Moving.Count + "|" +
+                (Moving.Count > 0 ? Moving[0].Title + "|" + Moving[0].Artist : "") +
+                "|" + (int)GhostWidth;
+            if (key == _cacheKey) return;
+            _cacheKey = key;
+            _layerTexts.Clear();
+            if (Moving.Count == 0) { _titleText = _artistText = _durText = null; return; }
+            var t0 = Moving[0];
+            _titleText = MakeText(t0.Title, 14, TextBrush2, true, GhostWidth - 190);
+            _artistText = MakeText(t0.Artist, 13, MutedBrush2, false, 150);
+            _durText = MakeText(t0.DurationText, 13, MutedBrush2, false, 60);
+            for (int i = 1; i < Math.Min(4, Moving.Count); i++)
             {
-                var pen = new Pen(new SolidColorBrush(
-                    Color.FromRgb(0xC8, 0x5A, 0x32)), 2.5);
-                pen.Freeze();
-                dc.DrawLine(pen, new Point(24, LineY), new Point(w - 24, LineY));
-            }
-            // 疊層：最多畫 3 層錯開嘅圓角方塊 + 首數徽章
-            int layers = Math.Min(3, Math.Max(1, GhostCount));
-            for (int i = layers - 1; i >= 0; i--)
-            {
-                var rect = new Rect(
-                    GhostPos.X + 14 + i * 4, GhostPos.Y + 14 + i * 4,
-                    220, 38);
-                var bg = new SolidColorBrush(Color.FromArgb(
-                    (byte)(i == 0 ? 235 : 150), 0x2A, 0x2A, 0x30));
-                bg.Freeze();
-                dc.DrawRoundedRectangle(bg, null, rect, 8, 8);
-                if (i == 0 && GhostTitle.Length > 0)
-                {
-                    var text = new FormattedText(
-                        GhostCount > 1
-                            ? $"{GhostTitle} 等 {GhostCount} 首"
-                            : GhostTitle,
-                        System.Globalization.CultureInfo.CurrentCulture,
-                        FlowDirection.LeftToRight,
-                        new Typeface("Microsoft JhengHei UI"),
-                        13, Brushes.White, 1.0)
-                    {
-                        MaxTextWidth = 200,
-                        MaxLineCount = 1,
-                        Trimming = TextTrimming.CharacterEllipsis,
-                    };
-                    dc.DrawText(text, new Point(rect.X + 12, rect.Y + 10));
-                }
+                var tr = Moving[i];
+                _layerTexts.Add(MakeText(
+                    string.IsNullOrEmpty(tr.Artist)
+                        ? tr.Title : tr.Title + "  ·  " + tr.Artist,
+                    13, TextBrush2, true, GhostWidth - 60));
             }
         }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            EnsureTexts();
+            double w = AdornedElement.RenderSize.Width;
+            double p = Math.Clamp(Progress, 0, 1);
+            double ease = 1 - Math.Pow(1 - p, 3);
+
+            // 插入線：照舊版粗身主色線 + 白色芯 + 兩端圓點；
+            // 原位（空位即原本位置）淡啲。
+            if (LineY >= -4 && LineY <= AdornedElement.RenderSize.Height + 4)
+            {
+                double a = (LineDim ? 0.35 : 1) * ease;
+                var accent = AccentBrush2.Clone();
+                accent.Opacity = a;
+                accent.Freeze();
+                var white = new SolidColorBrush(
+                    Color.FromArgb((byte)(200 * a), 255, 255, 255));
+                white.Freeze();
+                double x0 = 24, x1 = Math.Max(x0 + 40, w - 24);
+                dc.DrawLine(new Pen(accent, 4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round },
+                    new Point(x0, LineY), new Point(x1, LineY));
+                dc.DrawLine(new Pen(white, 1.4),
+                    new Point(x0 + 6, LineY), new Point(x1 - 6, LineY));
+                foreach (double cx in new[] { x0, x1 })
+                {
+                    dc.DrawEllipse(accent, new Pen(white, 2.5), new Point(cx, LineY), 5.5, 5.5);
+                }
+            }
+
+            if (Moving.Count == 0) return;
+            double gx = GhostPos.X, gy = GhostPos.Y;
+            double gw = GhostWidth, gh = RowH;
+
+            // 下層半透明標題卡：逐層收窄 8px、向下錯開 26px，
+            // 由下至上滑出（舊版 transitionDelay 倒序），
+            // 不透明度 .68/.52/.36。
+            int layers = Math.Min(3, Moving.Count - 1);
+            for (int i = layers; i >= 1; i--)
+            {
+                double lp = Math.Clamp(p * 1.6 - (layers - i) * 0.18, 0, 1);
+                double le = 1 - Math.Pow(1 - lp, 3);
+                double inset = i * 8;
+                var rect = new Rect(gx + inset, gy + i * 26 * le,
+                    Math.Max(0, gw - inset * 2), gh);
+                var bg = Surface.Clone();
+                bg.Opacity = (0.68 - (i - 1) * 0.16) * le;
+                bg.Freeze();
+                var bd = BorderBrush2.Clone();
+                bd.Opacity = 0.8 * le;
+                bd.Freeze();
+                dc.DrawRoundedRectangle(bg, new Pen(bd, 1), rect, 10, 10);
+                if (i - 1 < _layerTexts.Count && _layerTexts[i - 1] is { } lt)
+                {
+                    // 標題貼層底，露喺頂卡下面嗰截先睇到（舊版 align-end）
+                    dc.PushOpacity(le);
+                    dc.DrawText(lt, new Point(rect.X + 14,
+                        rect.Bottom - lt.Height - 7));
+                    dc.Pop();
+                }
+            }
+
+            // 頂卡：原本歌曲行實心（封面+歌名+歌手+時長），輕微浮起陰影
+            var top = new Rect(gx, gy, gw, gh);
+            var shadow = new SolidColorBrush(
+                Color.FromArgb((byte)(90 * ease), 0, 0, 0));
+            shadow.Freeze();
+            dc.DrawRoundedRectangle(shadow, null,
+                new Rect(gx, gy + 5, gw, gh), 10, 10);
+            var topBg = Surface.Clone();
+            topBg.Opacity = 0.97;
+            topBg.Freeze();
+            dc.PushOpacity(ease);
+            dc.DrawRoundedRectangle(topBg, new Pen(BorderBrush2, 1), top, 10, 10);
+            var t0 = Moving[0];
+            var coverRect = new Rect(gx + 10, gy + (gh - 44) / 2, 44, 44);
+            if (t0.CoverThumb != null)
+            {
+                dc.PushClip(new RectangleGeometry(coverRect, 8, 8));
+                dc.DrawImage(t0.CoverThumb, coverRect);
+                dc.Pop();
+            }
+            else
+            {
+                dc.DrawRoundedRectangle(MutedBrush2, null, coverRect, 8, 8);
+            }
+            if (_titleText != null)
+                dc.DrawText(_titleText, new Point(gx + 66,
+                    gy + (gh - _titleText.Height) / 2));
+            if (_artistText != null)
+                dc.DrawText(_artistText, new Point(
+                    gx + gw - 170, gy + (gh - _artistText.Height) / 2));
+            if (_durText != null)
+                dc.DrawText(_durText, new Point(
+                    gx + gw - _durText.Width - 16,
+                    gy + (gh - _durText.Height) / 2));
+            dc.Pop();
+
+            // 數量徽章：右上角彈出（舊版 dragBadgeIn scale .5→1）
+            if (Moving.Count > 1)
+            {
+                double bp = Math.Clamp(p * 1.8, 0, 1);
+                double be = 1 + 2.2 * Math.Pow(bp - 1, 3) + 1.2 * Math.Pow(bp - 1, 2);
+                double r = 13 * Math.Max(0.1, be);
+                var center = new Point(gx + gw - 4, gy + 2);
+                dc.DrawEllipse(Surface, new Pen(BorderBrush2, 1), center, r, r);
+                var count = MakeText(Moving.Count.ToString(), 12.5,
+                    TextBrush2, true, 40);
+                dc.DrawText(count, new Point(center.X - count.Width / 2,
+                    center.Y - count.Height / 2));
+            }
+        }
+    }
+
+    private Brush DragResource(string key, Brush fallback)
+        => TryFindResource(key) as Brush ?? fallback;
+
+    private void BeginDragVisual(List<Track> moving, Point pos)
+    {
+        _dragMoving = moving;
+        _dragMovingSet = new HashSet<Track>(moving);
+        var sv = FindScrollViewer(TrackList);
+        double offset = sv?.VerticalOffset ?? 0;
+        // 行高同清單頂邊由實際容器量度，唔寫死（寫死係落點差根源）
+        var gen = TrackList.ItemContainerGenerator;
+        var container = (_dragTrack != null
+            ? gen.ContainerFromItem(_dragTrack) : null) as ListBoxItem
+            ?? gen.ContainerFromIndex(0) as ListBoxItem;
+        if (container != null && container.ActualHeight > 0)
+        {
+            _dragRowH = container.ActualHeight;
+            int ci = gen.IndexFromContainer(container);
+            double top = container.TranslatePoint(new Point(0, 0), TrackList).Y;
+            _dragItemsTop = top + offset - ci * _dragRowH;
+            _dragGrabOffset = new Point(
+                Math.Clamp(pos.X - 28, 0, Math.Max(0, TrackList.ActualWidth - 56)),
+                Math.Clamp(pos.Y - top, 0, _dragRowH));
+        }
+        else
+        {
+            _dragItemsTop = 0;
+            _dragGrabOffset = new Point(40, _dragRowH / 2);
+        }
+        // 空位一開始喺被拖歌曲原本位置：其他行唔使郁
+        int first = _visible.IndexOf(moving[0]);
+        int movingBeforeFirst = _visible.Take(Math.Max(0, first))
+            .Count(t => _dragMovingSet.Contains(t));
+        _dragInsertRest = Math.Clamp(first - movingBeforeFirst,
+            0, Math.Max(0, _visible.Count - moving.Count));
+        _dragLastPos = pos;
+        _dragInside = true;
+        _dragLineShown = double.NaN;
+        _dragGhostInit = false;
+        _dragAppliedOffset = double.NaN;
+        _dragAppliedInsert = int.MinValue;
+
+        var layer = AdornerLayer.GetAdornerLayer(TrackList);
+        if (layer != null && _dragAdorner == null)
+        {
+            _dragAdorner = new DragInsertAdorner(TrackList)
+            {
+                Moving = moving,
+                RowH = _dragRowH,
+                GhostWidth = Math.Max(240, TrackList.ActualWidth - 56),
+                Surface = DragResource("SelectedBrush", Brushes.DarkGray),
+                TextBrush2 = DragResource("TextBrush", Brushes.White),
+                MutedBrush2 = DragResource("MutedBrush", Brushes.Gray),
+                AccentBrush2 = DragResource("AccentBrush", Brushes.OrangeRed),
+                BorderBrush2 = DragResource("BorderBrush", Brushes.Gray),
+            };
+            layer.Add(_dragAdorner);
+        }
+        UpdateDragTarget(pos);
+        ApplyDragShifts(animate: true);
+        _dragTimer ??= new DispatcherTimer(
+            TimeSpan.FromMilliseconds(16), DispatcherPriority.Render,
+            (_, _) => DragTimer_Tick(), Dispatcher);
+        _dragTimer.Start();
+    }
+
+    // 指標位置 -> 空位序號。空位本身佔 moving.Count 行高，
+    // 指標喺空位範圍內保持唔變（死區，免來回震盪）。
+    private void UpdateDragTarget(Point pos)
+    {
+        _dragLastPos = pos;
+        var sv = FindScrollViewer(TrackList);
+        double offset = sv?.VerticalOffset ?? 0;
+        int restCount = Math.Max(0, _visible.Count - _dragMoving.Count);
+        int slot = (int)Math.Clamp(
+            Math.Round((pos.Y + offset - _dragItemsTop) / _dragRowH),
+            0, _visible.Count);
+        if (slot < _dragInsertRest) _dragInsertRest = slot;
+        else if (slot > _dragInsertRest + _dragMoving.Count)
+            _dragInsertRest = slot - _dragMoving.Count;
+        _dragInsertRest = Math.Clamp(_dragInsertRest, 0, restCount);
+    }
+
+    private double DragLineTargetY()
+    {
+        var sv = FindScrollViewer(TrackList);
+        double offset = sv?.VerticalOffset ?? 0;
+        return _dragItemsTop + _dragInsertRest * _dragRowH - offset;
+    }
+
+    private bool DragIsOriginalSlot()
+    {
+        // 空位同原本位置重疊 = 放低唔變，插入線淡啲（舊版 .same）
+        int first = _visible.IndexOf(_dragMoving[0]);
+        int before = _visible.Take(Math.Max(0, first))
+            .Count(t => _dragMovingSet.Contains(t));
+        return _dragInsertRest == first - before;
+    }
+
+    // 讓位/填補：視窗內每行 transform 滑去抽走被拖歌+打開空位後
+    // 嘅位置；被拖原行隱藏。只處理已實現容器，千首唔 lag。
+    private void ApplyDragShifts(bool animate)
+    {
+        var sv = FindScrollViewer(TrackList);
+        double offset = sv?.VerticalOffset ?? 0;
+        if (!animate && offset == _dragAppliedOffset
+            && _dragInsertRest == _dragAppliedInsert) return;
+        _dragAppliedOffset = offset;
+        _dragAppliedInsert = _dragInsertRest;
+        var gen = TrackList.ItemContainerGenerator;
+        int from = Math.Max(0, (int)Math.Floor((offset - _dragItemsTop) / _dragRowH) - 3);
+        int to = Math.Min(_visible.Count - 1,
+            (int)Math.Ceiling((offset - _dragItemsTop + TrackList.ActualHeight) / _dragRowH) + 3);
+        // 被拖歌曲序號（計 movingBefore 用，數量通常細）
+        var movingIdx = new List<int>();
+        for (int i = 0; i < _visible.Count && movingIdx.Count < _dragMoving.Count; i++)
+            if (_dragMovingSet.Contains(_visible[i])) movingIdx.Add(i);
+        for (int i = from; i <= to; i++)
+        {
+            if (gen.ContainerFromIndex(i) is not ListBoxItem item) continue;
+            if (item.DataContext is not Track t) continue;
+            if (_dragMovingSet.Contains(t))
+            {
+                if (_dragHidden.Add(item)) item.Opacity = 0;
+                continue;
+            }
+            if (_dragHidden.Remove(item)) item.Opacity = 1;
+            int movingBefore = movingIdx.Count(m => m < i);
+            int restIndex = i - movingBefore;
+            int visual = restIndex + (restIndex >= _dragInsertRest
+                ? _dragMoving.Count : 0);
+            double shift = (visual - i) * _dragRowH;
+            if (_dragShifted.TryGetValue(item, out double cur)
+                && Math.Abs(cur - shift) < 0.5) continue;
+            _dragShifted[item] = shift;
+            if (item.RenderTransform is not TranslateTransform tt)
+            {
+                tt = new TranslateTransform();
+                item.RenderTransform = tt;
+            }
+            if (animate && Math.Abs(tt.Y - shift) > 0.5)
+            {
+                tt.BeginAnimation(TranslateTransform.YProperty,
+                    new System.Windows.Media.Animation.DoubleAnimation(
+                        shift, TimeSpan.FromMilliseconds(240))
+                    {
+                        EasingFunction = new System.Windows.Media.Animation.CubicEase
+                        {
+                            EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut,
+                        },
+                    });
+            }
+            else
+            {
+                tt.BeginAnimation(TranslateTransform.YProperty, null);
+                tt.Y = shift;
+            }
+        }
+        // 回收咗去其他歌嘅舊容器：還原，免錯位/隱形跟去新行
+        foreach (var item in _dragHidden.ToList())
+        {
+            if (item.DataContext is not Track t || !_dragMovingSet.Contains(t))
+            {
+                item.Opacity = 1;
+                _dragHidden.Remove(item);
+            }
+        }
+    }
+
+    private void DragTimer_Tick()
+    {
+        if (_dragAdorner == null) { _dragTimer?.Stop(); return; }
+        var sv = FindScrollViewer(TrackList);
+        // 邊緣自動捲動：指標停喺邊緣唔郁都持續捲（舊版靠 DragOver
+        // 事件，停低就唔捲）；深入程度加速 2–14px/幀照舊版。
+        if (_dragInside && sv != null && sv.ScrollableHeight > 0)
+        {
+            double viewH = TrackList.ActualHeight;
+            double dy = 0;
+            if (_dragLastPos.Y < 56)
+                dy = -Math.Clamp((56 - _dragLastPos.Y) / 4, 2, 14);
+            else if (_dragLastPos.Y > viewH - 56)
+                dy = Math.Clamp((_dragLastPos.Y - (viewH - 56)) / 4, 2, 14);
+            if (dy != 0)
+            {
+                sv.ScrollToVerticalOffset(Math.Clamp(
+                    sv.VerticalOffset + dy, 0, sv.ScrollableHeight));
+                UpdateDragTarget(_dragLastPos);
+            }
+        }
+        ApplyDragShifts(animate: false);
+        // 插入線/幽靈平滑跟隨（舊版 transform .16s 過渡，唔跳格）
+        double lineTarget = DragLineTargetY();
+        _dragLineShown = double.IsNaN(_dragLineShown)
+            ? lineTarget
+            : _dragLineShown + (lineTarget - _dragLineShown) * 0.35;
+        double gw = _dragAdorner.GhostWidth;
+        var ghostTarget = new Point(
+            Math.Clamp(_dragLastPos.X - _dragGrabOffset.X,
+                28, Math.Max(28, TrackList.ActualWidth - gw - 28)),
+            _dragLastPos.Y - _dragGrabOffset.Y);
+        if (!_dragGhostInit)
+        {
+            _dragGhostShown = ghostTarget;
+            _dragGhostInit = true;
+        }
+        else
+        {
+            _dragGhostShown = new Point(
+                _dragGhostShown.X + (ghostTarget.X - _dragGhostShown.X) * 0.45,
+                _dragGhostShown.Y + (ghostTarget.Y - _dragGhostShown.Y) * 0.45);
+        }
+        _dragAdorner.Progress = Math.Min(1, _dragAdorner.Progress + 0.09);
+        _dragAdorner.LineY = _dragInside ? _dragLineShown : -100;
+        _dragAdorner.LineDim = DragIsOriginalSlot();
+        _dragAdorner.GhostPos = _dragGhostShown;
+        _dragAdorner.Opacity = _dragInside ? 1 : 0;
+        _dragAdorner.InvalidateVisual();
     }
 
     private void ShowDragAdorner(DragEventArgs e, List<Track> moving)
     {
-        var layer = AdornerLayer.GetAdornerLayer(TrackList);
-        if (layer == null) return;
-        if (_dragAdorner == null)
-        {
-            _dragAdorner = new DragInsertAdorner(TrackList);
-            layer.Add(_dragAdorner);
-        }
-        var sv = FindScrollViewer(TrackList);
-        double offset = sv?.VerticalOffset ?? 0;
-        // 行高 = Grid 42 + 底邊框 1 = 43；用 42 計插入位
-        // 捲到千行會累積差成廿幾行，插入線同放低位唔對。
-        const double rowH = 43;
         Point pos = e.GetPosition(TrackList);
-        int idx = (int)Math.Clamp(
-            Math.Round((pos.Y + offset) / rowH), 0, _visible.Count);
-        _dragInsertIndex = idx;
-        _dragAdorner.LineY = idx * rowH - offset;
-        _dragAdorner.GhostPos = pos;
-        _dragAdorner.GhostCount = moving.Count;
-        _dragAdorner.GhostTitle = moving.Count > 0 ? moving[0].Title : "";
-        _dragAdorner.InvalidateVisual();
-        // 邊緣自動捲動：停喺頂/底 40px 內持續捲（跟舊版）
-        if (sv != null && sv.ScrollableHeight > 0)
-        {
-            double viewH = TrackList.ActualHeight;
-            if (pos.Y < 40)
-                sv.ScrollToVerticalOffset(Math.Max(0, offset - 16));
-            else if (pos.Y > viewH - 40)
-                sv.ScrollToVerticalOffset(
-                    Math.Min(sv.ScrollableHeight, offset + 16));
-        }
+        if (_dragAdorner == null) BeginDragVisual(moving, pos);
+        _dragInside = true;
+        UpdateDragTarget(pos);
+        ApplyDragShifts(animate: true);
     }
 
     private void HideDragAdorner()
     {
-        if (_dragAdorner == null) return;
-        AdornerLayer.GetAdornerLayer(TrackList)?.Remove(_dragAdorner);
-        _dragAdorner = null;
-        _dragInsertIndex = -1;
+        _dragTimer?.Stop();
+        if (_dragAdorner != null)
+        {
+            AdornerLayer.GetAdornerLayer(TrackList)?.Remove(_dragAdorner);
+            _dragAdorner = null;
+        }
+        foreach (var item in _dragShifted.Keys)
+        {
+            if (item.RenderTransform is TranslateTransform tt)
+                tt.BeginAnimation(TranslateTransform.YProperty, null);
+            item.RenderTransform = null;
+        }
+        _dragShifted.Clear();
+        foreach (var item in _dragHidden) item.Opacity = 1;
+        _dragHidden.Clear();
+        _dragInsertRest = -1;
+        _dragMoving = new List<Track>();
+        _dragMovingSet = new HashSet<Track>();
     }
 
     private void TrackList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -240,6 +596,8 @@ public partial class MainWindow
             return;
         var selected = TrackList.SelectedItems.Cast<Track>().ToList();
         if (!selected.Contains(_dragTrack)) selected = new List<Track> { _dragTrack };
+        // 跟返清單次序（SelectedItems 次序唔保證），堆疊層先對
+        selected = _visible.Where(selected.Contains).ToList();
         try
         {
             DragDrop.DoDragDrop(TrackList, selected, DragDropEffects.Move);
@@ -268,25 +626,29 @@ public partial class MainWindow
     }
 
     private void TrackList_DragLeave(object sender, DragEventArgs e)
-        => HideDragAdorner();
+    {
+        // 入子元素都會觸發 DragLeave；真係離開清單先收起，
+        // 唔好逐行閃爍兼重置入場動畫。
+        Point pos = e.GetPosition(TrackList);
+        if (pos.X < 0 || pos.Y < 0
+            || pos.X > TrackList.ActualWidth
+            || pos.Y > TrackList.ActualHeight)
+            _dragInside = false;
+    }
 
     private void TrackList_Drop(object sender, DragEventArgs e)
     {
         if (e.Data.GetData(typeof(List<Track>)) is not List<Track> moving
             || moving.Count == 0)
             return;
-        // 插入位跟插入線（_dragInsertIndex，行與行之間）；
-        // 冇線（例如鍵盤拖放）先退回目標行邏輯。
+        // 插入位即拖動空位（_dragInsertRest，抽走被拖歌後嘅序號），
+        // 同插入線/讓位空位完全一致；冇空位先退回目標行邏輯。
         var movingSet = new HashSet<Track>(moving);
         var rest = _visible.Where(t => !movingSet.Contains(t)).ToList();
         int insertAt;
-        if (_dragInsertIndex >= 0)
+        if (_dragInsertRest >= 0)
         {
-            int beforeMoving = _visible
-                .Take(Math.Min(_dragInsertIndex, _visible.Count))
-                .Count(t => movingSet.Contains(t));
-            insertAt = Math.Clamp(
-                _dragInsertIndex - beforeMoving, 0, rest.Count);
+            insertAt = Math.Clamp(_dragInsertRest, 0, rest.Count);
         }
         else
         {

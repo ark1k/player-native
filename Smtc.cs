@@ -11,13 +11,19 @@ namespace MusicPlayerNative;
 // 攞 controls（GetForCurrentView 只限 UWP）。失敗靜默，唔阻啟動。
 public sealed class SmtcControls
 {
-    [ComImport]
-    [Guid("DDb0472D-C911-4A1F-86D9-DC3D71A95F5A")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIInspectable)]
-    private interface ISystemMediaTransportControlsInterop
-    {
-        IntPtr GetForWindow(IntPtr appWindow, ref Guid riid);
-    }
+    // .NET 8 內建 COM 封送唔支援 IInspectable：將 factory 指標
+    // Marshal.GetObjectForIUnknown 再 cast 去 ComImport 介面會拋
+    // 「Marshalling as IInspectable is not supported」。
+    // 正確做法係唔經受控 COM 封送，直接經 vtable 呼叫原生方法：
+    // ISystemMediaTransportControlsInterop 繼承 IInspectable
+    // （IUnknown 3 格 + IInspectable 3 格），GetForWindow 係第 7 格
+    // （索引 6），原生簽名 HRESULT GetForWindow(HWND, REFIID, void**)。
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetForWindowDelegate(IntPtr thisPtr, IntPtr appWindow,
+        ref Guid riid, out IntPtr controls);
+
+    [DllImport("combase.dll")]
+    private static extern int RoInitialize(uint initType);
 
     [DllImport("combase.dll", CharSet = CharSet.Unicode)]
     private static extern int WindowsCreateString(string source, int length, out IntPtr hstring);
@@ -44,24 +50,33 @@ public sealed class SmtcControls
     {
         try
         {
-            if (hwnd == IntPtr.Zero) { LastError = "hwnd=0"; return false; }
+            if (hwnd == IntPtr.Zero) { LastError = "視窗未準備好"; return false; }
+            // WinRT 公寓初始化（單執行緒）：WPF STA 通常已初始化，
+            // S_FALSE（1）同 RPC_E_CHANGED_MODE 都當已就緒，唔阻落去。
+            RoInitialize(0);
             const string className = "Windows.Media.SystemMediaTransportControls";
             int hrCreate = WindowsCreateString(className, className.Length, out IntPtr hstr);
-            if (hrCreate != 0) { LastError = $"CreateString 0x{hrCreate:X8}"; return false; }
+            if (hrCreate != 0) { LastError = $"系統媒體控制註冊失敗（0x{hrCreate:X8}）"; return false; }
             try
             {
                 var iidInterop = new Guid("DDb0472D-C911-4A1F-86D9-DC3D71A95F5A");
                 int hrFactory = RoGetActivationFactory(hstr, ref iidInterop, out IntPtr factoryPtr);
                 if (hrFactory != 0 || factoryPtr == IntPtr.Zero)
-                { LastError = $"ActivationFactory 0x{hrFactory:X8}"; return false; }
+                { LastError = $"系統媒體控制註冊失敗（0x{hrFactory:X8}）"; return false; }
                 try
                 {
-                    var interop = (ISystemMediaTransportControlsInterop)
-                        Marshal.GetObjectForIUnknown(factoryPtr);
+                    // 經 vtable 直接呼叫，唔經受控 IInspectable 封送。
+                    IntPtr vtable = Marshal.ReadIntPtr(factoryPtr);
+                    IntPtr getForWindowPtr = Marshal.ReadIntPtr(vtable,
+                        6 * IntPtr.Size);
+                    var getForWindow = Marshal
+                        .GetDelegateForFunctionPointer<GetForWindowDelegate>(
+                            getForWindowPtr);
                     var iidControls = new Guid("99FA3FF4-1742-42A6-902E-087D41F965EC");
-                    IntPtr controlsPtr = interop.GetForWindow(hwnd, ref iidControls);
-                    if (controlsPtr == IntPtr.Zero)
-                    { LastError = "GetForWindow 回傳空"; return false; }
+                    int hrControls = getForWindow(factoryPtr, hwnd,
+                        ref iidControls, out IntPtr controlsPtr);
+                    if (hrControls != 0 || controlsPtr == IntPtr.Zero)
+                    { LastError = $"系統媒體控制註冊失敗（0x{hrControls:X8}）"; return false; }
                     try
                     {
                         _controls = WinRT.MarshalInspectable<SystemMediaTransportControls>
@@ -112,7 +127,10 @@ public sealed class SmtcControls
         }
         catch (Exception ex)
         {
-            LastError = ex.Message;
+            // 唔好將英文例外訊息顯示俾用戶，淨係中文＋錯誤碼。
+            LastError = ex is COMException com
+                ? $"系統媒體控制註冊失敗（0x{com.HResult:X8}）"
+                : "系統媒體控制註冊失敗";
             _controls = null;
             return false;
         }

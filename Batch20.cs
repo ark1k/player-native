@@ -194,6 +194,28 @@ public partial class MainWindow
         return cb;
     }
 
+    // 舊版 slider-reset：28px 圓掣 ↺ 喺 slider 前面，一撳返預設值，
+    // 唔使拉嚟拉去都拉唔正。數值一律整數顯示（用戶要求唔好小數點）：
+    // 倍率類（×）顯示百分比、秒數顯示毫秒、其餘四捨五入整數，
+    // slider 本身吸附到對應步進，存檔值同顯示一致。
+    private Button SliderResetButton(double size, Action act)
+    {
+        var b = new Button
+        {
+            Content = "↺", FontSize = size <= 22 ? 12 : 15,
+            Width = size, Height = size, Padding = new Thickness(0),
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "回復預設值",
+        };
+        b.SetResourceReference(Button.BackgroundProperty, "InputBrush");
+        b.SetResourceReference(Button.ForegroundProperty, "FaintBrush");
+        b.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
+        b.BorderThickness = new Thickness(1);
+        b.Click += (_, _) => act();
+        return b;
+    }
+
     private StackPanel SettingSlider(string key, string label, double min, double max,
         double def, string unit = "", Action? onChanged = null)
     {
@@ -207,23 +229,36 @@ public partial class MainWindow
         var val = new TextBlock
         {
             FontSize = 13, HorizontalAlignment = HorizontalAlignment.Right,
-            Foreground = (Brush)FindResource("MutedBrush"),
+            Foreground = (Brush)FindResource("SubBrush"),
         };
         grid.Children.Add(val);
+        // 步進：倍率 1%、秒 0.1 秒、其餘 1
+        double step = unit == "×" ? 0.01 : unit.Contains('秒') ? 0.1 : 1;
         var slider = new Slider
         {
             Minimum = min, Maximum = max,
             Value = Math.Clamp(AppSettings.GetDouble(key, def), min, max),
-            Margin = new Thickness(0, 6, 0, 0),
             Style = (Style)FindResource("FlatSlider"),
             IsMoveToPointEnabled = true,
+            TickFrequency = step, IsSnapToTickEnabled = true,
         };
-        void Show() => val.Text = $"{slider.Value:0.##}{unit}";
+        void Show() => val.Text = unit == "×"
+            ? $"{Math.Round(slider.Value * 100):0}%"
+            : unit.Contains('秒')
+                ? $"{Math.Round(slider.Value * 1000):0} 毫秒"
+                : $"{Math.Round(slider.Value):0}{unit}";
         Show();
         slider.ValueChanged += (_, _) =>
         { Show(); AppSettings.SetDouble(key, slider.Value); onChanged?.Invoke(); };
+        var row = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        var reset = SliderResetButton(28, () => slider.Value = def);
+        row.Children.Add(reset);
+        Grid.SetColumn(slider, 1);
+        row.Children.Add(slider);
         panel.Children.Add(grid);
-        panel.Children.Add(slider);
+        panel.Children.Add(row);
         return panel;
     }
 
@@ -234,7 +269,7 @@ public partial class MainWindow
         panel.Children.Add(new TextBlock
         {
             Text = label, FontSize = 13, Margin = new Thickness(0, 0, 0, 6),
-            Foreground = (Brush)FindResource("MutedBrush"),
+            Foreground = (Brush)FindResource("SubBrush"),
         });
         var box = new TextBox
         {
@@ -242,9 +277,15 @@ public partial class MainWindow
             Padding = new Thickness(12, 8, 12, 8), MinHeight = 38,
             BorderThickness = new Thickness(1),
         };
+        // 對比：輸入框底同字一齊跟主題資源（深色主題淺字深底、
+        // 淺色/XP 深字白底），唔用快照色，轉主題即刻跟；
+        // 游標同選取色一齊定，唔好打字都睇唔到。
         box.SetResourceReference(TextBox.BackgroundProperty, "InputBrush");
         box.SetResourceReference(TextBox.ForegroundProperty, "TextBrush");
         box.SetResourceReference(TextBox.BorderBrushProperty, "BorderBrush");
+        box.SetResourceReference(TextBox.CaretBrushProperty, "TextBrush");
+        box.SetResourceReference(TextBox.SelectionBrushProperty, "AccentBrush");
+        box.FontWeight = FontWeights.Medium;
         box.TextChanged += (_, _) =>
         { AppSettings.Set(key, box.Text); onChanged?.Invoke(); };
         panel.Children.Add(box);
@@ -393,8 +434,8 @@ public partial class MainWindow
         };
         lyrics.Children.Add(_lyricsOffsetLabel);
         var offRow = new WrapPanel();
-        offRow.Children.Add(SettingButton("偏移 −0.5 秒", () => AdjustCurrentLyricsOffset(-0.5)));
-        offRow.Children.Add(SettingButton("偏移 +0.5 秒", () => AdjustCurrentLyricsOffset(0.5)));
+        offRow.Children.Add(SettingButton("偏移 −500 毫秒", () => AdjustCurrentLyricsOffset(-0.5)));
+        offRow.Children.Add(SettingButton("偏移 +500 毫秒", () => AdjustCurrentLyricsOffset(0.5)));
         offRow.Children.Add(SettingButton("重設偏移", ResetCurrentLyricsOffset));
         lyrics.Children.Add(offRow);
         RefreshLyricsOffsetLabel();
@@ -413,8 +454,8 @@ public partial class MainWindow
         bgRow.Children.Add(SettingButton("自訂程式圖標…", PickAppIcon));
         appearance.Children.Add(bgRow);
         appearance.Children.Add(SettingText("bgColor", "背景純色（#RRGGBB，留空跟主題）"));
-        appearance.Children.Add(SettingSlider("bgDarkness", "背景暗度", 0, 100, 40, "%"));
-        appearance.Children.Add(SettingSlider("bgBlur", "背景模糊", 0, 60, 24, "px"));
+        appearance.Children.Add(SettingSlider("bgDarkness", "背景暗度（自訂背景圖片）", 0, 100, 40, "%"));
+        appearance.Children.Add(SettingSlider("bgBlur", "背景模糊（自訂背景圖片）", 0, 60, 24, "px"));
         appearance.Children.Add(SettingText("accentColor", "主色（#RRGGBB，留空跟主題）"));
         appearance.Children.Add(CoverAccentSettingCheck());
         appearance.Children.Add(SettingCheck("animatedBg", "動態背景（漸變光暈慢慢漂移）", def: true));
@@ -453,7 +494,7 @@ public partial class MainWindow
         performance.Children.Add(SettingCheck("animations", "界面動畫", def: true));
         performance.Children.Add(SettingSlider("animSpeed", "動畫速度", 0.5, 2.0, 1.0, "×"));
         performance.Children.Add(SettingCheck("smoothScroll", "平滑捲動", def: true));
-        performance.Children.Add(SettingSlider("uiScale", "介面縮放", 0.8, 1.4, 1.0, "×"));
+        performance.Children.Add(SettingSlider("uiScale", "介面字體縮放", 0.8, 1.4, 1.0, "×"));
 
         // 診斷卡內容全喺 XAML（PerfDiagText＋重置掣），冇動態項。
 

@@ -31,7 +31,7 @@ public partial class MainWindow
         // SMTC：主視窗 hwnd 攞 controls，媒體鍵由系統分派。
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
         _smtc.ButtonPressed += action =>
-            Dispatcher.BeginInvoke(() => HandleMediaKey(action, "SMTC"));
+            Dispatcher.BeginInvoke(() => HandleMediaKey(action, "系統媒體控制"));
         _smtc.SeekRequested += secs => Dispatcher.BeginInvoke(() =>
         {
             if (_current != null)
@@ -41,12 +41,12 @@ public partial class MainWindow
         _smtcOk = smtcOk;
         // 低階 hook 後備：只截 VK_MEDIA_*，背景前景都收到。
         _mediaKeyHook.MediaKeyPressed += action =>
-            Dispatcher.BeginInvoke(() => HandleMediaKey(action, "鍵盤 hook"));
+            Dispatcher.BeginInvoke(() => HandleMediaKey(action, "鍵盤後備"));
         bool hookOk = _mediaKeyHook.Install();
         // 診斷：初始化結果顯示喺狀態列，截圖可判斷邊條路通。
         StatusText.Text = smtcOk
-            ? $"媒體鍵：SMTC 已註冊{(hookOk ? "＋鍵盤 hook" : $"（hook 失敗：{_mediaKeyHook.LastError}）")}"
-            : $"媒體鍵：SMTC 失敗（{_smtc.LastError}）{(hookOk ? "，鍵盤 hook 後備已啟用" : $"，hook 亦失敗：{_mediaKeyHook.LastError}")}";
+            ? $"媒體鍵：系統媒體控制已註冊{(hookOk ? "＋鍵盤後備" : $"（{_mediaKeyHook.LastError}）")}"
+            : $"媒體鍵：{_smtc.LastError}{(hookOk ? "，鍵盤後備已啟用" : $"，{_mediaKeyHook.LastError}")}";
         // 後備：WM_APPCOMMAND。鍵盤媒體鍵會先送去前景視窗，
         // SMTC session 出問題嗰陣呢條路都停到歌；同 SMTC 同時
         // 觸發嗰陣靠 HandleMediaKey 去重，唔會撳一次跳兩次。

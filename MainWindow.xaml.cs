@@ -259,6 +259,7 @@ public partial class MainWindow : Window
         InitUiV17();
         InitFrameless();
         InitMotion();
+        InitNavHistory();
         InitBatch20();
         InitWiring();
         // 自訂背景/主色重開還原：舊版冇人喺啟動叫 ApplyAppearanceSettings，
@@ -1253,7 +1254,8 @@ endlessNewRound = false;
             {
                 if (!_lyricsVisible)
                     NowPanel.Visibility = Visibility.Collapsed;
-            });
+            },
+            panel: NowPanel, anchorRight: true);
         if (save) AppSettings.Set("rightPanel", panel);
         if (_queueVisible) RefreshQueuePanel(scrollToCurrent: true);
         if (_lyricsVisible)
@@ -1478,7 +1480,7 @@ endlessNewRound = false;
                 $"UI 線程最長停頓：{_uiStallMaxMs:0} ms（探測每 250ms）\n" +
                 $"計時器 tick：平均 {(_tickCount > 0 ? _tickTotalMs / _tickCount : 0):0.0} ms，最長 {_tickMaxMs:0.0} ms\n" +
                 $"封面載入中：{CoverLoadingCount}，可見歌曲：{_visible.Count}，音樂庫：{_all.Count}\n" +
-                $"媒體鍵：SMTC {(_smtcOk ? "已註冊" : "失敗")}，hook {(_mediaKeyHook.IsInstalled ? "已安裝" : "未安裝")}，最近 {_lastMediaKeyDiag}\n" +
+                $"媒體鍵：系統媒體控制 {(_smtcOk ? "已註冊" : "未註冊")}，鍵盤後備 {(_mediaKeyHook.IsInstalled ? "已啟用" : "未啟用")}，最近 {_lastMediaKeyDiag}\n" +
                 $"Discord：{_discord.State}" +
                 (_discord.LastSentAt > DateTime.MinValue ? $"，最近送出 {_discord.LastSentAt:HH:mm:ss}" : "") +
                 (_discord.LastError.Length > 0 ? $"，錯誤 {_discord.LastError}" : "") +
@@ -1945,6 +1947,7 @@ endlessNewRound = false;
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
+        NavBeforeChange();
         bool openingSettings = SettingsPanel.Visibility != Visibility.Visible;
         SettingsPanel.Visibility = SettingsPanel.Visibility == Visibility.Visible
             ? Visibility.Collapsed : Visibility.Visible;
@@ -1960,6 +1963,7 @@ endlessNewRound = false;
             int dev = AudioSettings.OutputDevice;
             OutputDeviceBox.SelectedIndex = dev >= 0 && dev < WaveOut.DeviceCount ? dev + 1 : 0;
         }
+        NavRecord();
     }
 
     private void InitSettingsPanel()
@@ -1980,6 +1984,7 @@ endlessNewRound = false;
             int band = i;
             var grid = new Grid { Margin = new Thickness(0, 4, 0, 4) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
             string freq = AudioSettings.EqFreqs[i] >= 1000
@@ -1999,9 +2004,10 @@ endlessNewRound = false;
             };
             var slider = new Slider
             {
-                Minimum = -12, Maximum = 12, Value = gains[i],
+                Minimum = -12, Maximum = 12, Value = Math.Round(gains[i]),
                 Style = (Style)FindResource("FlatSlider"),
                 IsMoveToPointEnabled = true,
+                TickFrequency = 1, IsSnapToTickEnabled = true,
             };
             slider.ValueChanged += (_, e) =>
             {
@@ -2011,9 +2017,12 @@ endlessNewRound = false;
                 _eq?.Update(AudioSettings.EqGains(), AudioSettings.EqEnabled);
             };
             Grid.SetColumn(label, 0);
-            Grid.SetColumn(slider, 1);
-            Grid.SetColumn(value, 2);
+            var reset = SliderResetButton(22, () => slider.Value = 0);
+            Grid.SetColumn(reset, 1);
+            Grid.SetColumn(slider, 2);
+            Grid.SetColumn(value, 3);
             grid.Children.Add(label);
+            grid.Children.Add(reset);
             grid.Children.Add(slider);
             grid.Children.Add(value);
             EqPanel.Children.Add(grid);
@@ -2043,6 +2052,9 @@ endlessNewRound = false;
         UpdateCrossfadeText();
         if (_settingsReady) AppSettings.SetDouble("crossfadeSecs", e.NewValue);
     }
+
+    private void CrossfadeReset_Click(object sender, RoutedEventArgs e)
+        => CrossfadeSlider.Value = 0;
 
     private void EqReset_Click(object sender, RoutedEventArgs e)
     {

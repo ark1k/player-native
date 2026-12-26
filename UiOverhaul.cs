@@ -67,7 +67,7 @@ public partial class MainWindow
         {
             Content = grid,
             Height = 48,
-            Padding = new Thickness(8, 0, 8, 0),
+            Padding = new Thickness(0),
             Margin = new Thickness(0, 0, 0, 2),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Tag = name,
@@ -226,7 +226,8 @@ public partial class MainWindow
         // 右邊正在播放面板唔郁，保持不透明。
         Color side = Appearance.ParseColor(_theme.Side, Colors.Black);
         var sideBrush = new SolidColorBrush(
-            Color.FromArgb(0xD9, side.R, side.G, side.B));
+            Color.FromArgb(FrostedGlassEnabled ? (byte)0x8C : (byte)0xD9,
+                side.R, side.G, side.B));
         sideBrush.Freeze();
         SidebarPanel.Background = sideBrush;
         StartOrStopBgDrift();
@@ -256,9 +257,10 @@ public partial class MainWindow
         };
         _overhaulBgLayer.Children.Add(_bgGlowA);
         _overhaulBgLayer.Children.Add(_bgGlowB);
-        Grid.SetRow(_overhaulBgLayer, 2);
+        Grid.SetRow(_overhaulBgLayer, 0);
+        Grid.SetRowSpan(_overhaulBgLayer, 4);
         Grid.SetColumn(_overhaulBgLayer, 0);
-        Grid.SetColumnSpan(_overhaulBgLayer, 2); // 側欄＋主區，右面板唔包
+        Grid.SetColumnSpan(_overhaulBgLayer, 4); // 全窗，磨砂面板先透到光暈
         RootGrid.Children.Insert(
             Math.Min(1, RootGrid.Children.Count), _overhaulBgLayer);
     }
@@ -403,17 +405,23 @@ public partial class MainWindow
         {
             Interval = TimeSpan.FromMilliseconds(1200),
         };
+        long lastShowMs = 0;
         fadeTimer.Tick += (_, _) =>
         {
+            if (Environment.TickCount64 - lastShowMs < 1100)
+                return; // 仲捲緊，唔好淡出，等下一個 Tick
             fadeTimer.Stop();
             if (!viewer.IsMouseOver)
                 AnimateScrollBarOpacity(viewer, 0, 380);
         };
         void Show()
         {
-            AnimateScrollBarOpacity(viewer, 1, 200);
-            fadeTimer.Stop();
-            fadeTimer.Start();
+            long now = Environment.TickCount64;
+            bool wasIdle = now - lastShowMs > 300;
+            lastShowMs = now;
+            // 已淡入緊/已顯示唔重起動畫，捲動逐像素唔打斷自己
+            if (wasIdle) AnimateScrollBarOpacity(viewer, 1, 200);
+            if (!fadeTimer.IsEnabled) fadeTimer.Start();
         }
         viewer.ScrollChanged += (_, e) =>
         {
@@ -424,8 +432,8 @@ public partial class MainWindow
         viewer.MouseEnter += (_, _) => Show();
         viewer.MouseLeave += (_, _) =>
         {
-            fadeTimer.Stop();
-            fadeTimer.Start();
+            lastShowMs = Environment.TickCount64;
+            if (!fadeTimer.IsEnabled) fadeTimer.Start();
         };
     }
 

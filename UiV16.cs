@@ -19,6 +19,21 @@ public partial class MainWindow
     // ---------- 無邊框視窗 ----------
     private void InitFrameless()
     {
+        // 視窗圓角照舊版（12px），最大化時直角。WindowChrome
+        // CornerRadius 管視窗外框，RootGrid Clip 管內容唔好
+        // 喺四角突出方形。
+        void ApplyWindowCorners()
+        {
+            bool max = WindowState == WindowState.Maximized;
+            var chrome = System.Windows.Shell.WindowChrome
+                .GetWindowChrome(this);
+            if (chrome != null)
+                chrome.CornerRadius = new CornerRadius(max ? 0 : 12);
+            double r = max ? 0 : 12;
+            RootGrid.Clip = new RectangleGeometry(
+                new Rect(0, 0, RootGrid.ActualWidth,
+                    RootGrid.ActualHeight), r, r);
+        }
         StateChanged += (_, _) =>
         {
             MaxIcon.Visibility = WindowState == WindowState.Maximized
@@ -27,7 +42,10 @@ public partial class MainWindow
                 ? Visibility.Visible : Visibility.Collapsed;
             RootGrid.Margin = WindowState == WindowState.Maximized
                 ? new Thickness(7) : new Thickness(0);
+            ApplyWindowCorners();
         };
+        RootGrid.SizeChanged += (_, _) => ApplyWindowCorners();
+        Loaded += (_, _) => ApplyWindowCorners();
     }
 
     private void MinButton_Click(object sender, RoutedEventArgs e)
@@ -38,6 +56,26 @@ public partial class MainWindow
             ? WindowState.Normal : WindowState.Maximized;
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
+
+    // 頂欄透明漸變，照舊版 #titleBar：深色主題
+    // linear-gradient(180deg, rgba(5,3,16,.38), rgba(5,3,16,0))，
+    // 淺色主題 rgba(255,255,255,.45) 淡出；冇底線，背景透出。
+    // Brush 唔係 null/Transparent 空底，成條頂欄接滑鼠，
+    // WindowChrome 照樣拖窗；掣靠 IsHitTestVisibleInChrome 撳。
+    private Brush TitleBarGradientBrush()
+    {
+        Color baseColor = Appearance.ParseColor(_theme.Base, Colors.Black);
+        double luminance = (0.299 * baseColor.R + 0.587 * baseColor.G
+            + 0.114 * baseColor.B) / 255.0;
+        Color top = luminance > 0.5
+            ? Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF) // .45 白
+            : Color.FromArgb(0x61, 0x05, 0x03, 0x10); // .38 深
+        var brush = new LinearGradientBrush(
+            top, Color.FromArgb(0, top.R, top.G, top.B),
+            new Point(0, 0), new Point(0, 1));
+        brush.Freeze();
+        return brush;
+    }
 
     private void ApplyTitleBarStyle()
     {
@@ -50,17 +88,18 @@ public partial class MainWindow
             TitleBarSubText.Foreground = new SolidColorBrush(
                 Color.FromRgb(0xC9, 0xD7, 0xF2));
             TitleDot.Fill = Brushes.White;
-            foreach (var b in new[] { MinButton, MaxButton, CloseButton, SidebarToggleButton })
+            foreach (var b in new[] { MinButton, MaxButton, CloseButton, SidebarToggleButton, NavBackButton, NavForwardButton, NavRefreshButton })
                 b.Foreground = Brushes.White;
         }
         else
         {
-            TitleBar.SetResourceReference(Border.BackgroundProperty, "SideBrush");
+            TitleBar.Background = TitleBarGradientBrush();
+            TitleBar.BorderThickness = new Thickness(0);
             TitleBarText.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
             TitleBarSubText.SetResourceReference(TextBlock.ForegroundProperty, "FaintBrush");
             TitleDot.SetResourceReference(
                 System.Windows.Shapes.Shape.FillProperty, "AccentBrush");
-            foreach (var b in new[] { MinButton, MaxButton, CloseButton, SidebarToggleButton })
+            foreach (var b in new[] { MinButton, MaxButton, CloseButton, SidebarToggleButton, NavBackButton, NavForwardButton, NavRefreshButton })
                 b.SetResourceReference(Control.ForegroundProperty, "SubBrush");
         }
     }
@@ -91,6 +130,7 @@ public partial class MainWindow
     private void SetFullscreen(bool on)
     {
         if (_fullscreen == on) return;
+        NavBeforeChange();
         _fullscreen = on;
         if (on)
         {
@@ -126,6 +166,7 @@ public partial class MainWindow
         }
         SyncChevron();
         RefreshPlayerAccent();
+        NavRecord();
     }
 
     private void FsSeekBar_MouseDown(object sender, MouseButtonEventArgs e)

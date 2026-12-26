@@ -58,6 +58,7 @@ public partial class App : Application
             return;
         }
         StartActivationPipeServer();
+        RoundedCoverClip.Register();
         base.OnStartup(e);
     }
 

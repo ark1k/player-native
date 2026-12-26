@@ -960,7 +960,7 @@ public partial class MainWindow
         if (_lyricsOffsetLabel == null) return;
         _lyricsOffsetLabel.Text = _current == null
             ? "目前歌曲偏移：未播放"
-            : $"目前歌曲偏移：{LyricsExtra.GetLyricsOffset(_current):+0.0;-0.0;0.0} 秒（±120，0.5 步進）";
+            : $"目前歌曲偏移：{LyricsExtra.GetLyricsOffset(_current) * 1000:+0;-0;0} 毫秒";
     }
 
     private void AdjustCurrentLyricsOffset(double delta)
@@ -970,7 +970,7 @@ public partial class MainWindow
         RefreshLyricsOffsetLabel();
         _activeLyricIndex = -1;
         UpdateActiveLyric(force: true);
-        StatusText.Text = $"歌詞偏移 {v:+0.0;-0.0;0.0} 秒";
+        StatusText.Text = $"歌詞偏移 {v * 1000:+0;-0;0} 毫秒";
     }
 
     private void ResetCurrentLyricsOffset()
@@ -1053,12 +1053,14 @@ public partial class MainWindow
                     settings.BackgroundColorHex, out _));
         // 磨砂玻璃：面板半透明透出背景（WPF 冇 backdrop-filter，
         // 背景層本身已模糊，效果接近；冇自訂背景嗰陣透出主題底）。
-        ApplyPanelTranslucency(customBg || FrostedGlassEnabled);
         double scale = Math.Clamp(AppSettings.GetDouble("uiScale", 1.0), 0.8, 1.4);
         FontSize = 14 * scale;
         ApplyAppearanceExtras();
         RefreshPlayerAccent();
         RefreshOverhaulBackground();
+        // 磨砂/自訂背景半透明最後套，唔俾 RefreshOverhaulBackground
+        // 嘅側欄底色覆寫返（之前磨砂開咗都冇反應根源之一）。
+        ApplyPanelTranslucency(customBg || FrostedGlassEnabled);
     }
 
     // 背景層喺 RootGrid 最底，主清單區透明透到；側欄/底欄/歌詞/佇列/
@@ -1066,14 +1068,29 @@ public partial class MainWindow
     // 呢啲面板轉半透明（保留主題色調、透出背景），清除即還原資源引用。
     private void ApplyPanelTranslucency(bool customBg)
     {
+        // 磨砂要明顯：之前 alpha 0xC8（78% 不透明）透出嚟嘅又係
+        // 同色主題底，肉眼等於冇開。磨砂用 55% 不透明，透出
+        // 漸變光暈/自訂背景；淨自訂背景維持 78% 保文字清晰。
+        byte alpha = FrostedGlassEnabled ? (byte)0x8C : (byte)0xC8;
+        // 頂欄唔入呢度：ui_V1 係透明漸變（背景透出）、ui_V2 係
+        // XP 藍色漸變，磨砂/自訂背景覆寫會整走兩邊原本個樣。
         (Border Panel, string Resource, string Hex)[] panels =
         {
-            (TitleBar, "SideBrush", _theme.Side),
             (SidebarPanel, "SideBrush", _theme.Side),
             (NowPanel, "SideBrush", _theme.Side),
             (QueuePanel, "SideBrush", _theme.Side),
             (BottomBar, "SideBrush", _theme.Side),
             (SettingsPanel, "BaseBrush", _theme.Base),
+            // 設定分類卡本身不透明會遮住磨砂，一齊半透明
+            (SettingsCatLibrary, "SideBrush", _theme.Side),
+            (SettingsCatPlaylists, "SideBrush", _theme.Side),
+            (SettingsCatPlayback, "SideBrush", _theme.Side),
+            (SettingsCatLyrics, "SideBrush", _theme.Side),
+            (SettingsCatAppearance, "SideBrush", _theme.Side),
+            (SettingsCatAudio, "SideBrush", _theme.Side),
+            (SettingsCatDiscord, "SideBrush", _theme.Side),
+            (SettingsCatPerformance, "SideBrush", _theme.Side),
+            (SettingsCatDiagnostics, "SideBrush", _theme.Side),
         };
         foreach (var (panel, resource, hex) in panels)
         {
@@ -1087,7 +1104,7 @@ public partial class MainWindow
                     resource == "SideBrush" ? "#D6DFF7" : "#ECE9D8", Colors.Black)
                 : Appearance.ParseColor(hex, Colors.Black);
             var brush = new SolidColorBrush(
-                Color.FromArgb(0xC8, c.R, c.G, c.B));
+                Color.FromArgb(alpha, c.R, c.G, c.B));
             brush.Freeze();
             panel.Background = brush;
         }
@@ -1220,6 +1237,23 @@ public partial class MainWindow
                     BuildPlaylistNav();
                     ApplyFilter();
                 });
+                break;
+            case "animSpeed":
+            case "smoothScroll":
+                // 讀取端即時讀設定，呢度唔使做嘢；列明等核查唔好
+                // 誤判未接通。平滑捲動熄咗即刻行原生滾輪。
+                break;
+            case "lyricsFollow":
+                // 啱啱開返跟隨即刻置中目前行，唔等下一句。
+                if (LyricsFollowSetting && _current != null)
+                    UpdateActiveLyric(force: true);
+                break;
+            case "spectrum":
+                // 頻譜喺右面板，開咗但面板收起會以為冇反應，
+                // 開嗰陣順手展開右面板俾用戶睇到。
+                if (AppSettings.Get("spectrum") == "1" && !_lyricsVisible
+                    && _uiVersion == 1)
+                    SetRightPanel("lyrics");
                 break;
             case "cueSkipInstrumental":
                 _pendingRandomNext = null; // 下次 PeekNext 用新開關重抽
