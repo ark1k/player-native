@@ -29,6 +29,7 @@
                                     <TextBlock x:Name="ThemeButtonText" Text="主題：炭灰陶土"/>
                                 </StackPanel>
                             </Button>
+                            <Button x:Name="SettingsButton" Click="SettingsButton_Click" HorizontalContentAlignment="Left" Padding="10,7" FontSize="13" Content="設定"/>
                             <Button x:Name="UpdateButton" Click="UpdateButton_Click" HorizontalContentAlignment="Left" Padding="10,7" FontSize="13" Content="檢查更新"/>
                             <TextBlock x:Name="UpdateStatusText" FontSize="11" Margin="10,2,0,0" Foreground="{DynamicResource FaintBrush}" TextWrapping="Wrap"/>
                         </StackPanel>
@@ -147,6 +148,46 @@
                 </ListBox.ItemTemplate>
             </ListBox>
         </DockPanel>
+
+        <!-- 設定面板：覆蓋主清單區，照 preview 風格（邊框分層、無陰影） -->
+        <Border x:Name="SettingsPanel" Grid.Column="1" Grid.Row="0" Visibility="Collapsed"
+                Background="{DynamicResource BaseBrush}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="28,22,28,28" MaxWidth="640" HorizontalAlignment="Left">
+                    <Grid>
+                        <TextBlock Text="設定" FontSize="26" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
+                        <Button Content="✕" HorizontalAlignment="Right" Width="36" Height="36" Click="SettingsButton_Click" ToolTip="關閉設定"/>
+                    </Grid>
+                    <TextBlock Text="聲音" FontSize="15" FontWeight="SemiBold" Margin="0,26,0,6" Foreground="{DynamicResource TextBrush}"/>
+                    <TextBlock Text="輸出裝置" FontSize="13" Margin="0,10,0,6" Foreground="{DynamicResource MutedBrush}"/>
+                    <ComboBox x:Name="OutputDeviceBox" FontSize="13" Padding="10,7" SelectionChanged="OutputDeviceBox_SelectionChanged"/>
+                    <CheckBox x:Name="GaplessCheck" Content="無縫播放" FontSize="14" Margin="0,18,0,0"
+                              Foreground="{DynamicResource TextBrush}" Click="AudioSetting_Click"/>
+                    <TextBlock Text="下一首預先載入，播完即接上，減少歌與歌之間的停頓。" FontSize="12" Margin="24,3,0,0"
+                               Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/>
+                    <CheckBox x:Name="NormalizeCheck" Content="音量正常化" FontSize="14" Margin="0,16,0,0"
+                              Foreground="{DynamicResource TextBrush}" Click="AudioSetting_Click"/>
+                    <TextBlock Text="即時平衡不同歌曲的音量大小。" FontSize="12" Margin="24,3,0,0"
+                               Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/>
+                    <Grid Margin="0,20,0,0">
+                        <TextBlock Text="淡入淡出" FontSize="14" Foreground="{DynamicResource TextBrush}"/>
+                        <TextBlock x:Name="CrossfadeValueText" Text="關" FontSize="13" HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource MutedBrush}"/>
+                    </Grid>
+                    <Slider x:Name="CrossfadeSlider" Style="{StaticResource FlatSlider}" Minimum="0" Maximum="12"
+                            TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,6,0,0"
+                            ValueChanged="CrossfadeSlider_ValueChanged"/>
+                    <TextBlock Text="歌曲結尾與下一首重疊淡入淡出的秒數，0 為關閉。" FontSize="12" Margin="0,3,0,0"
+                               Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/>
+                    <Grid Margin="0,28,0,0">
+                        <CheckBox x:Name="EqCheck" Content="等化器（EQ）" FontSize="15" FontWeight="SemiBold"
+                                  Foreground="{DynamicResource TextBrush}" Click="AudioSetting_Click"/>
+                        <Button Content="重置" HorizontalAlignment="Right" Padding="12,5" FontSize="13" Click="EqReset_Click"/>
+                    </Grid>
+                    <StackPanel x:Name="EqPanel" Margin="0,12,0,0"/>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
         <Border Grid.Column="2" Grid.Row="0" Background="{DynamicResource SideBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0">
             <DockPanel Margin="20,22,20,14">

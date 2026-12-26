@@ -182,6 +182,15 @@ public partial class MainWindow : Window
     private readonly HashSet<string> _likedAdded = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _likedRemoved = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _timer;
+    private readonly List<Track> _history = new(); // 實際播放歷史，上一首跟返轉
+    private int _historyPos = -1;
+    private EqSampleProvider? _eq;
+    private NormalizeSampleProvider? _norm;
+    private WaveOutEvent? _fadingOutput; // crossfade 中淡出緊嘅舊 deck
+    private WaveStream? _fadingReader;
+    private DateTime _fadeStart;
+    private double _fadeDuration;
+    private bool _settingsReady;
 
     public MainWindow()
     {
@@ -198,13 +207,14 @@ public partial class MainWindow : Window
         TrackList.ItemsSource = _visible;
         InitLyricsPanel();
         InitQueuePanel();
+        InitSettingsPanel();
         _shuffle = AppSettings.Get("shuffle") == "1";
         _repeatMode = Math.Clamp((int)AppSettings.GetDouble("repeatMode", 0), 0, 2);
         UpdateShuffleRepeatButtons();
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _timer.Tick += Timer_Tick;
         _timer.Start();
-        Loaded += (_, _) => { LoadLibrary(); _ = CheckForUpdatesAsync(manual: false); };
+        Loaded += (_, _) => { LoadLibrary(); HookTrackListScroll(); _ = CheckForUpdatesAsync(manual: false); };
         Closing += (_, _) => SaveWindowBounds();
         Closed += (_, _) => StopPlayback(manual: true);
     }
@@ -293,6 +303,9 @@ public partial class MainWindow : Window
         }
         InitLiked();
         _queue = new List<Track>(_all);
+        // 隨機狀態記低咗但洗牌佇列冇重建，係「開隨機下一首唔隨機」主因：
+        // 重開後 ActiveOrder 跌返順序清單。載入完即重建。
+        if (_shuffle) BuildShuffleQueue(_current);
         BuildPlaylistNav();
         ApplyFilter();
     }
@@ -393,17 +406,30 @@ public partial class MainWindow : Window
         }
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.8"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.8";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.9"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.9";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PreloadCoversAround(0);
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
 
     // ---------- 播放 ----------
 
-    private void PlayTrack(Track track)
-        => StartPlayback(track, track.CueStartSecs ?? 0, autoplay: true);
+    private void PlayTrack(Track track, bool recordHistory = true)
+    {
+        if (StartPlayback(track, track.CueStartSecs ?? 0, autoplay: true)
+            && recordHistory)
+        {
+            if (_historyPos >= 0 && _historyPos < _history.Count
+                && _history[_historyPos] == track) return;
+            if (_historyPos < _history.Count - 1)
+                _history.RemoveRange(_historyPos + 1, _history.Count - _historyPos - 1);
+            _history.Add(track);
+            if (_history.Count > 500) _history.RemoveAt(0);
+            _historyPos = _history.Count - 1;
+        }
+    }
 
     // 用戶喺目前頁面揀歌：播放次序跟目前清單（播放清單本身次序／讚好／全部）。
     private void PlayFromVisible(Track track)
@@ -443,9 +469,18 @@ public partial class MainWindow : Window
                 if (startSecs > 0)
                     _reader.CurrentTime = TimeSpan.FromSeconds(startSecs);
             }
-            _output = new WaveOutEvent { DesiredLatency = 100 };
+            _output = new WaveOutEvent
+            {
+                DesiredLatency = 100,
+                DeviceNumber = Math.Clamp(AudioSettings.OutputDevice, -1,
+                    Math.Max(-1, WaveOut.DeviceCount - 1)),
+            };
             _output.Volume = (float)(VolumeSlider.Value / 100.0);
-            _output.Init(_reader);
+            // 音訊鏈：解碼 -> 正常化 -> EQ -> 輸出，設定即時生效
+            ISampleProvider chain = _reader.ToSampleProvider();
+            _norm = new NormalizeSampleProvider(chain, AudioSettings.Normalize);
+            _eq = new EqSampleProvider(_norm, AudioSettings.EqGains(), AudioSettings.EqEnabled);
+            _output.Init(_eq);
             _output.PlaybackStopped += Output_PlaybackStopped;
             _manualStop = false;
             if (autoplay) _output.Play();
@@ -474,6 +509,7 @@ public partial class MainWindow : Window
     private void StopPlayback(bool manual)
     {
         _manualStop = manual;
+        StopFadingDeck();
         if (_output != null)
         {
             _output.PlaybackStopped -= Output_PlaybackStopped;
@@ -498,48 +534,90 @@ public partial class MainWindow : Window
 
     private List<Track> ActiveOrder()
     {
-        if (_shuffle && _shuffleQueue.Count > 0) return _shuffleQueue;
+        if (_shuffle)
+        {
+            // 任何情況開住隨機都要跟洗牌序列：佇列空/目前歌唔喺入面就即重建
+            if (_shuffleQueue.Count == 0
+                || (_current != null && !_shuffleQueue.Contains(_current)
+                    && _queue.Contains(_current)))
+                BuildShuffleQueue(_current);
+            if (_shuffleQueue.Count > 0) return _shuffleQueue;
+        }
         if (_queue.Count > 0) return _queue;
         return _all;
     }
 
-    private void PlayRelative(int delta, bool auto = false)
+    // 下一首（唔郁狀態）：crossfade/無縫預載同 PlayRelative 共用同一邏輯，
+    // 保證序列面板、預載、實際下一首一致。endlessNewRound 表示要開新一輪洗牌。
+    private Track? PeekNext(bool auto, out bool endlessNewRound)
     {
+        endlessNewRound = false;
+        if (auto && _repeatMode == 2) return _current;
+        // 手動下一首：如果之前按過上一首，沿歷史向前返
+        if (!auto && _historyPos >= 0 && _historyPos < _history.Count - 1)
+            return _history[_historyPos + 1];
         var order = ActiveOrder();
-        if (order.Count == 0) return;
-        // 單首循環：播完自動重播同一首（手動下一首照常跳）
-        if (auto && _repeatMode == 2 && _current != null)
-        {
-            PlayTrack(_current);
-            return;
-        }
+        if (order.Count == 0) return null;
         int idx = _current == null ? -1 : order.IndexOf(_current);
         for (int step = 0; step < order.Count; step++)
         {
-            idx += delta;
-            if (idx < 0 || idx >= order.Count)
+            idx++;
+            if (idx >= order.Count)
             {
-                if (auto && delta > 0 && _shuffle && _repeatMode == 0)
+                if (_shuffle && _repeatMode == 0)
                 {
-                    // 無盡隨機：新一輪洗牌（避開同上一首相同）
-                    BuildShuffleQueue(null, avoidFirst: _current);
-                    order = _shuffleQueue;
-                    idx = -1;
-                    continue;
+                    // 無盡隨機：手動同自動下一首都開新一輪，唔順序、唔停
+                    endlessNewRound = true;
+                    return null;
                 }
-                if (auto && _repeatMode == 0)
-                {
-                    PlayButton.Content = "▶";
-                    return;
-                }
-                idx = delta > 0 ? 0 : order.Count - 1;
+                if (_repeatMode == 0 && auto) return null;
+                idx = 0;
             }
-            if (!order[idx].IsMissing)
+            if (!order[idx].IsMissing) return order[idx];
+        }
+        return null;
+    }
+
+    private void PlayRelative(int delta, bool auto = false)
+    {
+        if (delta < 0)
+        {
+            // 上一首跟實際播放歷史返轉（隨機模式都係）
+            if (_historyPos > 0)
             {
-                PlayTrack(order[idx]);
+                _historyPos--;
+                PlayTrack(_history[_historyPos], recordHistory: false);
                 return;
             }
+            var order = ActiveOrder();
+            if (order.Count == 0) return;
+            int idx = _current == null ? 0 : order.IndexOf(_current);
+            for (int step = 0; step < order.Count; step++)
+            {
+                idx--;
+                if (idx < 0) idx = order.Count - 1;
+                if (!order[idx].IsMissing) { PlayTrack(order[idx]); return; }
+            }
+            return;
         }
+        if (!auto && _historyPos >= 0 && _historyPos < _history.Count - 1)
+        {
+            _historyPos++;
+            PlayTrack(_history[_historyPos], recordHistory: false);
+            return;
+        }
+        var next = PeekNext(auto, out bool endless);
+        if (endless)
+        {
+            BuildShuffleQueue(null, avoidFirst: _current);
+            next = _shuffleQueue.FirstOrDefault(t => !t.IsMissing);
+        }
+        if (next == null)
+        {
+            if (auto) PlayButton.Content = "▶";
+            return;
+        }
+        PlayTrack(next);
     }
 
     // 真隨機：Fisher-Yates 均勻洗牌，再修復相鄰同一歌手（同後面唔同歌手交換）。
@@ -871,7 +949,9 @@ public partial class MainWindow : Window
 
     private void Timer_Tick(object? sender, EventArgs e)
     {
+        UpdateFade();
         if (_reader == null || _current == null) return;
+        MaybeStartCrossfade();
         // CUE 分曲播到結尾自動下一首
         if (_current.CueEndSecs is double end
             && _output?.PlaybackState == PlaybackState.Playing
@@ -1031,6 +1111,13 @@ public partial class MainWindow : Window
         _navOrder = order;
         PageTitleText.Text = title;
         ApplyFilter();
+        // 切清單後播放次序跟新清單；開住隨機就即刻按新清單洗牌，
+        // 下一首仍然隨機，唔好跟返舊清單順序。
+        _queue = NavTracks();
+        if (_shuffle) BuildShuffleQueue(_current != null && _queue.Contains(_current)
+            ? _current : null);
+        RefreshQueuePanel();
+        PreloadCoversAround(0);
     }
 
     private void NavAll_Click(object sender, RoutedEventArgs e) => SetNav("全部歌曲", null);
@@ -1129,5 +1216,233 @@ public partial class MainWindow : Window
         {
             _updateChecking = false;
         }
+    }
+
+    // ---------- 無縫 / 淡入淡出 ----------
+    // 播到結尾前預載下一首 deck：crossfade 秒數 >0 就重疊淡入淡出，
+    // 無縫開而 crossfade=0 就喺結尾即刻接上。下一首用 PeekNext，
+    // 同手動下一首/序列面板同一邏輯（隨機跟洗牌、循環跟模式）。
+    private void MaybeStartCrossfade()
+    {
+        if (_output?.PlaybackState != PlaybackState.Playing || _current == null
+            || _reader == null || _fadingOutput != null) return;
+        double crossfade = AudioSettings.CrossfadeSecs;
+        if (crossfade <= 0 && !AudioSettings.Gapless) return;
+        double remaining;
+        if (_current.CueEndSecs is double cueEnd)
+            remaining = cueEnd - _reader.CurrentTime.TotalSeconds;
+        else
+        {
+            double dur = CurrentRelDuration();
+            if (dur <= 0) return;
+            remaining = dur - CurrentRelSecs();
+        }
+        double trigger = crossfade > 0 ? crossfade : 0.15;
+        if (remaining > trigger || remaining < -1) return;
+        var next = PeekNext(auto: true, out bool endless);
+        if (endless)
+        {
+            BuildShuffleQueue(null, avoidFirst: _current);
+            next = _shuffleQueue.FirstOrDefault(t => !t.IsMissing);
+        }
+        if (next == null || next == _current && _repeatMode != 2) return;
+        // 保存舊 deck 淡出，新 deck 由 StartPlayback 建立（佢會 StopPlayback，
+        // 所以先抽走舊 deck 引用並暫停其 PlaybackStopped 處理）
+        var oldOutput = _output;
+        var oldReader = _reader;
+        if (oldOutput != null) oldOutput.PlaybackStopped -= Output_PlaybackStopped;
+        _output = null;
+        _reader = null;
+        if (!StartPlayback(next, next.CueStartSecs ?? 0, autoplay: true))
+        {
+            _output = oldOutput;
+            _reader = oldReader;
+            if (oldOutput != null) oldOutput.PlaybackStopped += Output_PlaybackStopped;
+            _manualStop = false;
+            return;
+        }
+        // 記錄歷史（同自動下一首一致）
+        if (_historyPos < _history.Count - 1)
+            _history.RemoveRange(_historyPos + 1, _history.Count - _historyPos - 1);
+        _history.Add(next);
+        _historyPos = _history.Count - 1;
+        if (crossfade > 0 && oldOutput != null)
+        {
+            _fadingOutput = oldOutput;
+            _fadingReader = oldReader;
+            _fadeStart = DateTime.Now;
+            _fadeDuration = Math.Max(0.1, Math.Min(crossfade, remaining + crossfade));
+            if (_output != null) _output.Volume = 0;
+        }
+        else
+        {
+            try { oldOutput?.Stop(); } catch { }
+            oldOutput?.Dispose();
+            oldReader?.Dispose();
+        }
+    }
+
+    private void UpdateFade()
+    {
+        if (_fadingOutput == null) return;
+        double progress = _fadeDuration <= 0 ? 1
+            : (DateTime.Now - _fadeStart).TotalSeconds / _fadeDuration;
+        float userVol = (float)(VolumeSlider.Value / 100.0);
+        if (progress >= 1)
+        {
+            StopFadingDeck();
+            if (_output != null) _output.Volume = userVol;
+            return;
+        }
+        _fadingOutput.Volume = userVol * (float)(1 - progress);
+        if (_output != null) _output.Volume = userVol * (float)progress;
+    }
+
+    private void StopFadingDeck()
+    {
+        if (_fadingOutput != null)
+        {
+            try { _fadingOutput.Stop(); } catch { }
+            _fadingOutput.Dispose();
+            _fadingOutput = null;
+        }
+        _fadingReader?.Dispose();
+        _fadingReader = null;
+    }
+
+    // ---------- 設定頁 ----------
+    private readonly List<Slider> _eqSliders = new();
+
+    private void SettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        SettingsPanel.Visibility = SettingsPanel.Visibility == Visibility.Visible
+            ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void InitSettingsPanel()
+    {
+        GaplessCheck.IsChecked = AudioSettings.Gapless;
+        NormalizeCheck.IsChecked = AudioSettings.Normalize;
+        EqCheck.IsChecked = AudioSettings.EqEnabled;
+        CrossfadeSlider.Value = AudioSettings.CrossfadeSecs;
+        UpdateCrossfadeText();
+        // 輸出裝置：-1 = 系統預設
+        OutputDeviceBox.Items.Add("系統預設");
+        for (int i = 0; i < WaveOut.DeviceCount; i++)
+            OutputDeviceBox.Items.Add(WaveOut.GetCapabilities(i).ProductName);
+        int dev = AudioSettings.OutputDevice;
+        OutputDeviceBox.SelectedIndex = dev >= 0 && dev < WaveOut.DeviceCount ? dev + 1 : 0;
+        // EQ 十段滑桿
+        var gains = AudioSettings.EqGains();
+        for (int i = 0; i < AudioSettings.EqFreqs.Length; i++)
+        {
+            int band = i;
+            var grid = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
+            string freq = AudioSettings.EqFreqs[i] >= 1000
+                ? $"{AudioSettings.EqFreqs[i] / 1000.0:0.#}kHz"
+                : $"{AudioSettings.EqFreqs[i]}Hz";
+            var label = new TextBlock
+            {
+                Text = freq, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (System.Windows.Media.Brush)FindResource("MutedBrush"),
+            };
+            var value = new TextBlock
+            {
+                Text = $"{gains[i]:+0;-0;0} dB", FontSize = 12,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (System.Windows.Media.Brush)FindResource("MutedBrush"),
+            };
+            var slider = new Slider
+            {
+                Minimum = -12, Maximum = 12, Value = gains[i],
+                Style = (Style)FindResource("FlatSlider"),
+                IsMoveToPointEnabled = true,
+            };
+            slider.ValueChanged += (_, e) =>
+            {
+                value.Text = $"{e.NewValue:+0;-0;0} dB";
+                if (!_settingsReady) return;
+                AppSettings.SetDouble($"eq{band}", e.NewValue);
+                _eq?.Update(AudioSettings.EqGains(), AudioSettings.EqEnabled);
+            };
+            Grid.SetColumn(label, 0);
+            Grid.SetColumn(slider, 1);
+            Grid.SetColumn(value, 2);
+            grid.Children.Add(label);
+            grid.Children.Add(slider);
+            grid.Children.Add(value);
+            EqPanel.Children.Add(grid);
+            _eqSliders.Add(slider);
+        }
+        _settingsReady = true;
+    }
+
+    private void UpdateCrossfadeText()
+    {
+        double v = CrossfadeSlider.Value;
+        CrossfadeValueText.Text = v <= 0 ? "關" : $"{v:0} 秒";
+    }
+
+    private void AudioSetting_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_settingsReady) return;
+        AppSettings.Set("gapless", GaplessCheck.IsChecked == true ? "1" : "0");
+        AppSettings.Set("normalize", NormalizeCheck.IsChecked == true ? "1" : "0");
+        AppSettings.Set("eqEnabled", EqCheck.IsChecked == true ? "1" : "0");
+        _norm?.SetEnabled(AudioSettings.Normalize);
+        _eq?.Update(AudioSettings.EqGains(), AudioSettings.EqEnabled);
+    }
+
+    private void CrossfadeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        UpdateCrossfadeText();
+        if (_settingsReady) AppSettings.SetDouble("crossfadeSecs", e.NewValue);
+    }
+
+    private void EqReset_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var slider in _eqSliders) slider.Value = 0;
+    }
+
+    private void OutputDeviceBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_settingsReady) return;
+        AppSettings.SetDouble("outputDevice", OutputDeviceBox.SelectedIndex - 1);
+        // 即時生效：播緊就由目前位置重建管線去新裝置
+        if (_current != null && _reader != null)
+        {
+            bool wasPlaying = _output?.PlaybackState == PlaybackState.Playing;
+            double pos = _reader.CurrentTime.TotalSeconds;
+            StartPlayback(_current, pos, autoplay: wasPlaying, useSkip: pos > 0);
+        }
+    }
+
+    // 捲動時預載附近封面（行高 42px 估算首行 index）
+    private void HookTrackListScroll()
+    {
+        TrackList.ApplyTemplate();
+        var sv = FindScrollViewer(TrackList);
+        if (sv == null) return;
+        sv.ScrollChanged += (_, e) =>
+        {
+            if (Math.Abs(e.VerticalChange) < 1) return;
+            PreloadCoversAround((int)(e.VerticalOffset / 42));
+        };
+    }
+
+    private static ScrollViewer? FindScrollViewer(System.Windows.DependencyObject root)
+    {
+        for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer sv) return sv;
+            var found = FindScrollViewer(child);
+            if (found != null) return found;
+        }
+        return null;
     }
 }

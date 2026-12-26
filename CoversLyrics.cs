@@ -40,6 +40,8 @@ public partial class MainWindow
     private static readonly Dictionary<string, BitmapImage> _coverCache = new();
     private static readonly Dictionary<string, BitmapImage> _groupCoverCache = new();
     private readonly HashSet<string> _coverLoading = new();
+    private static readonly System.Threading.SemaphoreSlim _coverGate = new(4, 4);
+    private int _preloadGeneration;
 
     // 同 folder＋同專輯先共用封面，嚴格唔跨 folder／跨專輯。
     // 專輯字串先正規化（全形/半形、大小寫、多餘空格、尾隨碟號標記），
@@ -80,16 +82,54 @@ public partial class MainWindow
             _ = EnsureCoverAsync(t);
     }
 
+    // 背景預載可見範圍附近封面：捲到之前已入快取，唔使等讀檔。
+    // 範圍有限（約 80 首）＋並發上限 4＋記憶體快取上限，唔爆 RAM。
+    private void PreloadCoversAround(int firstIndex)
+    {
+        int generation = ++_preloadGeneration;
+        var targets = _visible
+            .Skip(Math.Max(0, firstIndex - 20)).Take(80)
+            .Where(t => t.CoverThumb == null && !t.IsMissing)
+            .ToList();
+        if (targets.Count == 0) return;
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            foreach (var t in targets)
+            {
+                if (generation != _preloadGeneration) return; // 已捲去第二度
+                await EnsureCoverAsync(t);
+            }
+        });
+    }
+
     private async System.Threading.Tasks.Task EnsureCoverAsync(Track track)
     {
         if (track.CoverThumb != null || track.IsMissing) return;
+        // 快取命中即顯示，唔經背景讀檔
+        lock (_coverCache)
+        {
+            if (_coverCache.TryGetValue(track.Path, out var hit))
+            {
+                track.CoverThumb = hit;
+                return;
+            }
+            string? gk = CoverGroupKey(track);
+            if (gk != null && _groupCoverCache.TryGetValue(gk, out var groupHit))
+            {
+                track.CoverThumb = groupHit;
+                return;
+            }
+        }
         lock (_coverLoading)
         {
             if (!_coverLoading.Add(track.Path)) return;
         }
         try
         {
-            var bmp = await System.Threading.Tasks.Task.Run(() => LoadCoverThumb(track));
+            await _coverGate.WaitAsync();
+            BitmapImage? bmp;
+            try { bmp = await System.Threading.Tasks.Task.Run(() => LoadCoverThumb(track)); }
+            finally { _coverGate.Release(); }
             if (bmp != null)
             {
                 track.CoverThumb = bmp;
@@ -123,7 +163,7 @@ public partial class MainWindow
             {
                 if (new FileInfo(thumbPath).Length > 0)
                 {
-                    result = LoadBitmap(thumbPath, 96);
+                    result = LoadBitmap(thumbPath, 68);
                     if (result.PixelWidth <= 0) result = null;
                     else notes.Add("來源：縮圖快取");
                 }
@@ -187,11 +227,11 @@ public partial class MainWindow
         {
             lock (_coverCache)
             {
-                if (_coverCache.Count > 200) _coverCache.Clear();
+                if (_coverCache.Count > 300) _coverCache.Clear();
                 _coverCache[key] = result;
                 if (groupKey != null)
                 {
-                    if (_groupCoverCache.Count > 200) _groupCoverCache.Clear();
+                    if (_groupCoverCache.Count > 300) _groupCoverCache.Clear();
                     _groupCoverCache[groupKey] = result;
                 }
             }
@@ -208,9 +248,9 @@ public partial class MainWindow
         {
             Directory.CreateDirectory(ThumbDir);
             string tmp = thumbPath + ".tmp";
-            SaveThumbnail(bytes, tmp, 160);
+            SaveThumbnail(bytes, tmp, 96);
             File.Move(tmp, thumbPath, overwrite: true);
-            var bmp = LoadBitmap(thumbPath, 96);
+            var bmp = LoadBitmap(thumbPath, 68);
             if (bmp.PixelWidth <= 0) throw new InvalidOperationException("縮圖尺寸為零");
             notes.Add($"來源：{label}");
             return bmp;
