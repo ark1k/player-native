@@ -54,16 +54,16 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <DataTrigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
                                     <DoubleAnimation Storyboard.TargetName="Bd" Storyboard.TargetProperty="Opacity" To="0.9" Duration="0:0:0.12"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.02" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.18" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.02" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.18" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
-                                </Storyboard></BeginStoryboard></DataTrigger.EnterActions>
-                                <DataTrigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                </Storyboard></BeginStoryboard></Trigger.EnterActions>
+                                <Trigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
                                     <DoubleAnimation Storyboard.TargetName="Bd" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.18"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.20"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.20"/>
-                                </Storyboard></BeginStoryboard></DataTrigger.ExitActions>
+                                </Storyboard></BeginStoryboard></Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Trigger.EnterActions>
