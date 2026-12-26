@@ -173,7 +173,7 @@ public partial class MainWindow : Window
                 Title = title,
                 Artist = artist,
                 Album = album,
-                SearchText = NormalizeForSearch($"{StripBrackets(title)} {StripBrackets(artist)} {StripBrackets(album)}"),
+                SearchText = NormalizeForSearch($"{title} {artist} {album}"),
                 DurationSecs = reader.IsDBNull(4) ? 0 : reader.GetDouble(4),
                 CueStartSecs = reader.IsDBNull(5) ? null : reader.GetDouble(5),
                 CueEndSecs = reader.IsDBNull(6) ? null : reader.GetDouble(6),
@@ -198,15 +198,8 @@ public partial class MainWindow : Window
         catch { /* 冇播放清單表就當冇 */ }
     }
 
-    // 搜尋比對前統一正規化：全形/半形、unicode 組合字（例如日文濁點
-    // 分開定合埋）唔同寫法都對得上；DB 入面歌手/專輯欄有啲歌可能係空，
-    // 所以連檔案路徑（通常包含歌手/專輯資料夾名）一齊搜，保證搵到。
-    // 標題/歌手/專輯括號入面嘅內容唔計入搜尋比對，免得搵到其他歌；
-    // 路徑亦唔再搜（資料夾名會造成假命中），歌手/專輯欄本身已足夠。
-    private static string StripBrackets(string text)
-        => System.Text.RegularExpressions.Regex.Replace(
-            text, @"\([^)]*\)|\[[^\]]*\]|（[^）]*）|【[^】]*】|「[^」]*」", " ");
-
+    // 搜尋比對前統一正規化：全形/半形、unicode 組合字都對得上。
+    // 歌名/歌手/專輯連括號內容一齊搜（用戶要求放返）；路徑唔搜，免資料夾名假命中。
     private static string NormalizeForSearch(string? text)
         => (text ?? "").Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
 
@@ -223,8 +216,8 @@ public partial class MainWindow : Window
         }
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.2"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.2";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.3"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.3";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -233,38 +226,47 @@ public partial class MainWindow : Window
     // ---------- 播放 ----------
 
     private void PlayTrack(Track track)
+        => StartPlayback(track, track.CueStartSecs ?? 0, autoplay: true);
+
+    // 建立 reader/output 並由指定位置開始。seek 亦用呢條路：
+    // MediaFoundationReader 播緊嗰陣改 Position/CurrentTime 喺實機唔生效
+    // （beta1.1 直接設、beta1.2 暫停+byte 對齊都係撳位閃一下唔跳，異常仲被靜默吞），
+    // 但未播之前設定始位置係 work 嘅（CUE 分曲就係咁播），所以跳轉改為
+    // 拆走舊管線、重建新管線由目標位置播，唔再依賴播緊改位置。
+    private bool StartPlayback(Track track, double startSecs, bool autoplay)
     {
         if (track.IsMissing)
         {
             StatusText.Text = $"檔案不存在，無法播放：{track.RealPath}";
-            return;
+            return false;
         }
         StopPlayback(manual: true);
         try
         {
             _reader = new MediaFoundationReader(track.RealPath);
-            if (track.CueStartSecs is double start && start > 0)
-                _reader.CurrentTime = TimeSpan.FromSeconds(start);
+            if (startSecs > 0)
+                _reader.CurrentTime = TimeSpan.FromSeconds(startSecs);
             _output = new WaveOutEvent { DesiredLatency = 200 };
             _output.Volume = (float)(VolumeSlider.Value / 100.0);
             _output.Init(_reader);
             _output.PlaybackStopped += Output_PlaybackStopped;
             _manualStop = false;
-            _output.Play();
+            if (autoplay) _output.Play();
         }
         catch (Exception ex)
         {
             StatusText.Text = $"播放失敗：{track.Title}（{ex.Message}）";
             StopPlayback(manual: true);
-            return;
+            return false;
         }
-        if (_current != null) _current.IsCurrent = false;
+        if (_current != null && _current != track) _current.IsCurrent = false;
         _current = track;
         _current.IsCurrent = true;
         NowTitleText.Text = track.Title;
         NowArtistText.Text = track.Subtitle;
-        PlayButton.Content = "⏸";
+        PlayButton.Content = autoplay ? "⏸" : "▶";
         // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
+        return true;
     }
 
     private void StopPlayback(bool manual)
@@ -434,24 +436,34 @@ public partial class MainWindow : Window
         if (_output != null) _output.Volume = (float)(e.NewValue / 100.0);
     }
 
-    // MediaFoundationReader 播緊嗰陣直接設 CurrentTime 經常唔生效（撳位淨閃唔跳）：
-    // 先暫停 output、按 byte 位置對齊 block 設定，再恢復播放。
+    // 跳轉：重建播放管線由目標位置開始（見 StartPlayback 註解）。
+    // 暫停狀態 seek 保持暫停；失敗喺 status 顯示原因，唔靜默吞。
     private void SeekTo(double targetSecs)
     {
-        if (_reader == null) return;
+        if (_current == null) return;
         bool wasPlaying = _output?.PlaybackState == PlaybackState.Playing;
+        var track = _current;
+        double cueStart = track.CueStartSecs ?? 0;
+        if (!StartPlayback(track, targetSecs, autoplay: wasPlaying))
+        {
+            StatusText.Text = $"跳轉失敗：{track.Title}";
+            return;
+        }
+        _seekSuppressUntil = DateTime.Now.AddMilliseconds(600);
+        double rel = Math.Max(0, targetSecs - cueStart);
+        TimeCurText.Text = Track.FormatTime(rel);
+        double dur = CurrentRelDuration();
+        if (dur > 0) SeekSlider.Value = Math.Clamp(rel / dur * 1000, 0, 1000);
         try
         {
-            _output?.Pause();
-            long bytes = (long)(targetSecs * _reader.WaveFormat.AverageBytesPerSecond);
-            int block = Math.Max(1, _reader.WaveFormat.BlockAlign);
-            bytes -= bytes % block;
-            _reader.Position = Math.Clamp(bytes, 0, _reader.Length);
-            _seekSuppressUntil = DateTime.Now.AddMilliseconds(600);
-            TimeCurText.Text = Track.FormatTime(Math.Max(0, targetSecs - (_current?.CueStartSecs ?? 0)));
-            if (wasPlaying) _output?.Play();
+            double actual = _reader?.CurrentTime.TotalSeconds ?? -1;
+            if (actual >= 0 && Math.Abs(actual - targetSecs) > 2.0)
+                StatusText.Text = $"跳轉位置偏差：目標 {Track.FormatTime(rel)}，實際 {Track.FormatTime(Math.Max(0, actual - cueStart))}";
         }
-        catch { /* seek 失敗就保持原位 */ }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"跳轉後讀取位置失敗：{ex.Message}";
+        }
     }
 
     // ---------- 側欄導覽 / 主題 / 更新 ----------
