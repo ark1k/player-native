@@ -31,6 +31,10 @@ public sealed class SmtcControls
     private SystemMediaTransportControls? _controls;
     private string _lastMetaKey = "";
 
+    // 診斷：Init 失敗原因唔再靜默吞，俾狀態列顯示截圖判斷。
+    public bool IsInitialized => _controls != null;
+    public string LastError { get; private set; } = "";
+
     public event Action<string>? ButtonPressed;
     public event Action<double>? SeekRequested;
 
@@ -38,23 +42,24 @@ public sealed class SmtcControls
     {
         try
         {
-            if (hwnd == IntPtr.Zero) return false;
+            if (hwnd == IntPtr.Zero) { LastError = "hwnd=0"; return false; }
             const string className = "Windows.Media.SystemMediaTransportControls";
-            if (WindowsCreateString(className, className.Length, out IntPtr hstr) != 0)
-                return false;
+            int hrCreate = WindowsCreateString(className, className.Length, out IntPtr hstr);
+            if (hrCreate != 0) { LastError = $"CreateString 0x{hrCreate:X8}"; return false; }
             try
             {
                 var iidInterop = new Guid("DDb0472D-C911-4A1F-86D9-DC3D71A95F5A");
-                if (RoGetActivationFactory(hstr, ref iidInterop, out IntPtr factoryPtr) != 0
-                    || factoryPtr == IntPtr.Zero)
-                    return false;
+                int hrFactory = RoGetActivationFactory(hstr, ref iidInterop, out IntPtr factoryPtr);
+                if (hrFactory != 0 || factoryPtr == IntPtr.Zero)
+                { LastError = $"ActivationFactory 0x{hrFactory:X8}"; return false; }
                 try
                 {
                     var interop = (ISystemMediaTransportControlsInterop)
                         Marshal.GetObjectForIUnknown(factoryPtr);
                     var iidControls = new Guid("99FA3FF4-1742-42A6-902E-087D41F965EC");
                     IntPtr controlsPtr = interop.GetForWindow(hwnd, ref iidControls);
-                    if (controlsPtr == IntPtr.Zero) return false;
+                    if (controlsPtr == IntPtr.Zero)
+                    { LastError = "GetForWindow 回傳空"; return false; }
                     try
                     {
                         _controls = WinRT.MarshalInspectable<SystemMediaTransportControls>
@@ -67,14 +72,24 @@ public sealed class SmtcControls
             finally { WindowsDeleteString(hstr); }
 
             var c = _controls!;
-            // 未有歌之前唔啟用工作階段，第一次有歌先出現（跟舊版）。
-            c.IsEnabled = false;
+            // 即刻啟用工作階段：之前未播歌 IsEnabled=false，系統可能
+            // 根本未建立 session，媒體鍵派唔到嚟。啟用＋基本 metadata
+            // 先令 session 存在，播歌時再更新歌名/狀態。
             c.IsPlayEnabled = true;
             c.IsPauseEnabled = true;
             c.IsNextEnabled = true;
             c.IsPreviousEnabled = true;
             c.IsStopEnabled = true;
+            c.IsEnabled = true;
             c.PlaybackStatus = MediaPlaybackStatus.Stopped;
+            try
+            {
+                var updater = c.DisplayUpdater;
+                updater.Type = MediaPlaybackType.Music;
+                updater.MusicProperties.Title = "Music Player Native";
+                updater.Update();
+            }
+            catch { /* metadata 失敗唔影響按鍵 */ }
             c.ButtonPressed += (_, args) =>
             {
                 string? action = args.Button switch
@@ -90,10 +105,12 @@ public sealed class SmtcControls
             };
             c.PlaybackPositionChangeRequested += (_, args) =>
                 SeekRequested?.Invoke(args.RequestedPlaybackPosition.TotalSeconds);
+            LastError = "";
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            LastError = ex.Message;
             _controls = null;
             return false;
         }
@@ -116,7 +133,8 @@ public sealed class SmtcControls
         {
             if (track == null)
             {
-                c.IsEnabled = false;
+                // 保持 session 啟用，唔好熄咗令媒體鍵派唔到。
+                c.IsEnabled = true;
                 c.PlaybackStatus = MediaPlaybackStatus.Stopped;
                 _lastMetaKey = "";
                 return;
@@ -154,6 +172,10 @@ public sealed class SmtcControls
                 };
                 c.UpdateTimelineProperties(props);
             }
+            c.IsPlayEnabled = true;
+            c.IsPauseEnabled = true;
+            c.IsNextEnabled = true;
+            c.IsPreviousEnabled = true;
             c.IsEnabled = true;
             c.PlaybackStatus = playing
                 ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;

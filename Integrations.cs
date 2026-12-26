@@ -13,7 +13,10 @@ public partial class MainWindow
     private Hardcodet.Wpf.TaskbarNotification.TaskbarIcon? _trayIcon;
     private MiniWindow? _mini;
     private int _smtcTick;
+    private DateTime _lastMediaKeyAt = DateTime.MinValue;
+    private string _lastMediaKeyAction = "";
     private string? _smtcCoverPath;
+    private string? _smtcCoverTrackPath;
 
     private bool DiscordEnabled => AppSettings.Get("discordEnabled") != "0";
     private bool DiscordShowPaused => AppSettings.Get("discordShowPaused") == "1";
@@ -23,38 +26,98 @@ public partial class MainWindow
     {
         // SMTC：主視窗 hwnd 攞 controls，媒體鍵由系統分派。
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
-        _smtc.ButtonPressed += action => Dispatcher.Invoke(() =>
-        {
-            switch (action)
-            {
-                case "play":
-                    if (_output?.PlaybackState != PlaybackState.Playing)
-                        TogglePlayPause();
-                    break;
-                case "pause":
-                    if (_output?.PlaybackState == PlaybackState.Playing)
-                        TogglePlayPause();
-                    break;
-                case "next": PlayRelative(1); break;
-                case "previous": PlayRelative(-1); break;
-                case "stop":
-                    if (_output?.PlaybackState == PlaybackState.Playing)
-                        TogglePlayPause();
-                    break;
-            }
-        });
+        _smtc.ButtonPressed += action =>
+            Dispatcher.Invoke(() => HandleMediaKey(action, "SMTC"));
         _smtc.SeekRequested += secs => Dispatcher.Invoke(() =>
         {
             if (_current != null)
                 SeekTo(secs + (_current.CueStartSecs ?? 0));
         });
-        _smtc.Init(hwnd);
+        if (!_smtc.Init(hwnd))
+            StatusText.Text = $"媒體鍵初始化失敗：{_smtc.LastError}";
+        // 後備：WM_APPCOMMAND。鍵盤媒體鍵會先送去前景視窗，
+        // SMTC session 出問題嗰陣呢條路都停到歌；同 SMTC 同時
+        // 觸發嗰陣靠 HandleMediaKey 去重，唔會撳一次跳兩次。
+        HookAppCommand(this);
         InitTrayIcon();
+    }
+
+    private const int WM_APPCOMMAND = 0x0319;
+
+    public void HookAppCommand(Window window)
+    {
+        var source = PresentationSource.FromVisual(window) as HwndSource
+            ?? HwndSource.FromHwnd(new WindowInteropHelper(window).Handle);
+        source?.AddHook(AppCommandHook);
+    }
+
+    private IntPtr AppCommandHook(IntPtr hwnd, int msg, IntPtr wParam,
+        IntPtr lParam, ref bool handled)
+    {
+        if (msg != WM_APPCOMMAND) return IntPtr.Zero;
+        int cmd = (int)((lParam.ToInt64() >> 16) & 0x0FFF);
+        string? action = cmd switch
+        {
+            11 => "next",       // APPCOMMAND_MEDIA_NEXTTRACK
+            12 => "previous",   // APPCOMMAND_MEDIA_PREVIOUSTRACK
+            13 => "stop",       // APPCOMMAND_MEDIA_STOP
+            14 => "playpause",  // APPCOMMAND_MEDIA_PLAY_PAUSE
+            46 => "play",       // APPCOMMAND_MEDIA_PLAY
+            47 => "pause",      // APPCOMMAND_MEDIA_PAUSE
+            _ => null,
+        };
+        if (action == null) return IntPtr.Zero;
+        handled = true;
+        Dispatcher.Invoke(() => HandleMediaKey(action, "鍵盤"));
+        return new IntPtr(1);
+    }
+
+    private void HandleMediaKey(string action, string source)
+    {
+        // 去重：同一吓鍵可能 SMTC＋WM_APPCOMMAND 兩邊都到，
+        // 400ms 內同類動作只做一次，唔係暫停完即刻播返。
+        string group = action is "play" or "pause" or "playpause" or "stop"
+            ? "playpause" : action;
+        var now = DateTime.Now;
+        if (group == _lastMediaKeyAction
+            && (now - _lastMediaKeyAt).TotalMilliseconds < 400)
+            return;
+        _lastMediaKeyAction = group;
+        _lastMediaKeyAt = now;
+
+        string label = action switch
+        {
+            "play" => "播放", "pause" => "暫停", "playpause" => "播放／暫停",
+            "next" => "下一首", "previous" => "上一首", "stop" => "停止",
+            _ => action,
+        };
+        // 診斷：狀態列顯示最近媒體鍵事件，截圖可判斷邊條路觸發。
+        StatusText.Text = $"媒體鍵：{label}（{source}）";
+
+        switch (action)
+        {
+            case "play":
+                if (_output?.PlaybackState != PlaybackState.Playing)
+                    TogglePlayPause();
+                break;
+            case "pause":
+            case "stop":
+                if (_output?.PlaybackState == PlaybackState.Playing)
+                    TogglePlayPause();
+                break;
+            case "playpause":
+                TogglePlayPause();
+                break;
+            case "next": PlayRelative(1); break;
+            case "previous": PlayRelative(-1); break;
+        }
     }
 
     // 播放狀態改變（切歌/播放/暫停/seek）同步 Discord + SMTC + 迷你。
     private void UpdateIntegrations(bool trackChanged = false)
     {
+        if (!_smtc.IsInitialized)
+            _smtc.Init(new WindowInteropHelper(this).Handle);
         bool playing = _output?.PlaybackState == PlaybackState.Playing;
         if (trackChanged && _current != null)
             _smtcCoverPath = PrepareSmtcCover(_current);
@@ -70,6 +133,12 @@ public partial class MainWindow
     // SMTC 縮圖要檔案路徑：釘選/DB 封面存在就用，否則將封面寫去自己快取。
     private string? PrepareSmtcCover(Track track)
     {
+        // 同一首唔重做：GetCoverJpeg512 同步解碼+縮放+寫檔喺 UI 線程，
+        // 單首循環每次重播都做係凍結來源之一。
+        if (_smtcCoverTrackPath == track.Path && _smtcCoverPath != null
+            && File.Exists(_smtcCoverPath))
+            return _smtcCoverPath;
+        _smtcCoverTrackPath = track.Path;
         foreach (string? p in new[] { track.PinnedCover, track.CoverPath })
             if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
         try
@@ -169,7 +238,11 @@ public partial class MainWindow
 
     private void OpenMini()
     {
-        _mini ??= new MiniWindow(this);
+        if (_mini == null)
+        {
+            _mini = new MiniWindow(this);
+            _mini.Loaded += (_, _) => HookAppCommand(_mini);
+        }
         _mini.SyncFromMain();
         _mini.Show();
         _mini.Activate();

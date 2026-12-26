@@ -306,7 +306,7 @@ public partial class MainWindow : Window
         _queue = new List<Track>(_all);
         // 隨機狀態記低咗但洗牌佇列冇重建，係「開隨機下一首唔隨機」主因：
         // 重開後 ActiveOrder 跌返順序清單。載入完即重建。
-        if (_shuffle && _repeatMode == 1) BuildShuffleQueue(_current);
+        if (_shuffle) BuildShuffleQueue(_current);
         BuildPlaylistNav();
         ApplyFilter();
     }
@@ -407,8 +407,8 @@ public partial class MainWindow : Window
         }
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.10"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.10";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.11"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.11";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         PreloadCoversAround(0);
     }
@@ -430,6 +430,13 @@ public partial class MainWindow : Window
             if (_history.Count > 500) _history.RemoveAt(0);
             _historyPos = _history.Count - 1;
         }
+        // 隨機+冇循環：每次切歌重新洗預覽 list（目前歌排頭），
+        // 下一首再重新抽，抽中邊首就將佢推上 list 第二位顯示。
+        if (_shuffle && _repeatMode == 0 && _current == track)
+        {
+            BuildShuffleQueue(track);
+            RefreshQueuePanel();
+        }
     }
 
     // 用戶喺目前頁面揀歌：播放次序跟目前清單（播放清單本身次序／讚好／全部）。
@@ -439,7 +446,7 @@ public partial class MainWindow : Window
         {
             _queue = new List<Track>(_visible);
             _pendingRandomNext = null;
-            if (_shuffle && _repeatMode == 1) BuildShuffleQueue(track);
+            if (_shuffle) BuildShuffleQueue(track);
         }
         PlayTrack(track);
     }
@@ -456,6 +463,10 @@ public partial class MainWindow : Window
             StatusText.Text = $"檔案不存在，無法播放：{track.RealPath}";
             return false;
         }
+        // 同一首重播（單首循環/seek）：封面、歌詞、序列、Discord/SMTC
+        // 封面都唔使重做，舊版每次重播同步解碼 512 封面+寫檔+重建歌詞
+        // +捲序列，介面凍結幾秒。
+        bool sameTrack = _current == track;
         StopPlayback(manual: true);
         try
         {
@@ -500,11 +511,18 @@ public partial class MainWindow : Window
         NowArtistText.Text = track.Subtitle;
         NowCoverImage.Source = track.CoverThumb;
         UpdateNowHeart();
-        _ = EnsureCoverAsync(track);
-        _ = LoadLyricsAsync(track);
+        if (!sameTrack)
+        {
+            _ = EnsureCoverAsync(track);
+            _ = LoadLyricsAsync(track);
+        }
+        else
+        {
+            _activeLyricIndex = -1; // 歌詞唔重載，timer 會由頭高亮
+        }
         PlayButton.Content = autoplay ? "⏸" : "▶";
-        RefreshQueuePanel();
-        UpdateIntegrations(trackChanged: true);
+        if (!sameTrack) RefreshQueuePanel();
+        UpdateIntegrations(trackChanged: !sameTrack);
         // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
         return true;
     }
@@ -513,21 +531,26 @@ public partial class MainWindow : Window
     {
         _manualStop = manual;
         StopFadingDeck();
-        if (_output != null)
-        {
-            _output.PlaybackStopped -= Output_PlaybackStopped;
-            try { _output.Stop(); } catch { /* 忽略停止時錯誤 */ }
-            _output.Dispose();
-            _output = null;
-        }
-        _reader?.Dispose();
+        var output = _output;
+        var reader = _reader;
+        _output = null;
         _reader = null;
+        if (output == null && reader == null) return;
+        if (output != null) output.PlaybackStopped -= Output_PlaybackStopped;
+        // WaveOut Stop/Dispose 會等播放線程收尾，喺 UI 線程同步做
+        // 係單首循環重播凍結主因之一；抽走引用後背景釋放。
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { output?.Stop(); } catch { /* 忽略停止時錯誤 */ }
+            try { output?.Dispose(); } catch { }
+            try { reader?.Dispose(); } catch { }
+        });
     }
 
     private void Output_PlaybackStopped(object? sender, StoppedEventArgs e)
     {
         if (_manualStop) return;
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             if (e.Exception != null)
                 StatusText.Text = $"播放中斷：{e.Exception.Message}";
@@ -537,10 +560,10 @@ public partial class MainWindow : Window
 
     private List<Track> ActiveOrder()
     {
-        // 只有隨機+全部循環先跟洗好序列；隨機+冇循環每次重新抽。
-        if (_shuffle && _repeatMode == 1)
+        // 開隨機就有一條洗好 list：全部循環跟住行；冇循環係預覽，
+        // 下一首重新抽（抽中推上第二位，顯示同實際一致）。
+        if (_shuffle)
         {
-            // 任何情況開住隨機都要跟洗牌序列：佇列空/目前歌唔喺入面就即重建
             if (_shuffleQueue.Count == 0
                 || (_current != null && !_shuffleQueue.Contains(_current)
                     && _queue.Contains(_current)))
@@ -560,7 +583,21 @@ public partial class MainWindow : Window
         // 隨機+冇循環：每次下一首重新隨機抽（預載抽定一次，唔重抽）。
         if (_shuffle && _repeatMode == 0)
         {
-            _pendingRandomNext ??= DrawRandomNext();
+            if (_pendingRandomNext == null)
+            {
+                _pendingRandomNext = DrawRandomNext();
+                if (_pendingRandomNext != null)
+                {
+                    // 抽中邊首即推上預覽 list 第二位，面板顯示嘅
+                    // 下一首就係實際會播嗰首。
+                    _shuffleQueue.Remove(_pendingRandomNext);
+                    int at = _current != null && _shuffleQueue.Contains(_current)
+                        ? _shuffleQueue.IndexOf(_current) + 1 : 0;
+                    _shuffleQueue.Insert(Math.Min(at, _shuffleQueue.Count),
+                        _pendingRandomNext);
+                    RefreshQueuePanel();
+                }
+            }
             return _pendingRandomNext;
         }
         // 手動下一首：如果之前按過上一首，沿歷史向前返
@@ -585,8 +622,9 @@ public partial class MainWindow : Window
     // 重新隨機抽一首：唔抽目前嗰首，盡量避開連續同一歌手。
     private Track? DrawRandomNext()
     {
-        var pool = (_queue.Count > 0 ? _queue : _all)
-            .Where(t => !t.IsMissing && t != _current).ToList();
+        var source = _shuffleQueue.Count > 0 ? _shuffleQueue
+            : _queue.Count > 0 ? _queue : _all;
+        var pool = source.Where(t => !t.IsMissing && t != _current).ToList();
         if (pool.Count == 0) return null;
         var diffArtist = _current == null ? pool
             : pool.Where(t => !SameArtist(_current, t)).ToList();
@@ -644,7 +682,7 @@ public partial class MainWindow : Window
             int j = _rng.Next(i + 1);
             (pool[i], pool[j]) = (pool[j], pool[i]);
         }
-        if (first != null && pool.Remove(first)) pool.Insert(0, first);
+        if (first != null) { pool.Remove(first); pool.Insert(0, first); }
         else if (avoidFirst != null && pool.Count > 1 && pool[0] == avoidFirst)
             (pool[0], pool[1]) = (pool[1], pool[0]);
         for (int i = 1; i < pool.Count; i++)
@@ -672,13 +710,15 @@ public partial class MainWindow : Window
         _shuffle = !_shuffle;
         AppSettings.Set("shuffle", _shuffle ? "1" : "0");
         _pendingRandomNext = null;
-        if (_shuffle && _repeatMode == 1)
+        if (_shuffle)
         {
             if (_queue.Count == 0) _queue = new List<Track>(_all);
             BuildShuffleQueue(_current);
         }
         UpdateShuffleRepeatButtons();
-        RefreshQueuePanel();
+        // 撳開隨機即刻顯示洗好 list，唔使開循環先睇到啱唔啱心水。
+        if (_shuffle) SetRightPanel("queue");
+        else RefreshQueuePanel();
     }
 
     private void RepeatButton_Click(object sender, RoutedEventArgs e)
@@ -686,8 +726,12 @@ public partial class MainWindow : Window
         _repeatMode = (_repeatMode + 1) % 3;
         AppSettings.SetDouble("repeatMode", _repeatMode);
         _pendingRandomNext = null;
-        if (_shuffle && _repeatMode == 1)
+        if (_shuffle && _repeatMode == 1
+            && (_shuffleQueue.Count == 0
+                || (_current != null && !_shuffleQueue.Contains(_current))))
         {
+            // 轉去全部循環跟返預覽嗰條 list 行，唔重新洗走用戶睇啱嗰條；
+            // 只有 list 空/目前歌唔喺入面先重建。
             if (_queue.Count == 0) _queue = new List<Track>(_all);
             BuildShuffleQueue(_current);
         }
@@ -871,16 +915,6 @@ public partial class MainWindow : Window
 
     private void RefreshQueuePanel(bool scrollToCurrent = false)
     {
-        // 隨機+冇循環：下一首未定，唔顯示假序列，淨係目前歌。
-        if (_shuffle && _repeatMode == 0)
-        {
-            _queueItems.Clear();
-            if (_current != null)
-                _queueItems.Add(new QueueItem
-                    { Track = _current, PosText = "▶", IsCurrent = true });
-            QueueModeText.Text = "隨機抽取：下一首未定";
-            return;
-        }
         var order = ActiveOrder();
         bool same = _queueItems.Count == order.Count
             && _queueItems.Select(q => q.Track).SequenceEqual(order);
@@ -902,11 +936,13 @@ public partial class MainWindow : Window
         }
         QueueModeText.Text = _repeatMode == 2
             ? "單首循環中"
-            : _shuffle ? "隨機次序（全部循環）" : "清單次序";
-        if (_queueVisible && currentItem != null
-            && (scrollToCurrent || _queueItems.IndexOf(currentItem) >= 0))
+            : _shuffle && _repeatMode == 1 ? "隨機次序（全部循環）"
+            : _shuffle ? "隨機預覽：下一首重新抽取"
+            : "清單次序";
+        if (_queueVisible && currentItem != null && scrollToCurrent)
         {
-            // 只捲面板本身，唔郁主清單
+            // 只捲面板本身，唔郁主清單；每次切歌都 ScrollIntoView
+            // 會令千幾行虛擬清單反覆佈局，係重播 lag 來源之一。
             QueueList.ScrollIntoView(currentItem);
         }
     }
@@ -1157,7 +1193,7 @@ public partial class MainWindow : Window
         // 下一首仍然隨機，唔好跟返舊清單順序。
         _queue = NavTracks();
         _pendingRandomNext = null;
-        if (_shuffle && _repeatMode == 1)
+        if (_shuffle)
             BuildShuffleQueue(_current != null && _queue.Contains(_current)
                 ? _current : null);
         RefreshQueuePanel();
@@ -1316,9 +1352,13 @@ public partial class MainWindow : Window
         }
         else
         {
-            try { oldOutput?.Stop(); } catch { }
-            oldOutput?.Dispose();
-            oldReader?.Dispose();
+            // 舊 deck 背景釋放，唔好喺 UI 線程等 WaveOut 收尾
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                try { oldOutput?.Stop(); } catch { }
+                try { oldOutput?.Dispose(); } catch { }
+                try { oldReader?.Dispose(); } catch { }
+            });
         }
     }
 
@@ -1340,14 +1380,17 @@ public partial class MainWindow : Window
 
     private void StopFadingDeck()
     {
-        if (_fadingOutput != null)
-        {
-            try { _fadingOutput.Stop(); } catch { }
-            _fadingOutput.Dispose();
-            _fadingOutput = null;
-        }
-        _fadingReader?.Dispose();
+        var output = _fadingOutput;
+        var reader = _fadingReader;
+        _fadingOutput = null;
         _fadingReader = null;
+        if (output == null && reader == null) return;
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { output?.Stop(); } catch { }
+            try { output?.Dispose(); } catch { }
+            try { reader?.Dispose(); } catch { }
+        });
     }
 
     // ---------- 設定頁 ----------
