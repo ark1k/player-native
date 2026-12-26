@@ -64,6 +64,8 @@
                                Foreground="{DynamicResource MutedBrush}"/>
                     <Button x:Name="SettingsButton" Click="SettingsButton_Click" Content="設定" FontSize="13"
                             Height="36" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"/>
+                    <Button x:Name="UpdateButton" Click="UpdateButton_Click" Content="檢查更新" FontSize="13"
+                            Height="36" Margin="0,6,0,0" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"/>
                     <TextBlock x:Name="UpdateStatusText" FontSize="11" Margin="4,6,0,0"
                                Foreground="{DynamicResource FaintBrush}" TextWrapping="Wrap"/>
                 </StackPanel>
@@ -425,11 +427,7 @@
                         <Button Content="✕" HorizontalAlignment="Right" Width="36" Height="36" Click="SettingsButton_Click" ToolTip="關閉設定"/>
                     </Grid>
                     <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
-                        <Button x:Name="MiniButton" Content="迷你播放器" Padding="14,7" FontSize="13" Click="MiniButton_Click"
-                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"/>
-                        <Button x:Name="UpdateButton" Content="檢查更新" Padding="14,7" FontSize="13" Margin="10,0,0,0" Click="UpdateButton_Click"
-                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"/>
-                        <Button x:Name="ThemeButton" Padding="14,7" FontSize="13" Margin="10,0,0,0" Click="ThemeButton_Click"
+                        <Button x:Name="ThemeButton" Padding="14,7" FontSize="13" Click="ThemeButton_Click"
                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                             <TextBlock x:Name="ThemeButtonText" Text="主題：炭灰陶土"/>
                         </Button>
@@ -715,6 +713,13 @@
                     </Button>
                     <Button x:Name="VisualiserButton" Content="◐" FontSize="17" Width="42" Height="38"
                             Margin="8,0,0,0" Visibility="Collapsed" Click="VisualiserButton_Click" ToolTip="視覺效果（ui_V2）"/>
+                    <Button x:Name="MiniButton" Width="48" Height="46"
+                            Margin="4,0,0,0" Click="MiniButton_Click" ToolTip="迷你播放器">
+                        <Path Data="M4,5 L20,5 L20,19 L4,19 Z M13.5,13.5 L17.5,13.5 L17.5,16.5 L13.5,16.5 Z"
+                              Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.8"
+                              StrokeLineJoin="Round" Fill="Transparent"
+                              Width="23" Height="23" Stretch="Uniform"/>
+                    </Button>
                     <Button x:Name="FullscreenButton" Width="48" Height="46"
                             Margin="4,0,0,0" Click="FullscreenButton_Click" ToolTip="全螢幕播放（Esc 退出）">
                         <Path Data="M18,15 L12,9 L6,15"
