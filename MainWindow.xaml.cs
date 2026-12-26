@@ -122,6 +122,9 @@ public partial class MainWindow : Window
     private Track? _current;
     private bool _manualStop;
     private bool _seekDragging;
+    private bool _volumeReady; // 初始化完成先准寫音量，免 XAML 預設值 80 覆寫存檔
+    private double _seekDiagTarget = -1;
+    private DateTime _seekDiagAt = DateTime.MinValue;
     private double _seekFraction;
     private DateTime _seekSuppressUntil = DateTime.MinValue;
     private ThemePalette _theme = Themes.All[0];
@@ -135,7 +138,11 @@ public partial class MainWindow : Window
         Themes.Apply(_theme, save: false);
         InitializeComponent();
         ThemeButtonText.Text = $"主題：{_theme.Name}";
+        // 注意：InitializeComponent 期間 XAML Value="80" 會觸發 ValueChanged，
+        // 舊版即刻將 80 寫入設定檔覆寫存低嘅音量，之後讀返嚟永遠係 80，
+        // 所以音量一直唔記低。_volumeReady 守住，初始化完先准寫。
         VolumeSlider.Value = Math.Clamp(AppSettings.GetDouble("volume", 80), 0, 100);
+        _volumeReady = true;
         RestoreWindowBounds();
         TrackList.ItemsSource = _visible;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
@@ -151,22 +158,24 @@ public partial class MainWindow : Window
     {
         double w = AppSettings.GetDouble("winWidth", 0);
         double h = AppSettings.GetDouble("winHeight", 0);
-        if (w < MinWidth || h < MinHeight) return;
-        double left = AppSettings.GetDouble("winLeft", double.NaN);
-        double top = AppSettings.GetDouble("winTop", double.NaN);
-        // 夾喺虛擬螢幕範圍內，換螢幕/解像度都唔會飛出畫面外
+        if (w >= MinWidth && h >= MinHeight)
+        {
+            Width = Math.Min(w, SystemParameters.VirtualScreenWidth);
+            Height = Math.Min(h, SystemParameters.VirtualScreenHeight);
+        }
+        // 記大細同最大化，但每次開置中（用戶要求），唔還原舊位置；
+        // 舊位置只用嚟判斷上次喺邊個螢幕，置中嗰個螢幕範圍。
         double vsL = SystemParameters.VirtualScreenLeft;
         double vsT = SystemParameters.VirtualScreenTop;
-        double vsR = vsL + SystemParameters.VirtualScreenWidth;
-        double vsB = vsT + SystemParameters.VirtualScreenHeight;
-        Width = Math.Min(w, SystemParameters.VirtualScreenWidth);
-        Height = Math.Min(h, SystemParameters.VirtualScreenHeight);
-        if (!double.IsNaN(left) && !double.IsNaN(top))
-        {
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = Math.Clamp(left, vsL, Math.Max(vsL, vsR - Width));
-            Top = Math.Clamp(top, vsT, Math.Max(vsT, vsB - Height));
-        }
+        double vsW = SystemParameters.VirtualScreenWidth;
+        double vsH = SystemParameters.VirtualScreenHeight;
+        double savedLeft = AppSettings.GetDouble("winLeft", double.NaN);
+        double savedTop = AppSettings.GetDouble("winTop", double.NaN);
+        double centerX = double.IsNaN(savedLeft) ? vsL + vsW / 2 : savedLeft + Width / 2;
+        double centerY = double.IsNaN(savedTop) ? vsT + vsH / 2 : savedTop + Height / 2;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = Math.Clamp(centerX - Width / 2, vsL, Math.Max(vsL, vsL + vsW - Width));
+        Top = Math.Clamp(centerY - Height / 2, vsT, Math.Max(vsT, vsT + vsH - Height));
         if (AppSettings.Get("winState") == "maximized")
             WindowState = WindowState.Maximized;
     }
@@ -309,8 +318,8 @@ public partial class MainWindow : Window
         }
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.5"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.5";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.6"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.6";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -489,45 +498,64 @@ public partial class MainWindow : Window
         TimeCurText.Text = Track.FormatTime(pos);
         TimeDurText.Text = Track.FormatTime(dur);
         if (!_seekDragging && DateTime.Now >= _seekSuppressUntil && dur > 0)
-            SeekSlider.Value = Math.Clamp(pos / dur * 1000, 0, 1000);
+            SetSeekVisual(pos / dur);
+        // 跳轉診斷：1 秒後報告實際位置，截圖可判斷跳咗未
+        if (_seekDiagTarget >= 0 && DateTime.Now >= _seekDiagAt)
+        {
+            StatusText.Text = $"跳轉至 {Track.FormatTime(_seekDiagTarget)}（實際 {Track.FormatTime(pos)}）";
+            _seekDiagTarget = -1;
+        }
     }
 
-    // WPF Slider 預設撳軌道只會逐格移動、唔係跳去撳嗰點，而且
-    // PreviewMouseUp 讀 Value 嗰陣 Slider 未更新，舊版因此跳返起點。
-    // 改為自己按滑鼠位置計比例：撳落即去嗰點，拖動跟住走，放手先 seek。
+    // 自訂進度條：Slider 版四次實機撳位唔跳轉（事件/捕獲/template 邊段出事
+    // 無法喺 Linux 驗證），改為 Border/Grid 自己收滑鼠事件計比例，
+    // 撳落即顯示嗰點，拖動跟住走，放手即 seek，唔經 Slider 任何機制。
+    private void SetSeekVisual(double fraction)
+    {
+        fraction = Math.Clamp(fraction, 0, 1);
+        double width = SeekBar.ActualWidth;
+        SeekFill.Width = width * fraction;
+        SeekThumb.Margin = new Thickness(Math.Max(0, width * fraction - 6), 0, 0, 0);
+    }
+
+    private void SeekBar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        double dur = CurrentRelDuration();
+        if (dur > 0 && !_seekDragging) SetSeekVisual(CurrentRelSecs() / dur);
+    }
+
     private double SeekFractionFromMouse(MouseEventArgs e)
     {
-        double width = SeekSlider.ActualWidth;
+        double width = SeekBar.ActualWidth;
         if (width <= 0) return 0;
-        double x = e.GetPosition(SeekSlider).X;
-        return Math.Clamp(x / width, 0, 1);
+        return Math.Clamp(e.GetPosition(SeekBar).X / width, 0, 1);
     }
 
-    private void SeekSlider_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    private void SeekBar_MouseDown(object sender, MouseButtonEventArgs e)
     {
         _seekDragging = true;
         _seekFraction = SeekFractionFromMouse(e);
-        SeekSlider.Value = _seekFraction * 1000;
-        SeekSlider.CaptureMouse();
+        SetSeekVisual(_seekFraction);
+        SeekBar.CaptureMouse();
         e.Handled = true;
     }
 
-    private void SeekSlider_PreviewMouseMove(object sender, MouseEventArgs e)
+    private void SeekBar_MouseMove(object sender, MouseEventArgs e)
     {
         if (!_seekDragging) return;
         _seekFraction = SeekFractionFromMouse(e);
-        SeekSlider.Value = _seekFraction * 1000;
+        SetSeekVisual(_seekFraction);
         double dur = CurrentRelDuration();
-        if (dur > 0) TimeCurText.Text = Track.FormatTime(SeekSlider.Value / 1000.0 * dur);
+        if (dur > 0) TimeCurText.Text = Track.FormatTime(_seekFraction * dur);
     }
 
-    private void SeekSlider_PreviewMouseUp(object sender, MouseButtonEventArgs e)
+    private void SeekBar_MouseUp(object sender, MouseButtonEventArgs e)
     {
         if (!_seekDragging) return;
         _seekDragging = false;
-        // 用按下/拖動時記低嘅比例，唔喺放手嗰刻再量滑鼠位置
-        SeekSlider.Value = _seekFraction * 1000;
-        SeekSlider.ReleaseMouseCapture();
+        _seekFraction = SeekFractionFromMouse(e);
+        SetSeekVisual(_seekFraction);
+        SeekBar.ReleaseMouseCapture();
         e.Handled = true;
         if (_current == null)
         {
@@ -547,7 +575,7 @@ public partial class MainWindow : Window
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_output != null) _output.Volume = (float)(e.NewValue / 100.0);
-        AppSettings.SetDouble("volume", e.NewValue);
+        if (_volumeReady) AppSettings.SetDouble("volume", e.NewValue);
     }
 
     // 跳轉：重建播放管線由目標位置開始（見 StartPlayback 註解）。
@@ -567,9 +595,11 @@ public partial class MainWindow : Window
         double rel = Math.Max(0, targetSecs - cueStart);
         TimeCurText.Text = Track.FormatTime(rel);
         double dur = CurrentRelDuration();
-        if (dur > 0) SeekSlider.Value = Math.Clamp(rel / dur * 1000, 0, 1000);
-        // 明確診斷：每次跳轉都顯示目標位置，截圖可判斷事件/計算有冇出事
+        if (dur > 0) SetSeekVisual(rel / dur);
+        // 明確診斷：即刻顯示目標，1 秒後 timer 再顯示實際位置
         StatusText.Text = $"跳轉至 {Track.FormatTime(rel)}";
+        _seekDiagTarget = rel;
+        _seekDiagAt = DateTime.Now.AddSeconds(1);
     }
 
     // ---------- 側欄導覽 / 主題 / 更新 ----------

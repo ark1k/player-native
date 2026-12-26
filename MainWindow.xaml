@@ -162,8 +162,17 @@
                 <Grid Grid.Column="2" VerticalAlignment="Center" Margin="0,0,22,0">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" x:Name="TimeCurText" Text="0:00" FontSize="12" Width="40" TextAlignment="Right" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
-                    <Slider Grid.Column="1" x:Name="SeekSlider" Style="{StaticResource FlatSlider}" Margin="12,0" Minimum="0" Maximum="1000" Value="0" IsMoveToPointEnabled="True"
-                            PreviewMouseDown="SeekSlider_PreviewMouseDown" PreviewMouseMove="SeekSlider_PreviewMouseMove" PreviewMouseUp="SeekSlider_PreviewMouseUp"/>
+                    <!-- 自訂進度條：唔依賴 Slider 事件（實機四次撳位唔跳轉），
+                         自己用滑鼠事件計比例，撳/拖/放手全程自己控制 -->
+                    <Grid Grid.Column="1" x:Name="SeekBar" Margin="12,0" Height="20" Background="Transparent"
+                          MouseLeftButtonDown="SeekBar_MouseDown" MouseMove="SeekBar_MouseMove"
+                          MouseLeftButtonUp="SeekBar_MouseUp" SizeChanged="SeekBar_SizeChanged">
+                        <Border Height="3" CornerRadius="2" Background="{DynamicResource TrackBrush}" VerticalAlignment="Center"/>
+                        <Border x:Name="SeekFill" Height="3" CornerRadius="2" Width="0" HorizontalAlignment="Left"
+                                Background="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                        <Ellipse x:Name="SeekThumb" Width="12" Height="12" HorizontalAlignment="Left"
+                                 Fill="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                    </Grid>
                     <TextBlock Grid.Column="2" x:Name="TimeDurText" Text="0:00" FontSize="12" Width="40" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
                 </Grid>
                 <Slider Grid.Column="3" x:Name="VolumeSlider" Style="{StaticResource FlatSliderMuted}" Minimum="0" Maximum="100" Value="80" IsMoveToPointEnabled="True" ValueChanged="VolumeSlider_ValueChanged" ToolTip="音量"/>
