@@ -466,7 +466,7 @@ public partial class MainWindow
                     Background = iconBg,
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Left,
-                    Child = new Path
+                    Child = new System.Windows.Shapes.Path
                     {
                         Data = Geometry.Parse(
                             "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"),
