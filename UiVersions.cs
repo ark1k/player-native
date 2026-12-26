@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -64,9 +65,7 @@ public partial class MainWindow
         if (save) AppSettings.SetDouble("uiVersionV16", _uiVersion);
         // 先回復主題配色，ui_V2 再覆寫銀藍金屬
         Themes.Apply(_theme, save: false);
-        FontFamily = new FontFamily(_uiVersion == 2
-            ? "Tahoma, Microsoft JhengHei UI"
-            : "Microsoft JhengHei UI, Segoe UI");
+        ApplyFontFamily();
         VisualiserButton.Visibility = _uiVersion == 2
             ? Visibility.Visible : Visibility.Collapsed;
         if (_uiVersion != 2) SetVisualiserVisible(false);
@@ -88,6 +87,8 @@ public partial class MainWindow
         SetFsPane(_fsPane);
         if (SettingsExtraPanel.Children.Count > 0) BuildCategorizedSettings();
         SyncNowPlayingPanel(animate: false);
+        HookScrollbarMotion();
+        RefreshOverhaulBackground();
     }
 
     private void ApplyXpPalette()
@@ -119,6 +120,107 @@ public partial class MainWindow
     // （舊 library.db 只讀，唔寫入）。搜尋中唔俾拖，免次序含糊。
     private Point _dragStart;
     private Track? _dragTrack;
+    private DragInsertAdorner? _dragAdorner;
+    private int _dragInsertIndex = -1;
+
+    // 拖動視覺（跟舊版）：插入橫線 + 疊層幽靈（多選疊起+首數）。
+    // 舊原生版拖動乜都唔顯示，放低先知去邊。
+    private sealed class DragInsertAdorner : Adorner
+    {
+        public double LineY = -1;
+        public Point GhostPos;
+        public int GhostCount;
+        public string GhostTitle = "";
+
+        public DragInsertAdorner(UIElement adorned) : base(adorned)
+        {
+            IsHitTestVisible = false;
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w = AdornedElement.RenderSize.Width;
+            if (LineY >= 0)
+            {
+                var pen = new Pen(new SolidColorBrush(
+                    Color.FromRgb(0xC8, 0x5A, 0x32)), 2.5);
+                pen.Freeze();
+                dc.DrawLine(pen, new Point(24, LineY), new Point(w - 24, LineY));
+            }
+            // 疊層：最多畫 3 層錯開嘅圓角方塊 + 首數徽章
+            int layers = Math.Min(3, Math.Max(1, GhostCount));
+            for (int i = layers - 1; i >= 0; i--)
+            {
+                var rect = new Rect(
+                    GhostPos.X + 14 + i * 4, GhostPos.Y + 14 + i * 4,
+                    220, 38);
+                var bg = new SolidColorBrush(Color.FromArgb(
+                    (byte)(i == 0 ? 235 : 150), 0x2A, 0x2A, 0x30));
+                bg.Freeze();
+                dc.DrawRoundedRectangle(bg, null, rect, 8, 8);
+                if (i == 0 && GhostTitle.Length > 0)
+                {
+                    var text = new FormattedText(
+                        GhostCount > 1
+                            ? $"{GhostTitle} 等 {GhostCount} 首"
+                            : GhostTitle,
+                        System.Globalization.CultureInfo.CurrentCulture,
+                        FlowDirection.LeftToRight,
+                        new Typeface("Microsoft JhengHei UI"),
+                        13, Brushes.White, 1.0)
+                    {
+                        MaxTextWidth = 200,
+                        MaxLineCount = 1,
+                        Trimming = TextTrimming.CharacterEllipsis,
+                    };
+                    dc.DrawText(text, new Point(rect.X + 12, rect.Y + 10));
+                }
+            }
+        }
+    }
+
+    private void ShowDragAdorner(DragEventArgs e, List<Track> moving)
+    {
+        var layer = AdornerLayer.GetAdornerLayer(TrackList);
+        if (layer == null) return;
+        if (_dragAdorner == null)
+        {
+            _dragAdorner = new DragInsertAdorner(TrackList);
+            layer.Add(_dragAdorner);
+        }
+        var sv = FindScrollViewer(TrackList);
+        double offset = sv?.VerticalOffset ?? 0;
+        // 行高 = Grid 42 + 底邊框 1 = 43；用 42 計插入位
+        // 捲到千行會累積差成廿幾行，插入線同放低位唔對。
+        const double rowH = 43;
+        Point pos = e.GetPosition(TrackList);
+        int idx = (int)Math.Clamp(
+            Math.Round((pos.Y + offset) / rowH), 0, _visible.Count);
+        _dragInsertIndex = idx;
+        _dragAdorner.LineY = idx * rowH - offset;
+        _dragAdorner.GhostPos = pos;
+        _dragAdorner.GhostCount = moving.Count;
+        _dragAdorner.GhostTitle = moving.Count > 0 ? moving[0].Title : "";
+        _dragAdorner.InvalidateVisual();
+        // 邊緣自動捲動：停喺頂/底 40px 內持續捲（跟舊版）
+        if (sv != null && sv.ScrollableHeight > 0)
+        {
+            double viewH = TrackList.ActualHeight;
+            if (pos.Y < 40)
+                sv.ScrollToVerticalOffset(Math.Max(0, offset - 16));
+            else if (pos.Y > viewH - 40)
+                sv.ScrollToVerticalOffset(
+                    Math.Min(sv.ScrollableHeight, offset + 16));
+        }
+    }
+
+    private void HideDragAdorner()
+    {
+        if (_dragAdorner == null) return;
+        AdornerLayer.GetAdornerLayer(TrackList)?.Remove(_dragAdorner);
+        _dragAdorner = null;
+        _dragInsertIndex = -1;
+    }
 
     private void TrackList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -129,6 +231,8 @@ public partial class MainWindow
     private void TrackList_PreviewMouseMove(object sender, MouseEventArgs e)
     {
         if (e.LeftButton != MouseButtonState.Pressed || _dragTrack == null) return;
+        if (FindAncestorButton(e.OriginalSource as DependencyObject) != null)
+            return; // 封面播放掣／心心唔觸發拖動排序
         if (!string.IsNullOrWhiteSpace(SearchBox.Text)) return;
         Point pos = e.GetPosition(TrackList);
         if (Math.Abs(pos.X - _dragStart.X) < SystemParameters.MinimumHorizontalDragDistance
@@ -136,30 +240,62 @@ public partial class MainWindow
             return;
         var selected = TrackList.SelectedItems.Cast<Track>().ToList();
         if (!selected.Contains(_dragTrack)) selected = new List<Track> { _dragTrack };
-        DragDrop.DoDragDrop(TrackList, selected, DragDropEffects.Move);
-        _dragTrack = null;
+        try
+        {
+            DragDrop.DoDragDrop(TrackList, selected, DragDropEffects.Move);
+        }
+        finally
+        {
+            HideDragAdorner();
+            _dragTrack = null;
+        }
     }
 
     private void TrackList_DragOver(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(typeof(List<Track>))
-            ? DragDropEffects.Move : DragDropEffects.None;
+        if (e.Data.GetData(typeof(List<Track>)) is List<Track> moving
+            && moving.Count > 0)
+        {
+            e.Effects = DragDropEffects.Move;
+            ShowDragAdorner(e, moving);
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+            HideDragAdorner();
+        }
         e.Handled = true;
     }
+
+    private void TrackList_DragLeave(object sender, DragEventArgs e)
+        => HideDragAdorner();
 
     private void TrackList_Drop(object sender, DragEventArgs e)
     {
         if (e.Data.GetData(typeof(List<Track>)) is not List<Track> moving
             || moving.Count == 0)
             return;
-        Track? target = FindTrackFromSource(e.OriginalSource as DependencyObject);
-        int targetIndex = target != null ? _visible.IndexOf(target) : _visible.Count;
-        if (targetIndex < 0) targetIndex = _visible.Count;
-        // 由目前清單抽走再插入目標位置（目標本身被拖就去尾）
+        // 插入位跟插入線（_dragInsertIndex，行與行之間）；
+        // 冇線（例如鍵盤拖放）先退回目標行邏輯。
         var movingSet = new HashSet<Track>(moving);
         var rest = _visible.Where(t => !movingSet.Contains(t)).ToList();
-        int insertAt = target != null && !movingSet.Contains(target)
-            ? rest.IndexOf(target) : rest.Count;
+        int insertAt;
+        if (_dragInsertIndex >= 0)
+        {
+            int beforeMoving = _visible
+                .Take(Math.Min(_dragInsertIndex, _visible.Count))
+                .Count(t => movingSet.Contains(t));
+            insertAt = Math.Clamp(
+                _dragInsertIndex - beforeMoving, 0, rest.Count);
+        }
+        else
+        {
+            Track? target = FindTrackFromSource(
+                e.OriginalSource as DependencyObject);
+            insertAt = target != null && !movingSet.Contains(target)
+                ? rest.IndexOf(target) : rest.Count;
+        }
+        HideDragAdorner();
         rest.InsertRange(insertAt, moving);
         _visible = new System.Collections.ObjectModel.ObservableCollection<Track>(rest);
         TrackList.ItemsSource = _visible;
@@ -167,8 +303,36 @@ public partial class MainWindow
             _visible[i].IndexText = (i + 1).ToString();
         // 同步音樂庫/播放次序：被拖嘅歌喺 _all 入面跟新相對次序
         ReorderAllToMatchVisible();
+        // baseline 同步：唔同步嘅話之後 ApplySavedSortMode（加歌/
+        // 切排序）會用舊 baseline 還原，拖好嘅次序彈返轉頭。
+        _sortBaseline = new List<Track>(_all);
+        // 清單頁拖動要改清單本身次序並存檔；舊版淨改全域次序，
+        // 重開入返清單次序唔變（拖咗等於冇拖）。
+        if (_navKind == "playlist")
+        {
+            var pl = _playlists.FirstOrDefault(p => p.Name == _navTitle);
+            if (pl.Id != null)
+            {
+                var visiblePaths = _visible.Select(t => t.Path).ToList();
+                var restPaths = pl.Paths
+                    .Where(p => !visiblePaths.Contains(
+                        p, StringComparer.OrdinalIgnoreCase))
+                    .ToList();
+                pl.Paths.Clear();
+                pl.Paths.AddRange(visiblePaths);
+                pl.Paths.AddRange(restPaths);
+                _navOrder = new List<string>(pl.Paths);
+                SaveNativePlaylists();
+            }
+        }
+        else if (_navKind == "liked")
+        {
+            _likedOrder = _visible.Select(t => t.Path).ToList();
+            SaveLikedFiles();
+        }
         _queue = new List<Track>(_visible);
         SaveCustomOrder();
+        SaveNativeLibrary();
         RefreshMainView();
         StatusText.Text = $"已重新排序（{moving.Count} 首）";
         e.Handled = true;
@@ -251,8 +415,7 @@ public partial class MainWindow
     {
         if (_uiVersion == 2 && !_fullscreen)
         {
-            SetXpTab(true);
-            SetXpPane("visualizer");
+            SetXpTab(true, "visual");
             return;
         }
         SetVisualiserVisible(!_visualiserVisible);

@@ -52,8 +52,11 @@ public partial class MainWindow
     private void AnimateColumnWidth(ColumnDefinition col, double to,
         double ms = 300, Action? onDone = null)
     {
+        // 界面動畫開關/動畫速度（設定頁，舊版冇消費端）
+        if (!AnimationsEnabled) ms = 0;
+        else ms /= AnimSpeedFactor;
         double from = col.ActualWidth;
-        if (!IsLoaded || Math.Abs(from - to) < 1)
+        if (!IsLoaded || ms <= 0 || Math.Abs(from - to) < 1)
         {
             col.Width = new GridLength(to);
             onDone?.Invoke();
@@ -103,6 +106,8 @@ public partial class MainWindow
 
     private void SmoothWheel_Handler(object sender, MouseWheelEventArgs e)
     {
+        // 平滑捲動開關熄咗就唔攔截，行原生滾輪。
+        if (!SmoothScrollEnabled) return;
         if (sender is not DependencyObject root) return;
         var sv = FindScrollViewer(root);
         if (sv == null || sv.ScrollableHeight <= 0) return;
@@ -162,7 +167,7 @@ public partial class MainWindow
         {
             Width = size,
             Height = size,
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(9),
             Background = (Brush)FindResource("SelectedBrush"),
             ClipToBounds = true,
             VerticalAlignment = VerticalAlignment.Center,

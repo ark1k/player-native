@@ -206,6 +206,19 @@ public partial class MainWindow
     private static void FadeSlideIn(FrameworkElement el, double fromY = 8,
         double ms = 300, double fromX = 0)
     {
+        if (!AnimationsEnabled)
+        {
+            el.Opacity = 1;
+            return;
+        }
+        ms /= AnimSpeedFactor;
+        // 封面旋轉緊嗰陣 RenderTransform 係 TransformGroup，
+        // 唔好俾淡入換走（轉到一半停低）；淨淡入透明度。
+        if (el.RenderTransform is TransformGroup)
+        {
+            AnimateSpline(el, OpacityProperty, 0.25, 1, ms);
+            return;
+        }
         if (el.RenderTransform is not TranslateTransform tt)
         {
             tt = new TranslateTransform();

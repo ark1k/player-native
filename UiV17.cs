@@ -111,14 +111,14 @@ public partial class MainWindow
             ? "展開左邊側欄" : "收起左邊側欄";
         if (!animate)
         {
-            SidebarColumn.Width = new GridLength(_sidebarCollapsed ? 0 : 210);
+            SidebarColumn.Width = new GridLength(_sidebarCollapsed ? 0 : 232);
             SidebarPanel.Visibility = _sidebarCollapsed
                 ? Visibility.Collapsed : Visibility.Visible;
             return;
         }
         // 寬度補間跟主區一齊郁，唔再即刻跳位
         SidebarPanel.Visibility = Visibility.Visible;
-        AnimateColumnWidth(SidebarColumn, _sidebarCollapsed ? 0 : 210,
+        AnimateColumnWidth(SidebarColumn, _sidebarCollapsed ? 0 : 232,
             onDone: () =>
             {
                 if (_sidebarCollapsed)
@@ -194,6 +194,7 @@ public partial class MainWindow
         UpdateViewToggleButtons();
         UpdateNavSelection();
         RefreshPlayerAccent();
+        RefreshOverhaulBackground();
     }
 
     // ---------- 導覽 ----------
@@ -223,12 +224,6 @@ public partial class MainWindow
         SetNavKind("歌手", null, "artists");
     }
 
-    private void NavPlaylists_Click(object sender, RoutedEventArgs e)
-    {
-        PlaylistSection.Visibility = PlaylistSection.Visibility == Visibility.Visible
-            ? Visibility.Collapsed : Visibility.Visible;
-    }
-
     private void SetNavKind(string title, List<string>? order, string kind)
     {
         _navKind = kind;
@@ -246,9 +241,7 @@ public partial class MainWindow
             else b.Background = Brushes.Transparent;
         }
         Mark(NavAllButton, _navKind == "all");
-        Mark(NavAlbumsButton, _navKind == "albums");
-        Mark(NavArtistsButton, _navKind == "artists");
-        Mark(NavLikedButton, _navKind == "liked");
+        RefreshSidebarSelection();
     }
 
     private void AlbumNavList_SelectionChanged(object sender, SelectionChangedEventArgs e)

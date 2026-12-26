@@ -70,7 +70,8 @@ public sealed class DiscordPresence : IDisposable
         string key = string.Join("|", track.Path, paused, uploadCover,
             details.HideDetails, details.ShowTime,
             line1 ?? "", line2 ?? "", line3 ?? "",
-            fallbackImage ?? "",
+            fallbackImage ?? "", details.Badge.Trim(),
+            details.AppName.Trim(),
             // 指紋用自訂 ID 原文（留空=內置），唔將內置 ID 寫入任何字串
             details.ClientId.Trim());
         int generation;
@@ -336,6 +337,25 @@ public sealed class DiscordPresence : IDisposable
         var assets = new Dictionary<string, object?>();
         if (!string.IsNullOrEmpty(image)) assets["large_image"] = image;
         if (line3 != null) assets["large_text"] = line3;
+        // 徽章（跟舊版 none/app/playing）：藝術品右下小圖。
+        // app=程式圖標 asset、playing=播放中圖標 asset；填其他
+        // 無空格文字當自訂 asset key。AppName 冇 activity 欄位
+        // （程式名 Discord 後台定死），用作徽章懸停文字。
+        string badge = details.Badge.Trim();
+        string? smallImage = badge.ToLowerInvariant() switch
+        {
+            "" or "none" => null,
+            "app" => FallbackImage(details),
+            "playing" => "playing",
+            _ => badge.Any(char.IsWhiteSpace) ? null : badge,
+        };
+        if (!string.IsNullOrEmpty(smallImage))
+        {
+            assets["small_image"] = smallImage;
+            string smallText = details.AppName.Trim();
+            if (smallText.Length > 0)
+                assets["small_text"] = Truncate(smallText);
+        }
         if (assets.Count > 0) activity["assets"] = assets;
         return SendFrame(1, new
         {

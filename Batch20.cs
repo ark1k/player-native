@@ -60,24 +60,40 @@ public partial class MainWindow
     }
 
     // ---------- 右鍵選單 ----------
+    // 目標 = 右鍵嗰首（_contextTrack）；多選時成批操作。
+    // 舊版用 SelectedItem，右鍵未選行會中錯歌；專輯分組右鍵
+    // SelectedItem 係專輯唔係歌，成個選單唔郁。
+    private List<Track> ContextTracks()
+    {
+        var selected = TrackList.SelectedItems.Cast<Track>().ToList();
+        if (_contextTrack != null && selected.Contains(_contextTrack))
+            return selected;
+        if (_contextTrack != null) return new List<Track> { _contextTrack };
+        if (selected.Count > 0) return selected;
+        return _current != null
+            ? new List<Track> { _current } : new List<Track>();
+    }
+
     private ContextMenu BuildTrackContextMenu()
     {
         var menu = new ContextMenu();
-        MenuItem Item(string text, Action<Track> act)
+        MenuItem Item(string text, Action<List<Track>> act)
         {
             var mi = new MenuItem { Header = text };
             mi.Click += (_, _) =>
             {
-                if (TrackList.SelectedItem is Track t) act(t);
-                else if (_current != null) act(_current);
+                var tracks = ContextTracks();
+                if (tracks.Count > 0) act(tracks);
             };
             return mi;
         }
-        menu.Items.Add(Item("播放", t => PlayFromVisible(t)));
-        menu.Items.Add(Item("新增至佇列（下一首）", t =>
+        menu.Items.Add(Item("播放", ts => PlayFromVisible(ts[0])));
+        menu.Items.Add(Item("新增至佇列（下一首）", ts =>
         {
-            _manualQueue.Add(t);
-            StatusText.Text = $"已加入佇列：{t.Title}（共 {_manualQueue.Count} 首）";
+            _manualQueue.AddRange(ts);
+            StatusText.Text = ts.Count == 1
+                ? $"已加入佇列：{ts[0].Title}（共 {_manualQueue.Count} 首）"
+                : $"已加入佇列 {ts.Count} 首（共 {_manualQueue.Count} 首）";
             RefreshQueuePanel();
         }));
         var addTo = new MenuItem { Header = "加入播放清單" };
@@ -90,22 +106,54 @@ public partial class MainWindow
                 string id = pl.Id;
                 mi.Click += (_, _) =>
                 {
-                    if (TrackList.SelectedItem is Track t)
+                    foreach (var t in ContextTracks())
                         AddTrackToPlaylist(id, t);
                 };
                 addTo.Items.Add(mi);
             }
-            if (addTo.Items.Count == 0)
-                addTo.Items.Add(new MenuItem { Header = "（未有播放清單）", IsEnabled = false });
+            var create = new MenuItem { Header = "新增播放清單…" };
+            create.Click += (_, _) =>
+            {
+                string? name = PromptText("新增播放清單");
+                if (name == null) return;
+                string id = Guid.NewGuid().ToString("N");
+                _playlists.Add((id, name, new List<string>()));
+                foreach (var t in ContextTracks())
+                    AddTrackToPlaylist(id, t);
+            };
+            addTo.Items.Add(new Separator());
+            addTo.Items.Add(create);
         };
         menu.Items.Add(addTo);
-        menu.Items.Add(Item("釘選封面…", PinCoverFor));
-        menu.Items.Add(Item("開啟檔案位置", t =>
+        menu.Items.Add(Item("釘選封面…", ts => PinCoverFor(ts[0])));
+        menu.Items.Add(Item("清除釘選封面", ts => UnpinCoverFor(ts[0])));
+        menu.Items.Add(Item("開啟檔案位置", ts =>
         {
-            try { Process.Start("explorer.exe", $"/select,\"{t.RealPath}\""); } catch { }
+            try { Process.Start("explorer.exe", $"/select,\"{ts[0].RealPath}\""); } catch { }
         }));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Item("從音樂庫移除", RemoveTrackFromLibrary));
+        // 清單/讚好頁：移除只出清單，唔刪音樂庫（跟舊版寫法）；
+        // 全部歌曲頁先係從音樂庫移除。
+        var removeFromList = Item("從播放清單移除",
+            ts => RemoveTracksFromCurrentPlaylist(ts));
+        menu.Opened += (_, _) =>
+        {
+            removeFromList.Visibility =
+                _navKind is "playlist" or "liked"
+                    ? Visibility.Visible : Visibility.Collapsed;
+            removeFromList.Header = _navKind == "liked"
+                ? "從「讚好過的歌曲」移除" : "從播放清單移除";
+        };
+        menu.Items.Add(removeFromList);
+        menu.Items.Add(Item("從音樂庫移除", ts =>
+        {
+            if (ts.Count > 1 && MessageBox.Show(
+                    $"確定從音樂庫移除 {ts.Count} 首歌曲？歌曲檔案不會被刪除。",
+                    "從音樂庫移除", MessageBoxButton.OKCancel,
+                    MessageBoxImage.Warning) != MessageBoxResult.OK)
+                return;
+            foreach (var t in ts) RemoveTrackFromLibrary(t);
+        }));
         return menu;
     }
 
@@ -254,6 +302,8 @@ public partial class MainWindow
             b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
         SettingsScrollViewer.ScrollToTop();
+        var active = panels.FirstOrDefault(p => p.Key == cat).Panel;
+        if (active != null) AnimateSettingsCategory(active);
     }
 
     private void StyleSettingCombos(DependencyObject root)
@@ -315,7 +365,7 @@ public partial class MainWindow
         // 播放
         playback.Children.Add(SettingSlider("playSpeed", "播放速度", 0.5, 2.0, 1.0, "×"));
         playback.Children.Add(SettingCheck("keepPitch", "變速保持音高", def: true));
-        playback.Children.Add(SettingSlider("pitchSemitones", "移調（半音）", -6, 6, 0));
+        playback.Children.Add(SettingSlider("pitchSemitones", "移調（半音）", -12, 12, 0));
         playback.Children.Add(SettingCheck("skipSilence", "略過結尾靜音"));
         playback.Children.Add(SettingCheck("keepScreenOn", "播放時保持螢幕開啟"));
         playback.Children.Add(SettingCheck("loopListAtEnd", "清單播完自動由頭播"));
@@ -333,8 +383,7 @@ public partial class MainWindow
         lyrRow.Children.Add(SettingButton("編輯目前歌詞…", EditCurrentLyrics));
         lyrRow.Children.Add(SettingButton("匯出歌詞…", ExportCurrentLyrics));
         lyrRow.Children.Add(SettingButton("手動載入歌詞…", LoadLyricsManually));
-        lyrRow.Children.Add(SettingButton("重新搜尋歌詞", () =>
-        { if (_current != null) _ = LoadLyricsAsync(_current); }));
+        lyrRow.Children.Add(SettingButton("重新搜尋歌詞", ResearchCurrentLyrics));
         lyrRow.Children.Add(SettingButton("清除歌詞快取", ClearLyricsCache));
         lyrics.Children.Add(lyrRow);
         _lyricsOffsetLabel = new TextBlock
@@ -368,11 +417,12 @@ public partial class MainWindow
         appearance.Children.Add(SettingSlider("bgBlur", "背景模糊", 0, 60, 24, "px"));
         appearance.Children.Add(SettingText("accentColor", "主色（#RRGGBB，留空跟主題）"));
         appearance.Children.Add(CoverAccentSettingCheck());
+        appearance.Children.Add(SettingCheck("animatedBg", "動態背景（漸變光暈慢慢漂移）", def: true));
         appearance.Children.Add(SettingCheck("frostedGlass", "磨砂玻璃"));
         appearance.Children.Add(SettingCheck("spectrum", "頻譜顯示"));
         appearance.Children.Add(SettingCheck("coverRotate", "封面旋轉"));
         appearance.Children.Add(SettingCheck("searchCentered", "搜尋欄置中"));
-        appearance.Children.Add(SettingText("uiFont", "字體（留空跟預設）"));
+        appearance.Children.Add(SettingText("uiFont", "字體（留空跟預設，ui_V2 不變）", "", ApplyFontFamily));
         appearance.Children.Add(SettingText("windowMaterial", "窗口材質（none／mica／acrylic）", "none"));
 
         // 音訊（輸出裝置/無縫/正常化/淡入淡出/EQ 滑桿喺 XAML 卡入面）
@@ -396,7 +446,8 @@ public partial class MainWindow
         discord.Children.Add(SettingCheck("discordShowTime", "顯示時間", def: true));
         discord.Children.Add(SettingText("discordClientId", "自訂 Client ID（留空用內置）"));
         discord.Children.Add(SettingText("discordAssetKey", "圖片 Asset Key"));
-        discord.Children.Add(SettingText("discordBadge", "徽章文字"));
+        discord.Children.Add(SettingText("discordBadge",
+            "徽章（none／app／playing，或 Asset Key）", "none"));
 
         // 效能
         performance.Children.Add(SettingCheck("animations", "界面動畫", def: true));
@@ -412,102 +463,11 @@ public partial class MainWindow
         ShowSettingsCategory(_settingsCat);
     }
 
-    // ---------- 左欄播放清單（照舊版：圖示＋名稱＋數量） ----------
-    // BuildPlaylistNav（其他檔）砌 collage 行；呢度喺 LayoutUpdated
-    // 即場換成藍色清單圓角方塊圖示行，保住原本 Click/Tag 唔郁。
-    // 兩個 UI 共用同一側欄，所以兩邊都係呢個樣。
-    private bool _restylingPlaylist;
-
+    // ---------- 左欄播放清單 ----------
+    // 行本身由 BuildPlaylistNav 經 MakeSidebarRow 統一砌（讚好第一行）；
+    // 呢度只喺版面更新時同步選中底色，唔再即場換樣。
     private void PlaylistAddButton_Click(object sender, RoutedEventArgs e)
         => CreatePlaylistPrompt();
 
-    private void RestylePlaylistNav()
-    {
-        if (_restylingPlaylist) return;
-        _restylingPlaylist = true;
-        try
-        {
-            string count = _playlists.Count(p => !p.Name.Contains("讚好"))
-                .ToString("N0");
-            if (PlaylistCountText.Text != count)
-                PlaylistCountText.Text = count;
-            foreach (var child in PlaylistPanel.Children)
-            {
-                if (child is not Button btn) continue;
-                string name;
-                int songs;
-                if (btn.Tag is ValueTuple<string, string, List<string>> pl)
-                { name = pl.Item2; songs = pl.Item3.Count; }
-                else continue;
-                if ((btn.Content as Grid)?.Tag as string == "plIconRow")
-                {
-                    // 已換樣：只更新選中底色
-                    if (_navTitle == name)
-                        btn.SetResourceReference(Button.BackgroundProperty, "SelectedBrush");
-                    else btn.Background = Brushes.Transparent;
-                    continue;
-                }
-                var grid = new Grid { Tag = "plIconRow" };
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
-                grid.ColumnDefinitions.Add(new ColumnDefinition());
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var iconBg = new LinearGradientBrush
-                { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-                iconBg.GradientStops.Add(new GradientStop(
-                    (Color)ColorConverter.ConvertFromString("#245EDB"), 0));
-                iconBg.GradientStops.Add(new GradientStop(
-                    (Color)ColorConverter.ConvertFromString("#5B8CFF"), 0.55));
-                iconBg.GradientStops.Add(new GradientStop(
-                    (Color)ColorConverter.ConvertFromString("#7EC8FF"), 1));
-                iconBg.Freeze();
-                var icon = new Border
-                {
-                    Width = 34, Height = 34, CornerRadius = new CornerRadius(9),
-                    Background = iconBg,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    Child = new System.Windows.Shapes.Path
-                    {
-                        Data = Geometry.Parse(
-                            "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"),
-                        Stroke = Brushes.White, StrokeThickness = 2.4,
-                        StrokeStartLineCap = PenLineCap.Round,
-                        Width = 17, Height = 17, Stretch = Stretch.Uniform,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    },
-                };
-                grid.Children.Add(icon);
-                var nameText = new TextBlock
-                {
-                    Text = name, FontSize = 14, FontWeight = FontWeights.SemiBold,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                };
-                nameText.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
-                Grid.SetColumn(nameText, 1);
-                grid.Children.Add(nameText);
-                var countText = new TextBlock
-                {
-                    Text = $"{songs:N0} 首", FontSize = 12,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(8, 0, 2, 0),
-                };
-                countText.SetResourceReference(TextBlock.ForegroundProperty, "FaintBrush");
-                Grid.SetColumn(countText, 2);
-                grid.Children.Add(countText);
-                btn.Content = grid;
-                btn.Height = 44; // 舊版 side-item min-height 44
-                btn.Padding = new Thickness(6, 0, 6, 0);
-                btn.Margin = new Thickness(0, 0, 0, 2);
-                btn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                if (_navTitle == name)
-                    btn.SetResourceReference(Button.BackgroundProperty, "SelectedBrush");
-                else btn.Background = Brushes.Transparent;
-                btn.Click += (_, _) =>
-                    Dispatcher.BeginInvoke(new Action(RestylePlaylistNav));
-            }
-        }
-        finally { _restylingPlaylist = false; }
-    }
+    private void RestylePlaylistNav() => RefreshSidebarSelection();
 }

@@ -39,7 +39,7 @@ public partial class MainWindow
         double fromW = ViewToggleIndicator.ActualWidth > 0
             ? ViewToggleIndicator.ActualWidth : width;
         var start = DateTime.UtcNow;
-        const double ms = 340;
+        const double ms = 240; // 柔和滑動，唔突出
         EventHandler? handler = null;
         handler = (_, _) =>
         {
@@ -51,12 +51,10 @@ public partial class MainWindow
                 ViewToggleIndicator.Width = width;
                 return;
             }
-            double e = EaseSpring(t);
+            // 純 ease-out：冇過衝、冇拉伸，膠囊平滑移過去就夠
+            double e = 1 - Math.Pow(1 - t, 3);
             ViewToggleIndicatorTransform.X = fromX + (x - fromX) * e;
-            // 寬度跟張力曲線拉伸，滑動時有拉長感
-            double stretch = 1 + Math.Sin(t * Math.PI) * 0.12;
-            ViewToggleIndicator.Width =
-                (fromW + (width - fromW) * EaseTension(t)) * stretch;
+            ViewToggleIndicator.Width = fromW + (width - fromW) * e;
         };
         CompositionTarget.Rendering += handler;
     }

@@ -24,7 +24,9 @@ public sealed class Track : INotifyPropertyChanged
     public bool IsMissing { get; init; }
     public string SearchText { get; init; } = "";
     public string? CoverPath { get; init; }
-    public string? PinnedCover { get; init; }
+    // settable：釘選封面要即時套用到現有 Track（舊版 init-only，
+    // PinCoverFor 淨存設定冇人讀，釘咗等於冇釘）。
+    public string? PinnedCover { get; set; }
     public string? LyricsText { get; init; }
     public double? LyricsOffset { get; init; }
 
@@ -95,6 +97,18 @@ public sealed class Track : INotifyPropertyChanged
             if (_isCurrent == value) return;
             _isCurrent = value;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsCurrent)));
+        }
+    }
+
+    private bool _isPlayingNow;
+    public bool IsPlayingNow
+    {
+        get => _isPlayingNow;
+        set
+        {
+            if (_isPlayingNow == value) return;
+            _isPlayingNow = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsPlayingNow)));
         }
     }
 
@@ -246,6 +260,7 @@ public partial class MainWindow : Window
         InitFrameless();
         InitMotion();
         InitBatch20();
+        InitWiring();
         // 自訂背景/主色重開還原：舊版冇人喺啟動叫 ApplyAppearanceSettings，
         // 存咗都唔套用。要喺 InitUiVersions（Themes.Apply 覆寫主色）同
         // InitBatch20（設定頁建成）之後先套，watcher 負責之後即時變更。
@@ -395,6 +410,8 @@ public partial class MainWindow : Window
         if (loadNote != null && _all.Count == 0)
             StatusText.Text = loadNote;
         StartEmbeddedCueScan();
+        // 自動掃描開關開咗先啟動掃已知資料夾（預設關，跟舊版）。
+        _ = AutoScanKnownFoldersAsync();
     }
 
     private static (List<Track>, List<(string Id, string Name, List<string> Paths)>)
@@ -622,23 +639,14 @@ public partial class MainWindow : Window
                     Math.Max(-1, WaveOut.DeviceCount - 1)),
             };
             _output.Volume = (float)(VolumeSlider.Value / 100.0);
-            // 音訊鏈：解碼 -> 正常化 -> EQ -> 輸出，設定即時生效
-            ISampleProvider chain = _reader.ToSampleProvider();
-            var fxFront = new AudioFxFrontEnd(chain)
-            {
-                Speed = Math.Clamp(AppSettings.GetDouble("playSpeed", 1.0), 0.5, 2.0),
-                PitchSemitones = AppSettings.GetDouble("pitchSemitones", 0),
-                SkipTrailingSilenceEnabled = AppSettings.Get("skipSilence") == "1",
-            };
-            _norm = new NormalizeSampleProvider(fxFront, AudioSettings.Normalize);
-            _eq = new EqSampleProvider(_norm, AudioSettings.EqGains(), AudioSettings.EqEnabled);
-            var fxBack = new AudioFxBackEnd(_eq)
-            {
-                ReverbWet = AppSettings.GetDouble("reverbMix", 0) / 100.0,
-                ReverbEnabled = AppSettings.GetDouble("reverbMix", 0) > 0,
-                LimiterEnabled = AppSettings.Get("preventClipping") != "0",
-            };
-            _output.Init(new TapSampleProvider(fxBack));
+            // 音訊鏈三條路共用 BuildAudioChain（Wiring.cs）
+            var built = BuildAudioChain(_reader.ToSampleProvider(), startSecs);
+            _fxFront = built.Front;
+            _norm = built.Norm;
+            _eq = built.Eq;
+            _fxBack = built.Back;
+            _chainHead = built.Head;
+            _output.Init(_chainHead);
             _output.PlaybackStopped += Output_PlaybackStopped;
             _manualStop = false;
             if (autoplay) _output.Play();
@@ -656,9 +664,11 @@ public partial class MainWindow : Window
     // 管線已就緒（_reader/_output 已換入）之後嘅 UI 更新，同步/背景共用。
     private void FinishStartPlayback(Track track, bool autoplay, bool sameTrack)
     {
-        if (_current != null && _current != track) _current.IsCurrent = false;
+        if (_current != null && _current != track)
+        { _current.IsCurrent = false; _current.IsPlayingNow = false; }
         _current = track;
         _current.IsCurrent = true;
+        _current.IsPlayingNow = autoplay;
         NowTitleText.Text = track.Title;
         NowArtistText.Text = track.Subtitle;
         NowCoverImage.Source = track.CoverThumb;
@@ -675,6 +685,8 @@ public partial class MainWindow : Window
             _activeLyricIndex = -1; // 歌詞唔重載，timer 會由頭高亮
         }
         SyncPlayState(autoplay);
+        if (_fxFront != null)
+            ScheduleTrailingSilenceScan(track, _fxFront);
         UpdateFormatPill();
         if (!sameTrack) RefreshQueuePanel();
         UpdateIntegrations(trackChanged: !sameTrack);
@@ -697,14 +709,14 @@ public partial class MainWindow : Window
         float volume = (float)(VolumeSlider.Value / 100.0);
         int device = Math.Clamp(AudioSettings.OutputDevice, -1,
             Math.Max(-1, WaveOut.DeviceCount - 1));
-        bool normalize = AudioSettings.Normalize;
-        bool eqEnabled = AudioSettings.EqEnabled;
-        double[] eqGains = AudioSettings.EqGains();
         WaveStream? reader = null;
         string route = "";
         WaveOutEvent? output = null;
         NormalizeSampleProvider? norm = null;
         EqSampleProvider? eq = null;
+        AudioFxFrontEnd? fxFront = null;
+        AudioFxBackEnd? fxBack = null;
+        ISampleProvider? chainHead = null;
         Exception? error = null;
         await System.Threading.Tasks.Task.Run(() =>
         {
@@ -714,10 +726,16 @@ public partial class MainWindow : Window
                     out route);
                 output = new WaveOutEvent { DesiredLatency = 100, DeviceNumber = device };
                 output.Volume = volume;
-                ISampleProvider chain = reader.ToSampleProvider();
-                norm = new NormalizeSampleProvider(chain, normalize);
-                eq = new EqSampleProvider(norm, eqGains, eqEnabled);
-                output.Init(new TapSampleProvider(eq)); // 預緩衝讀取亦喺背景
+                // 同同步路同一條鏈：舊版呢度冇 AudioFx，變速/移調/
+                // 混響/防削波/略過靜音平時播歌全部唔生效。
+                var built = BuildAudioChain(
+                    reader.ToSampleProvider(), startSecs);
+                fxFront = built.Front;
+                norm = built.Norm;
+                eq = built.Eq;
+                fxBack = built.Back;
+                chainHead = built.Head;
+                output.Init(chainHead); // 預緩衝讀取亦喺背景
             }
             catch (Exception ex) { error = ex; }
         });
@@ -747,6 +765,9 @@ public partial class MainWindow : Window
         _output = output;
         _norm = norm;
         _eq = eq;
+        _fxFront = fxFront;
+        _fxBack = fxBack;
+        _chainHead = chainHead;
         _manualStop = false;
         // 預備期間改過嘅音量/EQ/正常化即刻套用返
         _output.Volume = (float)(VolumeSlider.Value / 100.0);
@@ -852,7 +873,11 @@ endlessNewRound = false;
             idx++;
             if (idx >= order.Count)
             {
-                if (_repeatMode == 0 && auto) return null;
+                // loopListAtEnd：清單播完自動由頭播（設定頁開關，
+                // 舊版冇消費端）。唔開就跟循環模式：關=停。
+                if (_repeatMode == 0 && auto
+                    && AppSettings.Get("loopListAtEnd") != "1")
+                    return null;
                 idx = 0; // 全部循環行完由頭同一序列；手動下一首到尾都返頭
             }
             if (order[idx].IsMissing) continue;
@@ -1032,6 +1057,22 @@ endlessNewRound = false;
         foreach (string p in _likedAdded)
             if (!_likedOrder.Contains(p, StringComparer.OrdinalIgnoreCase))
                 _likedOrder.Add(p);
+        // 拖動排過嘅讚好次序（liked-order.txt）優先，冇記錄嘅排尾。
+        var savedOrder = ReadPathFile("liked-order.txt");
+        if (savedOrder.Count > 0)
+        {
+            var rank = new Dictionary<string, int>(
+                StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < savedOrder.Count; i++)
+                rank.TryAdd(savedOrder[i], i);
+            _likedOrder = _likedOrder
+                .Select((p, i) => (p, i))
+                .OrderBy(x => rank.TryGetValue(x.p, out int r)
+                    ? r : int.MaxValue)
+                .ThenBy(x => x.i)
+                .Select(x => x.p)
+                .ToList();
+        }
         var likedSet = new HashSet<string>(_likedOrder, StringComparer.OrdinalIgnoreCase);
         foreach (var t in _all) t.IsLiked = likedSet.Contains(t.Path);
         UpdateNowHeart();
@@ -1054,6 +1095,7 @@ endlessNewRound = false;
         // 背景寫，唔喺 UI 線程同步寫檔
         string[] added = _likedAdded.ToArray();
         string[] removed = _likedRemoved.ToArray();
+        string[] order = _likedOrder.ToArray();
         _ = System.Threading.Tasks.Task.Run(() =>
         {
             try
@@ -1061,6 +1103,7 @@ endlessNewRound = false;
                 Directory.CreateDirectory(NativeDataDir);
                 File.WriteAllLines(Path.Combine(NativeDataDir, "liked-added.txt"), added);
                 File.WriteAllLines(Path.Combine(NativeDataDir, "liked-removed.txt"), removed);
+                File.WriteAllLines(Path.Combine(NativeDataDir, "liked-order.txt"), order);
             }
             catch { }
         });
@@ -1084,7 +1127,8 @@ endlessNewRound = false;
                 _likedOrder.Add(track.Path);
         }
         SaveLikedFiles();
-        LikedCountText.Text = _likedOrder.Count.ToString("N0");
+        if (_likedCountText != null)
+            _likedCountText.Text = _likedOrder.Count.ToString("N0");
         UpdateNowHeart();
         if (_navTitle == "讚好過的歌曲")
         {
@@ -1125,10 +1169,23 @@ endlessNewRound = false;
 
 
     // 右鍵歌行：狀態列顯示封面來源/失敗原因，方便截圖診斷。
+    // 同時記低右鍵嗰首做選單目標：舊版選單用 SelectedItem，
+    // 右鍵未選中嘅行會對另一首歌操作（移除/釘封面中錯歌）。
+    internal Track? _contextTrack;
+
     private void TrackList_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is FrameworkElement fe && fe.DataContext is Track t)
         {
+            _contextTrack = t;
+            // 右鍵嗰行唔喺選取入面就選佢（跟正常軟件行為）；
+            // 已多選就保留多選，選單對成批操作。
+            if (sender == TrackList
+                && !TrackList.SelectedItems.Contains(t))
+            {
+                TrackList.SelectedItems.Clear();
+                TrackList.SelectedItem = t;
+            }
             StatusText.Text = $"{t.Title}：{t.CoverDiag}";
             ClearCoverNegative(t); // 右鍵即重試，唔受負快取擋
             _ = EnsureCoverAsync(t);
@@ -1226,7 +1283,14 @@ endlessNewRound = false;
         // 標記 dirty，開面板嗰陣 SetRightPanel 會 refresh。
         if (!(_fullscreen && _fsPane == "queue") && !(_uiVersion == 2 && _xpNowTab)) { _queueDirty = true; return; }
         _queueDirty = false;
-        var order = ActiveOrder();
+        // 手動佇列排最前顯示（實際下一首就係佢哋）；舊版加入佇列
+        // 之後面板完全唔顯示，用戶唔知加咗去邊。
+        var active = ActiveOrder();
+        var order = _manualQueue.Count == 0
+            ? active
+            : _manualQueue.Distinct()
+                .Concat(active.Where(t => !_manualQueue.Contains(t)))
+                .ToList();
         bool same = _queueItems.Count == order.Count;
         if (same)
             for (int i = 0; i < order.Count; i++)
@@ -1261,11 +1325,14 @@ endlessNewRound = false;
             if (currentItem != null) currentItem.IsCurrent = true;
             _queueCurrentItem = currentItem;
         }
-        QueueModeText.Text = FsQueueModeText.Text = _repeatMode == 2
-            ? "單首循環中"
-            : _shuffle && _repeatMode == 1 ? "隨機佇列（全部循環）"
-            : _shuffle ? "隨機預覽：下一首重新抽取"
-            : "清單佇列";
+        QueueModeText.Text = FsQueueModeText.Text =
+            (_manualQueue.Count > 0
+                ? $"手動佇列 {_manualQueue.Count} 首優先 · " : "")
+            + (_repeatMode == 2
+                ? "單首循環中"
+                : _shuffle && _repeatMode == 1 ? "隨機佇列（全部循環）"
+                : _shuffle ? "隨機預覽：下一首重新抽取"
+                : "清單佇列");
         if (_fullscreen && _fsPane == "queue" && currentItem != null && scrollToCurrent)
         {
             // 只捲面板本身，唔郁主清單；每次切歌都 ScrollIntoView
@@ -1288,8 +1355,11 @@ endlessNewRound = false;
     private void SyncPlayState(bool playing)
     {
         IsPlayingState = playing;
+        if (_current != null) _current.IsPlayingNow = playing;
         PlayIcon.Visibility = playing ? Visibility.Collapsed : Visibility.Visible;
         PauseIcon.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
+        UpdateKeepScreenOn();
+        UpdateCoverRotation();
     }
 
     private void PlayButton_Click(object sender, RoutedEventArgs e)
@@ -1543,6 +1613,8 @@ endlessNewRound = false;
     {
         if (_output != null) _output.Volume = (float)(e.NewValue / 100.0);
         if (_volumeReady) AppSettings.SetDouble("volume", e.NewValue);
+        // 拖到 0 圖示變靜音樣；InitializeComponent 期間掣未砌好要守。
+        if (MuteButton != null) UpdateMuteIcon();
     }
 
     // 跳轉：原地 seek，唔重建管線、唔解碼丟棄（beta1.13）。
@@ -1567,7 +1639,11 @@ endlessNewRound = false;
                 _output.Stop();
                 route = AudioReaders.SeekInPlace(_reader, targetSecs);
                 _lastSeekRoute = route;
-                _output.Init(new TapSampleProvider(_eq!));
+                // 用返成條鏈重 Init：舊版淨包 EQ，seek 完混響/
+                // limiter/變速即刻冇咗。Fx 狀態 reset 免舊尾巴。
+                _fxFront?.Reset(targetSecs);
+                _fxBack?.Reset();
+                _output.Init(_chainHead ?? new TapSampleProvider(_eq!));
                 _manualStop = false;
                 if (wasPlaying) _output.Play();
             }
@@ -1600,59 +1676,52 @@ endlessNewRound = false;
 
     // ---------- 側欄導覽 / 主題 / 更新 ----------
 
+    // 左欄播放清單區（照舊版）：「讚好過的歌曲」永遠第一行，
+    // 之後逐個自訂清單（四格封面拼貼；空清單用藍色清單圖示）。
+    // 所有行經 MakeSidebarRow 統一格線，圖示貼齊對齊。
     private void BuildPlaylistNav()
     {
         AllCountText.Text = _all.Count.ToString("N0");
-        LikedCountText.Text = _likedOrder.Count.ToString("N0");
         PlaylistPanel.Children.Clear();
+        PlaylistPanel.Children.Add(MakeSidebarRow(
+            LikedSidebarIcon(), "讚好過的歌曲",
+            _likedOrder.Count.ToString("N0"),
+            _navKind == "liked",
+            () =>
+            {
+                ClearAlbumNavSelection();
+                _artistView = false;
+                SetNavKind("讚好過的歌曲",
+                    new List<string>(_likedOrder), "liked");
+                if (_uiVersion == 2) SetXpTab(false, "library");
+            },
+            out _likedCountText));
+        if (_byPath == null)
+        {
+            _byPath = new Dictionary<string, Track>(
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var t in _all) _byPath.TryAdd(t.Path, t);
+        }
         foreach (var p in _playlists.Where(p => !p.Name.Contains("讚好")))
         {
-            var btn = new Button
-            {
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(6, 4, 6, 4),
-                Height = 52,
-                Margin = new Thickness(0, 0, 0, 2),
-                Tag = p,
-            };
-            // 舊版 playlist 四格封面拼貼 + 名 + 首數
-            if (_byPath == null)
-            {
-                _byPath = new Dictionary<string, Track>(
-                    StringComparer.OrdinalIgnoreCase);
-                foreach (var t in _all) _byPath.TryAdd(t.Path, t);
-            }
             var plTracks = p.Paths
                 .Select(path => _byPath.TryGetValue(path, out var t) ? t : null)
-                .Where(t => t != null).Cast<Track>();
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition
-                { Width = new GridLength(50) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            var collage = BuildCollage(plTracks, 42);
-            collage.HorizontalAlignment = HorizontalAlignment.Left;
-            grid.Children.Add(collage);
-            var texts = new StackPanel
-            {
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            texts.Children.Add(new TextBlock
-            {
-                Text = p.Name, FontSize = 13.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextBrush"),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            });
-            texts.Children.Add(new TextBlock
-            {
-                Text = $"{p.Paths.Count:N0} 首", FontSize = 11.5,
-                Foreground = (System.Windows.Media.Brush)FindResource("FaintBrush"),
-            });
-            Grid.SetColumn(texts, 1);
-            grid.Children.Add(texts);
-            btn.Content = grid;
-            btn.Click += (_, _) => SetNavKind(p.Name, new List<string>(p.Paths), "playlist");
-            PlaylistPanel.Children.Add(btn);
+                .Where(t => t != null).Cast<Track>().ToList();
+            FrameworkElement icon = plTracks.Count > 0
+                ? BuildCollage(plTracks, 34)
+                : EmptyPlaylistIcon();
+            var playlist = p;
+            PlaylistPanel.Children.Add(MakeSidebarRow(
+                icon, playlist.Name,
+                playlist.Paths.Count.ToString("N0"),
+                _navKind == "playlist" && _navTitle == playlist.Name,
+                () =>
+                {
+                    SetNavKind(playlist.Name,
+                        new List<string>(playlist.Paths), "playlist");
+                    if (_uiVersion == 2) SetXpTab(false, "library");
+                },
+                out _));
         }
     }
 

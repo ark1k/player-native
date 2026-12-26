@@ -16,8 +16,18 @@ namespace MusicPlayerNative;
 //       設定後驗證位置，唔生效先退回解碼丟棄保底。
 public static class AudioReaders
 {
+    private static readonly AlacDecodeCache AlacCache = new();
+
     public static WaveStream Create(string path, double startSecs, out string route)
     {
+        // ALAC：MF seek 唔可靠，行解碼快取 WAV（第一次成首解碼，
+        // 呼叫方背景線程；crossfade 同步路第一次播 ALAC 會等解碼）。
+        // 解碼失敗退回 MF 直接播，唔好成首播唔到。
+        if (AlacDecodeCache.IsAlacFile(path))
+        {
+            try { return AlacCache.OpenReader(path, startSecs, out route); }
+            catch { /* 落去 MF 路線 */ }
+        }
         string ext = Path.GetExtension(path).ToLowerInvariant();
         WaveStream reader;
         switch (ext)

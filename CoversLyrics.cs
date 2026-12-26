@@ -15,6 +15,34 @@ public sealed class LyricLine : INotifyPropertyChanged
 {
     public double TimeSecs { get; init; } = -1;
     public string Text { get; init; } = "";
+    // 字體大小跟設定 lyricsFontSize（右面板/全螢幕比例唔同，
+    // 兩組值；設定變更即時更新現有行，唔使重載歌詞）。
+    private double _fontSize = 15;
+    public double FontSize
+    {
+        get => _fontSize;
+        set { if (_fontSize != value) { _fontSize = value; Notify(nameof(FontSize)); } }
+    }
+    private double _lineHeight = 26;
+    public double LineHeight
+    {
+        get => _lineHeight;
+        set { if (_lineHeight != value) { _lineHeight = value; Notify(nameof(LineHeight)); } }
+    }
+    private double _fsFontSize = 22;
+    public double FsFontSize
+    {
+        get => _fsFontSize;
+        set { if (_fsFontSize != value) { _fsFontSize = value; Notify(nameof(FsFontSize)); } }
+    }
+    private double _fsLineHeight = 38;
+    public double FsLineHeight
+    {
+        get => _fsLineHeight;
+        set { if (_fsLineHeight != value) { _fsLineHeight = value; Notify(nameof(FsLineHeight)); } }
+    }
+    private void Notify(string name)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     private bool _isActive;
     public bool IsActive
     {
@@ -63,6 +91,29 @@ public partial class MainWindow
             if (dir != null)
                 lock (_folderImagesCache) _folderImagesCache.Remove(dir);
         }
+    }
+
+    // 釘選/清除釘選後：記憶體快取、負快取、縮圖檔、512 快取
+    // 全部失效，唔係縮圖檔命中會一直返舊圖（釘咗冇反應主因）。
+    internal void InvalidateCoverCaches(Track t)
+    {
+        lock (_coverCache)
+        {
+            _coverCache.Remove(t.Path);
+            string? gk = CoverGroupKey(t);
+            if (gk != null) _groupCoverCache.Remove(gk);
+        }
+        lock (_cover512Cache) _cover512Cache.Remove(t.Path);
+        ClearCoverNegative(t);
+        t.CoverThumb = null;
+        try
+        {
+            string thumbPath = Path.Combine(ThumbDir,
+                Convert.ToHexString(SHA256.HashData(
+                    Encoding.UTF8.GetBytes(t.Path)))[..24] + ".jpg");
+            if (File.Exists(thumbPath)) File.Delete(thumbPath);
+        }
+        catch { /* 刪唔到下次載入會驗證重建 */ }
     }
 
     public int CoverLoadingCount
@@ -693,8 +744,11 @@ public partial class MainWindow
                 if (!string.IsNullOrWhiteSpace(online))
                 {
                     text = online;
-                    _ = System.Threading.Tasks.Task.Run(
-                        () => CacheOnlineLyrics(track, online));
+                    // 線上歌詞快取開關（預設開）：熄咗唔寫中央資料夾，
+                    // 舊版呢度無條件寫，開關得個擺字。
+                    if (AppSettings.Get("lyricsCache") != "0")
+                        _ = System.Threading.Tasks.Task.Run(
+                            () => CacheOnlineLyrics(track, online));
                 }
             }
             catch { /* 線上失敗照顯示找不到 */ }
@@ -707,6 +761,7 @@ public partial class MainWindow
         // 一次過換清單（虛擬化 ListBox），唔逐行 Add 觸發通知；
         // 舊版 ItemsControl 非虛擬化，成首歌詞行全部實體化排版。
         _lyricLines = parsed;
+        ApplyLyricsFontSize();
         LyricsList.ItemsSource = _lyricLines;
             FsLyricsList.ItemsSource = _lyricLines;
         if (_lyricLines.Count > 0) LyricsList.ScrollIntoView(_lyricLines[0]);
@@ -860,8 +915,13 @@ public partial class MainWindow
             // force 或跳過 8 行）唔閃；上一行光暈唔截斷，淡完自己清。
             bool jumped = force || prevIdx < 0 || Math.Abs(idx - prevIdx) > 8;
             if (!jumped) PlayLyricGlow(idx);
-            if (_lyricsVisible) CenterLyricLine(LyricsList, idx);
-            if (_fullscreen) CenterLyricLine(FsLyricsList, idx);
+            // 跟隨捲動開關（預設開）：熄咗唔自動捲，用戶自己捲；
+            // 高亮照跟。舊版冇消費端，熄咗照捲。
+            if (LyricsFollowSetting)
+            {
+                if (_lyricsVisible) CenterLyricLine(LyricsList, idx);
+                if (_fullscreen) CenterLyricLine(FsLyricsList, idx);
+            }
         }
     }
 

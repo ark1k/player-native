@@ -115,16 +115,27 @@ public partial class MainWindow
                 {
                     var known = new HashSet<string>(_all.Select(t => t.Path),
                         StringComparer.OrdinalIgnoreCase);
+                    var byPath = new Dictionary<string, Track>(
+                        StringComparer.OrdinalIgnoreCase);
+                    foreach (var t in _all) byPath.TryAdd(t.Path, t);
                     foreach (var el in tracksEl.EnumerateArray())
                     {
                         string path = el.TryGetProperty("Path", out var pv)
                             ? pv.GetString() ?? "" : "";
                         if (path.Length == 0) continue;
                         snapshotOrder.Add(path);
-                        if (known.Contains(path)
-                            || _removedPaths.Contains(path)) continue;
                         string S(string n) => el.TryGetProperty(n, out var v) &&
                             v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+                        if (known.Contains(path))
+                        {
+                            // DB 已有嗰首：原生釘選封面要蓋上去，唔係
+                            // 釘完重開就唔見（舊版成首跳過）。
+                            if (byPath.TryGetValue(path, out var existing)
+                                && S("PinnedCover") is { Length: > 0 } pinned)
+                                existing.PinnedCover = pinned;
+                            continue;
+                        }
+                        if (_removedPaths.Contains(path)) continue;
                         double D(string n) => el.TryGetProperty(n, out var v) &&
                             v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
                         double? Dn(string n) => el.TryGetProperty(n, out var v) &&
@@ -208,6 +219,15 @@ public partial class MainWindow
         }
         catch { /* 同上：壞檔唔阻開程式 */ }
         _byPath = null;
+        // 舊版釘選淨存設定 "pinned:<path>" 冇人讀：補讀返做後備，
+        // 之前釘過嘅封面唔使重新釘。
+        foreach (var t in _all)
+        {
+            if (!string.IsNullOrEmpty(t.PinnedCover)) continue;
+            string? pinned = AppSettings.Get("pinned:" + t.Path);
+            if (!string.IsNullOrWhiteSpace(pinned) && File.Exists(pinned))
+                t.PinnedCover = pinned;
+        }
     }
 
     // CUE 四開關消費端（設定頁 Batch20 存 key，呢度同 MainWindow 讀）：
@@ -337,17 +357,16 @@ public partial class MainWindow
         var dlg = new OpenFolderDialog { Title = "加入資料夾" };
         if (dlg.ShowDialog() == true)
         {
-            AppSettings.Set("scanFolder", dlg.FolderName);
+            RememberScanFolder(dlg.FolderName);
             await AddPathsToLibraryAsync(new[] { dlg.FolderName });
         }
     }
 
     private async System.Threading.Tasks.Task RefreshLibraryAsync()
     {
-        string? folder = AppSettings.Get("scanFolder");
-        if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
-            await AddPathsToLibraryAsync(new[] { folder },
-                respectRemoved: true);
+        // 自動掃描開關（預設關）開咗先掃已知資料夾；舊版無條件掃，
+        // 關閉狀態下重新整理都會自動加新歌，違反舊版預設行為。
+        await AutoScanKnownFoldersAsync();
         // 重新整理即跟 CUE 變化：新放低嘅 .cue 拆舊整檔、開關變化套用。
         if (ApplyCueLibraryTransforms()) SaveNativeLibrary();
         ApplySavedSortMode();
@@ -678,7 +697,7 @@ public partial class MainWindow
         {
             if (dlg.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
                 File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(
-                    new { pl.Name, pl.Paths }));
+                    new { pl.Name, pl.Paths, Cover = PlaylistCoverPath(pl.Id) }));
             else
                 File.WriteAllLines(dlg.FileName,
                     new[] { "#EXTM3U" }.Concat(
@@ -697,6 +716,7 @@ public partial class MainWindow
         };
         if (dlg.ShowDialog() != true) return;
         string name = Path.GetFileNameWithoutExtension(dlg.FileName);
+        string? importedCover = null;
         List<string> paths;
         try
         {
@@ -714,6 +734,7 @@ public partial class MainWindow
                     && v.ValueKind == JsonValueKind.String
                         ? v.GetString() : null;
                 name = JsonName("Name") ?? JsonName("name") ?? name;
+                importedCover = JsonName("Cover") ?? JsonName("cover");
                 JsonElement arr = default;
                 foreach (string key in new[] { "Paths", "paths", "tracks" })
                     if (root.ValueKind == JsonValueKind.Object
@@ -773,13 +794,22 @@ public partial class MainWindow
             if (subs.Count > 0) expanded.AddRange(subs);
             else expanded.Add(p); // 檔案唔喺度都保留引用，搵返檔即有效
         }
-        _playlists.Add((Guid.NewGuid().ToString("N"), name, expanded));
+        string newId = Guid.NewGuid().ToString("N");
+        _playlists.Add((newId, name, expanded));
+        if (!string.IsNullOrWhiteSpace(importedCover)
+            && File.Exists(importedCover))
+            AppSettings.Set("plCover:" + newId, importedCover);
         bool ok = SaveNativePlaylists();
         BuildPlaylistNav();
         ReportSaveResult(ok, $"已匯入「{name}」（{expanded.Count} 首）");
     }
 
     // ---------- 封面釘選 ----------
+    // 舊版斷點：淨存 AppSettings "pinned:<path>"，冇任何讀取端，
+    // Track.PinnedCover 又係 init-only 改唔到；縮圖快取檔案命中
+    // 仲會返舊圖。而家：寫入 Track + 存原生音樂庫（重開 overlay
+    // 蓋返 DB 嗰首，見 MergeNativeLibrary）+ 清縮圖/記憶體/負快取
+    // + 目前歌即刻重載大封面。
     private void PinCoverFor(Track t)
     {
         var dlg = new OpenFileDialog
@@ -787,17 +817,49 @@ public partial class MainWindow
             Title = "釘選封面", Filter = "圖片|*.jpg;*.jpeg;*.png;*.webp;*.bmp",
         };
         if (dlg.ShowDialog() != true) return;
-        string dir = Path.Combine(NativeDataDir, "pinned");
-        Directory.CreateDirectory(dir);
-        string dest = Path.Combine(dir,
-            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(t.Path)))[..16] +
-            Path.GetExtension(dlg.FileName));
-        File.Copy(dlg.FileName, dest, overwrite: true);
-        AppSettings.Set("pinned:" + t.Path, dest);
-        t.CoverThumb = null;
-        StatusText.Text = $"已釘選封面：{t.Title}";
-        ApplyFilter();
+        try
+        {
+            string dir = Path.Combine(NativeDataDir, "pinned");
+            Directory.CreateDirectory(dir);
+            string dest = Path.Combine(dir,
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(t.Path)))[..16] +
+                Path.GetExtension(dlg.FileName));
+            File.Copy(dlg.FileName, dest, overwrite: true);
+            t.PinnedCover = dest;
+            AppSettings.Set("pinned:" + t.Path, dest);
+            InvalidateCoverCaches(t);
+            bool ok = SaveNativeLibrary();
+            _ = EnsureCoverAsync(t);
+            if (_current == t)
+            {
+                _largeCoverTrack = null;
+                SyncNowPlayingPanel(animate: false);
+            }
+            ReportSaveResult(ok, $"已釘選封面：{t.Title}");
+        }
+        catch (Exception ex) { StatusText.Text = $"釘選封面失敗：{ex.Message}"; }
+    }
+
+    private void UnpinCoverFor(Track t)
+    {
+        if (string.IsNullOrEmpty(t.PinnedCover)
+            && string.IsNullOrEmpty(AppSettings.Get("pinned:" + t.Path)))
+        {
+            StatusText.Text = $"「{t.Title}」未有釘選封面";
+            return;
+        }
+        t.PinnedCover = null;
+        AppSettings.Set("pinned:" + t.Path, "");
+        InvalidateCoverCaches(t);
+        bool ok = SaveNativeLibrary();
+        _ = EnsureCoverAsync(t);
+        if (_current == t)
+        {
+            _largeCoverTrack = null;
+            SyncNowPlayingPanel(animate: false);
+        }
+        ReportSaveResult(ok, $"已清除釘選封面：{t.Title}");
     }
 
     // ---------- 歌詞（真接線 LyricsExtra，中央歌詞資料夾） ----------
@@ -989,10 +1051,14 @@ public partial class MainWindow
             || (settings.Mode == BackgroundMode.SolidColor
                 && Appearance.TryParseColor(
                     settings.BackgroundColorHex, out _));
-        ApplyPanelTranslucency(customBg);
+        // 磨砂玻璃：面板半透明透出背景（WPF 冇 backdrop-filter，
+        // 背景層本身已模糊，效果接近；冇自訂背景嗰陣透出主題底）。
+        ApplyPanelTranslucency(customBg || FrostedGlassEnabled);
         double scale = Math.Clamp(AppSettings.GetDouble("uiScale", 1.0), 0.8, 1.4);
         FontSize = 14 * scale;
+        ApplyAppearanceExtras();
         RefreshPlayerAccent();
+        RefreshOverhaulBackground();
     }
 
     // 背景層喺 RootGrid 最底，主清單區透明透到；側欄/底欄/歌詞/佇列/
@@ -1092,10 +1158,36 @@ public partial class MainWindow
             case "accentColor":
             case "appIcon":
             case "uiScale":
+            case "animatedBg":
+            case "animations":
             case "windowMaterial":
+            case "uiFont":
+            case "searchCentered":
+            case "frostedGlass":
+            case "spectrum":
+            case "coverRotate":
             case "theme": // 轉主題會覆寫自訂主色，套返一次
                 Debounce(ref _appearanceDebounce, 200,
                     ApplyAppearanceSettings);
+                break;
+            case "playSpeed":
+            case "keepPitch":
+            case "pitchSemitones":
+            case "reverbMix":
+            case "preventClipping":
+            case "skipSilence":
+                ApplyLiveAudioFx();
+                break;
+            case "keepScreenOn":
+                UpdateKeepScreenOn();
+                break;
+            case "lyricsFontSize":
+                ApplyLyricsFontSize();
+                break;
+            case "autoScanFolders":
+                // 啱啱開即刻掃一次，唔使等重開/重新整理。
+                if (AppSettings.Get("autoScanFolders") == "1")
+                    _ = AutoScanKnownFoldersAsync();
                 break;
             case "discordLine1":
             case "discordLine2":
@@ -1105,6 +1197,8 @@ public partial class MainWindow
             case "discordShowTime":
             case "discordClientId": // 改 ID 要重連，Discord.cs 處理
             case "discordAssetKey":
+            case "discordBadge":
+            case "discordAppName":
             case "discordEnabled":
             case "discordShowPaused":
             case "discordUploadCover":
