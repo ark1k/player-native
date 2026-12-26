@@ -309,8 +309,8 @@ public partial class MainWindow : Window
         }
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.4"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.4";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.5"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.5";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -647,11 +647,18 @@ public partial class MainWindow : Window
         menu.IsOpen = true;
     }
 
+    private bool _updateChecking;
+
     private async void UpdateButton_Click(object sender, RoutedEventArgs e)
         => await CheckForUpdatesAsync(manual: true);
 
+    // 靜默更新：背景檢查+下載，下載完唔問、自動重開套用（用戶揀即刻重開）。
+    // 防 loop：重開前記低試過邊個版本同時間；如果更新失敗、重開後仲係舊版，
+    // 24 小時內唔再自動試同一版本（手動撳檢查更新先再試），唔會無限重開。
     private async System.Threading.Tasks.Task CheckForUpdatesAsync(bool manual)
     {
+        if (_updateChecking) return;
+        _updateChecking = true;
         try
         {
             var mgr = new UpdateManager(new GithubSource(
@@ -668,19 +675,34 @@ public partial class MainWindow : Window
                 if (manual) UpdateStatusText.Text = "已是最新版本";
                 return;
             }
-            UpdateStatusText.Text = $"下載更新 {update.TargetFullRelease.Version} 中…";
+            string target = update.TargetFullRelease.Version.ToString();
+            if (!manual
+                && AppSettings.Get("updateAttemptedVersion") == target
+                && DateTime.TryParse(AppSettings.Get("updateAttemptedAt"),
+                       System.Globalization.CultureInfo.InvariantCulture,
+                       System.Globalization.DateTimeStyles.RoundtripKind, out DateTime attemptedAt)
+                && DateTime.UtcNow - attemptedAt < TimeSpan.FromHours(24))
+            {
+                // 之前試過呢個版本但未成功套用，唔好自動再重開 loop
+                return;
+            }
+            UpdateStatusText.Text = $"下載更新 {target} 中…";
             await mgr.DownloadUpdatesAsync(update);
-            UpdateStatusText.Text = "更新已下載，重開程式後套用";
-            var answer = MessageBox.Show(
-                $"新版本 {update.TargetFullRelease.Version} 已下載，現在重開套用？",
-                "Music Player Native", MessageBoxButton.YesNo, MessageBoxImage.Information);
-            if (answer == MessageBoxResult.Yes)
-                mgr.ApplyUpdatesAndRestart(update);
+            UpdateStatusText.Text = $"更新 {target} 已下載，正在重開套用…";
+            AppSettings.Set("updateAttemptedVersion", target);
+            AppSettings.Set("updateAttemptedAt",
+                DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
+            SaveWindowBounds(); // 重開前存低視窗大細/位置（音量/主題已即時存）
+            mgr.ApplyUpdatesAndRestart(update);
         }
         catch
         {
             // 更新失敗唔彈錯誤阻使用
             if (manual) UpdateStatusText.Text = "檢查更新失敗，稍後再試";
+        }
+        finally
+        {
+            _updateChecking = false;
         }
     }
 }
