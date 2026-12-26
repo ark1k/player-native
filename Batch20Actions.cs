@@ -1181,7 +1181,6 @@ public partial class MainWindow
             case "uiFont":
             case "searchCentered":
             case "frostedGlass":
-            case "spectrum":
             case "coverRotate":
             case "theme": // 轉主題會覆寫自訂主色，套返一次
                 Debounce(ref _appearanceDebounce, 200,
@@ -1251,6 +1250,8 @@ public partial class MainWindow
             case "spectrum":
                 // 頻譜喺右面板，開咗但面板收起會以為冇反應，
                 // 開嗰陣順手展開右面板俾用戶睇到。
+                Debounce(ref _appearanceDebounce, 200,
+                    ApplyAppearanceSettings);
                 if (AppSettings.Get("spectrum") == "1" && !_lyricsVisible
                     && _uiVersion == 1)
                     SetRightPanel("lyrics");
