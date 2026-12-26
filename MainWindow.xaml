@@ -23,6 +23,7 @@
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition Height="40"/>
+            <RowDefinition Height="0" x:Name="XpChromeRow"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -53,8 +54,57 @@
             </Grid>
         </Border>
 
+        <!-- ui_V2 XP/WMP9：選單列＋音樂庫/正在播放分頁（照舊版） -->
+        <Border x:Name="XpChromeBar" Grid.Column="0" Grid.ColumnSpan="4" Grid.Row="1"
+                Visibility="Collapsed" BorderBrush="#7D95B2" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <Border DockPanel.Dock="Top" Height="30" Background="#ECE9D8">
+                    <Menu x:Name="XpMenu" Background="Transparent" Foreground="#111111"
+                          FontFamily="Tahoma, Microsoft JhengHei UI" FontSize="12" Padding="6,2">
+                        <MenuItem Header="檔案">
+                            <MenuItem Header="加入歌曲…" Click="XpAddFiles_Click"/>
+                            <MenuItem Header="加入整個資料夾…" Click="XpAddFolder_Click"/>
+                            <Separator/>
+                            <MenuItem Header="設定…" Click="XpSettings_Click"/>
+                        </MenuItem>
+                        <MenuItem Header="檢視">
+                            <MenuItem Header="ui_V1" Click="XpUiV1_Click"/>
+                            <MenuItem Header="ui_V2" IsChecked="True"/>
+                            <Separator/>
+                            <MenuItem Header="視覺效果" Click="XpVisualiser_Click"/>
+                            <MenuItem Header="封面" Click="XpCover_Click"/>
+                            <MenuItem Header="歌詞" Click="XpLyrics_Click"/>
+                        </MenuItem>
+                        <MenuItem Header="播放">
+                            <MenuItem Header="播放／暫停" Click="XpPlayPause_Click"/>
+                            <Separator/>
+                            <MenuItem Header="上一首" Click="XpPrev_Click"/>
+                            <MenuItem Header="下一首" Click="XpNext_Click"/>
+                        </MenuItem>
+                        <MenuItem Header="說明">
+                            <MenuItem Header="診斷" Click="XpSettings_Click"/>
+                        </MenuItem>
+                    </Menu>
+                </Border>
+                <Border Height="32" BorderBrush="#7D95B2" BorderThickness="0,1,0,0">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#F2F6FB" Offset="0"/>
+                            <GradientStop Color="#C3D2E3" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Border.Background>
+                    <StackPanel Orientation="Horizontal" Margin="8,3,0,0">
+                        <Button x:Name="XpTabLibrary" Content="音樂庫" Width="92" Height="29"
+                                FontSize="12" Click="XpTabLibrary_Click"/>
+                        <Button x:Name="XpTabNow" Content="正在播放" Width="104" Height="29"
+                                FontSize="12" Margin="2,0,0,0" Click="XpTabNow_Click"/>
+                    </StackPanel>
+                </Border>
+            </DockPanel>
+        </Border>
+
         <!-- 左側欄：照預覽（音樂庫導覽、專輯列表、配色圓點、設定） -->
-        <Border x:Name="SidebarPanel" Grid.Column="0" Grid.Row="1" Background="{DynamicResource SideBrush}"
+        <Border x:Name="SidebarPanel" Grid.Column="0" Grid.Row="2" Background="{DynamicResource SideBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
             <DockPanel Margin="12,16,12,14">
                 <StackPanel DockPanel.Dock="Bottom">
@@ -100,7 +150,7 @@
                                 Padding="10,0" Height="36" Margin="0,0,0,14">
                             <TextBlock Text="播放清單" FontSize="14" Foreground="{DynamicResource SubBrush}" VerticalAlignment="Center"/>
                         </Button>
-                        <TextBlock Text="專輯" FontSize="11" Margin="10,0,0,8" Foreground="{DynamicResource FaintBrush}"/>
+                        
                     </StackPanel>
                     <StackPanel DockPanel.Dock="Bottom" x:Name="PlaylistSection">
                         <TextBlock Text="播放清單" FontSize="11" Margin="10,14,0,8" Foreground="{DynamicResource FaintBrush}"/>
@@ -108,7 +158,7 @@
                             <StackPanel x:Name="PlaylistPanel"/>
                         </ScrollViewer>
                     </StackPanel>
-                    <ListBox x:Name="AlbumNavList" Background="Transparent" BorderThickness="0"
+                    <ListBox x:Name="AlbumNavList" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                              VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5"
@@ -163,12 +213,12 @@
         </Border>
 
         <!-- 主區 -->
-        <DockPanel Grid.Column="1" Grid.Row="1">
+        <DockPanel x:Name="MainPanel" Grid.Column="1" Grid.Row="2">
             <Grid DockPanel.Dock="Top" Margin="30,20,30,12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="240"/>
-                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
                     <TextBlock x:Name="PageTitleText" Text="專輯分組" FontSize="27" FontWeight="SemiBold"
@@ -188,16 +238,26 @@
                                    Margin="38,0,0,0" VerticalAlignment="Center"/>
                     </Grid>
                 </Border>
-                <!-- 清單／專輯分組切換（預覽右上角） -->
-                <Border Grid.Column="2" Background="{DynamicResource InputBrush}" CornerRadius="8"
+                <ComboBox x:Name="SortBox" Grid.Column="2" FontSize="13" Padding="8,6" Margin="0,0,8,0" VerticalAlignment="Center" SelectionChanged="SortBox_SelectionChanged" ToolTip="排序方式">
+                        <ComboBoxItem Content="自訂順序"/><ComboBoxItem Content="最近新增"/><ComboBoxItem Content="歌名"/><ComboBoxItem Content="歌手"/><ComboBoxItem Content="專輯"/>
+                    </ComboBox>
+                    <!-- 清單／專輯分組切換（預覽右上角） -->
+                <Border Grid.Column="3" Background="{DynamicResource InputBrush}" CornerRadius="8"
                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                         VerticalAlignment="Center" Height="38" Padding="3">
-                    <StackPanel Orientation="Horizontal">
-                        <Button x:Name="ViewListButton" Content="清單" FontSize="13" Width="62" Height="30"
-                                Click="ViewListButton_Click" ToolTip="清單形式"/>
-                        <Button x:Name="ViewAlbumButton" Content="專輯分組" FontSize="13" Width="82" Height="30"
-                                Click="ViewAlbumButton_Click" ToolTip="專輯分組形式"/>
-                    </StackPanel>
+                    <Grid>
+                        <Border x:Name="ViewToggleIndicator" Width="82" Height="30" CornerRadius="6"
+                                Background="{DynamicResource SelectedBrush}" HorizontalAlignment="Left"
+                                VerticalAlignment="Center">
+                            <Border.RenderTransform><TranslateTransform x:Name="ViewToggleIndicatorTransform" X="62"/></Border.RenderTransform>
+                        </Border>
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="ViewListButton" Content="清單" FontSize="13" Width="62" Height="30" Background="Transparent"
+                                    Click="ViewListButton_Click" ToolTip="清單形式"/>
+                            <Button x:Name="ViewAlbumButton" Content="專輯分組" FontSize="13" Width="82" Height="30" Background="Transparent"
+                                    Click="ViewAlbumButton_Click" ToolTip="專輯分組形式"/>
+                        </StackPanel>
+                    </Grid>
                 </Border>
             </Grid>
 
@@ -399,7 +459,7 @@
             </ListBox>            </Grid>
         </DockPanel>
 
-        <Border x:Name="VisualiserPanel" Grid.Column="1" Grid.Row="1" Visibility="Collapsed" Background="#0B1020">
+        <Border x:Name="VisualiserPanel" Grid.Column="1" Grid.Row="2" Visibility="Collapsed" Background="#0B1020">
             <DockPanel>
                 <Grid DockPanel.Dock="Top" Margin="16,12,16,8">
                     <TextBlock Text="視覺效果" FontSize="15" FontWeight="SemiBold" Foreground="#D6DFF7"/>
@@ -414,7 +474,7 @@
         </Border>
 
         <!-- 設定面板：覆蓋主清單區，照 preview 風格（邊框分層、無陰影） -->
-        <Border x:Name="SettingsPanel" Grid.Column="1" Grid.Row="1" Visibility="Collapsed"
+        <Border x:Name="SettingsPanel" Grid.Column="1" Grid.Row="2" Visibility="Collapsed"
                 Background="{DynamicResource BaseBrush}">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="28,22,28,28" MaxWidth="640" HorizontalAlignment="Left">
@@ -475,6 +535,7 @@
                         <Button Content="重置" HorizontalAlignment="Right" Padding="12,5" FontSize="13" Click="EqReset_Click"/>
                     </Grid>
                     <StackPanel x:Name="EqPanel" Margin="0,12,0,0"/>
+                    <StackPanel x:Name="SettingsExtraPanel"/>
                     <TextBlock Text="診斷" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,6" Foreground="{DynamicResource TextBrush}"/>
                     <TextBlock x:Name="PerfDiagText" FontSize="13" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
                                Text="效能診斷載入中…"/>
@@ -485,7 +546,7 @@
         </Border>
         <!-- 右邊正在播放面板：照預覽（大封面、歌名、歌詞、格式標籤）；
              收起/展開用底欄「歌詞」掣（原本做法，唔改） -->
-        <Border x:Name="NowPanel" Grid.Column="2" Grid.Row="1" Background="{DynamicResource SideBrush}"
+        <Border x:Name="NowPanel" Grid.Column="2" Grid.Row="2" Background="{DynamicResource SideBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0">
             <DockPanel Margin="22,16,22,16">
                 <StackPanel DockPanel.Dock="Top">
@@ -534,13 +595,18 @@
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <TextBlock x:Name="LineText" Text="{Binding Text}" FontSize="15" LineHeight="24"
-                                       TextWrapping="Wrap" TextAlignment="Center" Margin="0,6"
+                            <TextBlock x:Name="LineText" Text="{Binding Text}" FontSize="15" LineHeight="26" LineStackingStrategy="BlockLineHeight"
+                                       TextWrapping="Wrap" TextAlignment="Center" Padding="10,7" Margin="0,2"
                                        Foreground="{DynamicResource MutedBrush}"/>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding IsActive}" Value="True">
                                     <Setter TargetName="LineText" Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
                                     <Setter TargetName="LineText" Property="FontWeight" Value="SemiBold"/>
+                                    <Setter TargetName="LineText" Property="Effect">
+                                        <Setter.Value>
+                                            <DropShadowEffect Color="#C85A32" BlurRadius="18" ShadowDepth="0" Opacity="0.85"/>
+                                        </Setter.Value>
+                                    </Setter>
                                 </DataTrigger>
                             </DataTemplate.Triggers>
                         </DataTemplate>
@@ -550,11 +616,11 @@
         </Border>
 
         <!-- 接下來播放清單（全螢幕覆蓋層入面顯示；呢度保留相容元素） -->
-        <Border x:Name="QueuePanel" Grid.Column="3" Grid.Row="1" Visibility="Collapsed"
+        <Border x:Name="QueuePanel" Grid.Column="3" Grid.Row="2" Visibility="Collapsed"
                 Background="{DynamicResource SideBrush}">
             <DockPanel Margin="20,22,20,14">
                 <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-                    <TextBlock Text="佇列" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
+                    <TextBlock x:Name="QueueTitleText" Text="佇列" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
                     <TextBlock x:Name="QueueModeText" FontSize="12" Margin="0,3,0,0" Foreground="{DynamicResource MutedBrush}"/>
                 </StackPanel>
                 <ListBox x:Name="QueueList" Background="Transparent" BorderThickness="0"
@@ -616,7 +682,7 @@
         </Border>
 
         <!-- 底欄：照預覽（左封面歌名心形、中控制＋進度、右歌詞序列音量） -->
-        <Border x:Name="BottomBar" Grid.Column="0" Grid.ColumnSpan="4" Grid.Row="2"
+        <Border x:Name="BottomBar" Grid.Column="0" Grid.ColumnSpan="4" Grid.Row="3"
                 Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="0,1,0,0" Padding="20,10,20,12">
             <Grid>
@@ -625,13 +691,22 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Grid Grid.Column="0" VerticalAlignment="Center" Background="Transparent"
-                      MouseLeftButtonUp="NowPlayingArea_MouseLeftButtonUp" ToolTip="開啟正在播放（全螢幕）">
+                <Border x:Name="NowPlayingArea" Grid.Column="0" VerticalAlignment="Center"
+                        CornerRadius="14" Padding="4" Cursor="Hand"
+                        MouseLeftButtonUp="NowPlayingArea_MouseLeftButtonUp"
+                        MouseEnter="NowPlayingArea_MouseEnter" MouseLeave="NowPlayingArea_MouseLeave"
+                        MouseLeftButtonDown="NowPlayingArea_MouseDown"
+                        ToolTip="正在播放：撳開／再撳收起全螢幕">
+                    <Border.Background><SolidColorBrush x:Name="NowPlayingHoverBrush" Color="#26262A" Opacity="0"/></Border.Background>
+                    <Border.RenderTransform><ScaleTransform x:Name="NowPlayingScale"/></Border.RenderTransform>
+                    <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="66"/><ColumnDefinition Width="*"/><ColumnDefinition Width="44"/>
+                        <ColumnDefinition Width="66"/><ColumnDefinition Width="*"/><ColumnDefinition Width="24"/><ColumnDefinition Width="44"/>
                     </Grid.ColumnDefinitions>
-                    <Border Width="56" Height="56" CornerRadius="7" Background="{DynamicResource SelectedBrush}"
+                    <Border x:Name="NowCoverBorder" Width="56" Height="56" CornerRadius="12" Background="{DynamicResource SelectedBrush}"
+                            RenderTransformOrigin="0.5,0.5"
                             VerticalAlignment="Center" HorizontalAlignment="Left">
+                        <Border.RenderTransform><ScaleTransform x:Name="NowCoverScale"/></Border.RenderTransform>
                         <Image x:Name="NowCoverImage" Stretch="UniformToFill"
                                RenderOptions.BitmapScalingMode="HighQuality"/>
                     </Border>
@@ -641,20 +716,22 @@
                         <TextBlock x:Name="NowArtistText" Text="" FontSize="12.5" Margin="0,2,0,0"
                                    Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
-                    <Button Grid.Column="2" x:Name="NowHeartButton" Width="44" Height="44"
+                    <Path Grid.Column="2" x:Name="NowChevron" Data="M6 15l6-6 6 6" Stroke="{DynamicResource FaintBrush}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="20" Height="20" Stretch="Uniform" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"><Path.RenderTransform><RotateTransform x:Name="NowChevronRotate"/></Path.RenderTransform></Path>
+                    <Button Grid.Column="3" x:Name="NowHeartButton" Width="44" Height="44"
                             VerticalAlignment="Center" Click="NowHeartButton_Click" ToolTip="加入「讚好過的歌曲」"><Path x:Name="NowHeartPath" Data="M12 20C7 16.5 3.5 13.2 3.5 9.6C3.5 6.8 5.6 4.6 8.2 4.6C9.8 4.6 11.2 5.4 12 6.8C12.8 5.4 14.2 4.6 15.8 4.6C18.4 4.6 20.5 6.8 20.5 9.6C20.5 13.2 17 16.5 12 20Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="21" Height="21" Stretch="Uniform"/></Button>
-                </Grid>
+                    </Grid>
+                </Border>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="24,0">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                         <Button x:Name="ShuffleButton" Width="48" Height="48"
                                 Click="ShuffleButton_Click" ToolTip="隨機播放：關"><Path Data="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="21" Height="21" Stretch="Uniform"/></Button>
-                        <Button Width="50" Height="48" Click="PrevButton_Click" ToolTip="上一首"><Path Data="M6 5v14M18 5l-9 7 9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="22" Height="22" Stretch="Uniform"/></Button>
+                        <Button x:Name="PrevButton" Width="50" Height="48" Click="PrevButton_Click" ToolTip="上一首"><Path Data="M6 5v14M18 5l-9 7 9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="22" Height="22" Stretch="Uniform"/></Button>
                         <Button x:Name="PlayButton" Width="56" Height="56" Margin="12,0"
-                                Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentBrush}"
+                                Background="{DynamicResource PlayerAccentBrush}" Foreground="{DynamicResource PlayerOnAccentBrush}"
                                 Click="PlayButton_Click" ToolTip="播放／暫停">
                             <Grid>
-                                <Path x:Name="PlayIcon" Data="M8 5.5v13l11-6.5Z" Fill="{DynamicResource OnAccentBrush}" Width="24" Height="24" Stretch="Uniform" Margin="3,0,0,0"/>
-                                <Path x:Name="PauseIcon" Data="M7 5h3.5v14H7Z M13.5 5H17v14h-3.5Z" Fill="{DynamicResource OnAccentBrush}" Width="24" Height="24" Stretch="Uniform" Visibility="Collapsed"/>
+                                <Path x:Name="PlayIcon" Data="M8 5.5v13l11-6.5Z" Fill="{DynamicResource PlayerOnAccentBrush}" Width="24" Height="24" Stretch="Uniform" Margin="3,0,0,0"/>
+                                <Path x:Name="PauseIcon" Data="M7 5h3.5v14H7Z M13.5 5H17v14h-3.5Z" Fill="{DynamicResource PlayerOnAccentBrush}" Width="24" Height="24" Stretch="Uniform" Visibility="Collapsed"/>
                             </Grid>
                             <Button.Template>
                                 <ControlTemplate TargetType="Button">
@@ -667,7 +744,7 @@
                                 </ControlTemplate>
                             </Button.Template>
                         </Button>
-                        <Button Width="50" Height="48" Click="NextButton_Click" ToolTip="下一首"><Path Data="M18 5v14M6 5l9 7-9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="22" Height="22" Stretch="Uniform"/></Button>
+                        <Button x:Name="NextButton" Width="50" Height="48" Click="NextButton_Click" ToolTip="下一首"><Path Data="M18 5v14M6 5l9 7-9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="22" Height="22" Stretch="Uniform"/></Button>
                         <Button x:Name="RepeatButton" Width="48" Height="48"
                                 Click="RepeatButton_Click" ToolTip="循環：關"><Grid><Path Data="M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="21" Height="21" Stretch="Uniform"/><TextBlock x:Name="RepeatOneBadge" Text="1" FontSize="10" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}"/></Grid></Button>
                     </StackPanel>
@@ -682,7 +759,7 @@
                               MouseLeftButtonUp="SeekBar_MouseUp" SizeChanged="SeekBar_SizeChanged">
                             <Border Height="3" CornerRadius="2" Background="{DynamicResource TrackBrush}" VerticalAlignment="Center"/>
                             <Border x:Name="SeekFill" Height="3" CornerRadius="2" HorizontalAlignment="Stretch"
-                                    Background="{DynamicResource AccentBrush}" VerticalAlignment="Center"
+                                    Background="{DynamicResource PlayerAccentBrush}" VerticalAlignment="Center"
                                     RenderTransformOrigin="0,0.5">
                                 <Border.RenderTransform><ScaleTransform x:Name="SeekFillScale" ScaleX="0"/></Border.RenderTransform>
                             </Border>
@@ -740,7 +817,7 @@
         <!-- 全螢幕播放：照舊版同視窗內覆蓋層，底欄保留，唔開新窗。
              分頁：封面／歌詞／接下來播放，Esc 或收起掣退出。 -->
         <Border x:Name="FullscreenPanel" Grid.Column="0" Grid.ColumnSpan="4"
-                Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed"
+                Grid.Row="0" Grid.RowSpan="3" Visibility="Collapsed"
                 Background="{DynamicResource BaseBrush}">
             <Border.RenderTransform>
                 <TranslateTransform x:Name="FullscreenShift"/>
@@ -827,13 +904,18 @@
                             </ListBox.ItemContainerStyle>
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <TextBlock x:Name="FsLineText" Text="{Binding Text}" FontSize="22" LineHeight="34"
-                                               TextWrapping="Wrap" Margin="0,8"
+                                    <TextBlock x:Name="FsLineText" Text="{Binding Text}" FontSize="22" LineHeight="38" LineStackingStrategy="BlockLineHeight"
+                                               TextWrapping="Wrap" Padding="12,9" Margin="0,3"
                                                Foreground="{DynamicResource MutedBrush}"/>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                            <Setter TargetName="FsLineText" Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
+                                            <Setter TargetName="FsLineText" Property="Foreground" Value="{DynamicResource PlayerAccentTextBrush}"/>
                                             <Setter TargetName="FsLineText" Property="FontWeight" Value="SemiBold"/>
+                                    <Setter TargetName="FsLineText" Property="Effect">
+                                        <Setter.Value>
+                                            <DropShadowEffect Color="{DynamicResource PlayerAccentColor}" BlurRadius="18" ShadowDepth="0" Opacity="0.85"/>
+                                        </Setter.Value>
+                                    </Setter>
                                         </DataTrigger>
                                     </DataTemplate.Triggers>
                                 </DataTemplate>

@@ -66,7 +66,6 @@ public partial class MainWindow
         FontFamily = new FontFamily(_uiVersion == 2
             ? "Tahoma, Microsoft JhengHei UI"
             : "Microsoft JhengHei UI, Segoe UI");
-        if (_uiVersion == 2) ApplyXpPalette();
         VisualiserButton.Visibility = _uiVersion == 2
             ? Visibility.Visible : Visibility.Collapsed;
         if (_uiVersion != 2) SetVisualiserVisible(false);
@@ -75,6 +74,18 @@ public partial class MainWindow
         // ui_V2 底欄顯示目前歌曲：確保底欄同歌名區可見（舊版 XP
         // 底欄冇 show 歌），切換即同步一次。
         BottomBar.Visibility = Visibility.Visible;
+        ApplyXpUi();
+        // 轉 UI 即刻全介面配色正確：所有存過舊色快照嘅位重刷，
+        // code 砌嘅清單/設定重建，唔留舊色殘影
+        UpdateNavSelection();
+        UpdateShuffleRepeatButtons();
+        UpdateNowHeart();
+        UpdateViewToggleButtons();
+        BuildThemeDots();
+        BuildPlaylistNav();
+        RefreshQueuePanel();
+        SetFsPane(_fsPane);
+        if (SettingsExtraPanel.Children.Count > 0) BuildCategorizedSettings();
         SyncNowPlayingPanel(animate: false);
     }
 
@@ -91,14 +102,14 @@ public partial class MainWindow
         Set("SubBrush", "#24365E");
         Set("MutedBrush", "#43577E");
         Set("FaintBrush", "#6B7FA3");
-        Set("AccentBrush", "#2E5CB8");
-        Set("AccentTextBrush", "#1D4E9E");
+        Set("AccentBrush", "#245EDB");
+        Set("AccentTextBrush", "#0831D9");
         Set("OnAccentBrush", "#FFFFFF");
-        Set("HoverBrush", "#C9D7F2");
-        Set("SelectedBrush", "#B9CDF0");
-        Set("PlayingRowBrush", "#C9D7F2");
+        Set("HoverBrush", "#DCEBFB");
+        Set("SelectedBrush", "#BFE0FF");
+        Set("PlayingRowBrush", "#BFE0FF");
         Set("InputBrush", "#FFFFFF");
-        Set("TrackBrush", "#A8BCE0");
+        Set("TrackBrush", "#8FA6BF");
     }
 
     // ---------- 拖動排序 ----------
@@ -224,7 +235,15 @@ public partial class MainWindow
     // 下一個 preset 掣、15 秒自動輪換、暫停/離開 ui_V2 即停、約 30fps。
     // 之後換 libprojectM 渲染唔使改操作方式。唔冒充已嵌入 projectM。
     private void VisualiserButton_Click(object sender, RoutedEventArgs e)
-        => SetVisualiserVisible(!_visualiserVisible);
+    {
+        if (_uiVersion == 2 && !_fullscreen)
+        {
+            SetXpTab(true);
+            SetXpPane("visualizer");
+            return;
+        }
+        SetVisualiserVisible(!_visualiserVisible);
+    }
 
     private void VisualiserNext_Click(object sender, RoutedEventArgs e)
     {

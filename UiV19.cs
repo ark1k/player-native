@@ -30,7 +30,7 @@ public partial class MainWindow
     {
         t = Math.Clamp(t, 0, 1);
         // cubic-bezier(.32,.72,.24,1) 數值近似（easeOutQuart 形）
-        return 1 - Math.Pow(1 - t, 4) * (1 - 0.18 * t);
+        return EaseTension(t);
     }
 
     private static void AnimateSpline(DependencyObject target,

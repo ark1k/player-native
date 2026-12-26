@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MusicPlayerNative</AssemblyName>
     <RootNamespace>MusicPlayerNative</RootNamespace>
-    <Version>0.1.19-beta1</Version>
+    <Version>0.1.20-beta1</Version>
     <Product>Music Player Native</Product>
     <Company>Music Player</Company>
   </PropertyGroup>

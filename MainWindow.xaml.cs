@@ -245,6 +245,7 @@ public partial class MainWindow : Window
         InitUiV17();
         InitFrameless();
         InitMotion();
+        InitBatch20();
         _shuffle = AppSettings.Get("shuffle") == "1";
         _repeatMode = Math.Clamp((int)AppSettings.GetDouble("repeatMode", 0), 0, 2);
         UpdateShuffleRepeatButtons();
@@ -358,6 +359,7 @@ public partial class MainWindow : Window
         }
         _all.Clear();
         _all.AddRange(data.Tracks);
+        MergeNativeLibrary();
         _playlists.Clear();
         _playlists.AddRange(data.Playlists);
         _byPath = null;
@@ -585,9 +587,21 @@ public partial class MainWindow : Window
             _output.Volume = (float)(VolumeSlider.Value / 100.0);
             // 音訊鏈：解碼 -> 正常化 -> EQ -> 輸出，設定即時生效
             ISampleProvider chain = _reader.ToSampleProvider();
-            _norm = new NormalizeSampleProvider(chain, AudioSettings.Normalize);
+            var fxFront = new AudioFxFrontEnd(chain)
+            {
+                Speed = Math.Clamp(AppSettings.GetDouble("playSpeed", 1.0), 0.5, 2.0),
+                PitchSemitones = AppSettings.GetDouble("pitchSemitones", 0),
+                SkipTrailingSilenceEnabled = AppSettings.Get("skipSilence") == "1",
+            };
+            _norm = new NormalizeSampleProvider(fxFront, AudioSettings.Normalize);
             _eq = new EqSampleProvider(_norm, AudioSettings.EqGains(), AudioSettings.EqEnabled);
-            _output.Init(new TapSampleProvider(_eq));
+            var fxBack = new AudioFxBackEnd(_eq)
+            {
+                ReverbWet = AppSettings.GetDouble("reverbMix", 0) / 100.0,
+                ReverbEnabled = AppSettings.GetDouble("reverbMix", 0) > 0,
+                LimiterEnabled = AppSettings.Get("preventClipping") != "0",
+            };
+            _output.Init(new TapSampleProvider(fxBack));
             _output.PlaybackStopped += Output_PlaybackStopped;
             _manualStop = false;
             if (autoplay) _output.Play();
@@ -760,7 +774,8 @@ public partial class MainWindow : Window
     // 保證序列面板、預載、實際下一首一致。endlessNewRound 表示要開新一輪洗牌。
     private Track? PeekNext(bool auto, out bool endlessNewRound)
     {
-        endlessNewRound = false;
+endlessNewRound = false;
+        if (_manualQueue.Count > 0) return _manualQueue[0];
         if (auto && _repeatMode == 2) return _current;
         // 隨機+冇循環：每次下一首重新隨機抽（預載抽定一次，唔重抽）。
         if (_shuffle && _repeatMode == 0)
@@ -845,6 +860,8 @@ public partial class MainWindow : Window
             return;
         }
         var next = PeekNext(auto, out _);
+        if (next != null && _manualQueue.Count > 0 && _manualQueue[0] == next)
+            ConsumeManualQueue();
         _pendingRandomNext = null; // 抽咗就用，下一首再重新抽
         if (next == null)
         {
@@ -925,12 +942,12 @@ public partial class MainWindow : Window
 
     private void UpdateShuffleRepeatButtons()
     {
-        ShuffleButton.Foreground = (System.Windows.Media.Brush)FindResource(
+        ShuffleButton.SetResourceReference(Button.ForegroundProperty,
             _shuffle ? "AccentBrush" : "MutedBrush");
         ShuffleButton.ToolTip = _shuffle ? "隨機播放：開" : "隨機播放：關";
         RepeatOneBadge.Visibility = _repeatMode == 2
             ? Visibility.Visible : Visibility.Collapsed;
-        RepeatButton.Foreground = (System.Windows.Media.Brush)FindResource(
+        RepeatButton.SetResourceReference(Button.ForegroundProperty,
             _repeatMode > 0 ? "AccentBrush" : "MutedBrush");
         RepeatButton.ToolTip = _repeatMode switch
         {
@@ -1025,13 +1042,19 @@ public partial class MainWindow : Window
 
     private void UpdateNowHeart()
     {
-        var heartBrush = _current?.IsLiked == true
-            ? new System.Windows.Media.SolidColorBrush(
-                  System.Windows.Media.Color.FromRgb(0xD6, 0x45, 0x45))
-            : (System.Windows.Media.Brush)FindResource("MutedBrush");
-        NowHeartButton.Foreground = heartBrush;
-        NowHeartPath.Fill = _current?.IsLiked == true
-            ? heartBrush : System.Windows.Media.Brushes.Transparent;
+        if (_current?.IsLiked == true)
+        {
+            var red = new System.Windows.Media.SolidColorBrush(
+                System.Windows.Media.Color.FromRgb(0xD6, 0x45, 0x45));
+            NowHeartButton.Foreground = red;
+            NowHeartPath.Fill = red;
+        }
+        else
+        {
+            NowHeartButton.SetResourceReference(
+                Button.ForegroundProperty, "MutedBrush");
+            NowHeartPath.Fill = System.Windows.Media.Brushes.Transparent;
+        }
         NowHeartButton.ToolTip = _current?.IsLiked == true
             ? "從「讚好過的歌曲」移除" : "加入「讚好過的歌曲」";
     }
@@ -1134,6 +1157,8 @@ public partial class MainWindow : Window
 
     private void QueueButton_Click(object sender, RoutedEventArgs e)
     {
+        // ui_V2 冇接下來播放分頁：右邊清單常駐喺正在播放分頁
+        if (_uiVersion == 2 && !_fullscreen) { SetXpTab(true); return; }
         // 舊版分頁切換：開住接下來播放再撳返去封面頁，唔收起
         if (_fullscreen && _fsPane == "queue") SetFsPane("cover");
         else OpenFullscreen("queue");
@@ -1146,7 +1171,7 @@ public partial class MainWindow : Window
         // 面板收起嗰陣唔重建千幾行序列（舊版每次切歌/隨機重抽都
         // Clear+逐行 Add 觸發千幾次通知，面板冇開都凍結介面）；
         // 標記 dirty，開面板嗰陣 SetRightPanel 會 refresh。
-        if (!_fullscreen || _fsPane != "queue") { _queueDirty = true; return; }
+        if (!(_fullscreen && _fsPane == "queue") && !(_uiVersion == 2 && _xpNowTab)) { _queueDirty = true; return; }
         _queueDirty = false;
         var order = ActiveOrder();
         bool same = _queueItems.Count == order.Count;

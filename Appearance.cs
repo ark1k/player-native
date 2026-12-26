@@ -1,0 +1,1107 @@
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+
+namespace MusicPlayerNative;
+
+// 外觀自訂：自訂背景圖/純色、暗度/模糊、主色（自訂或跟封面）、
+// 窗口材質（Mica/Acrylic）、自訂圖標，同 Discord 細節設定模型。
+// 設定 key 跟設定頁（Batch20）對齊，全部經 AppSettings 存 settings.ini，
+// 唔寫舊版 library.db。用法：Themes.Apply 之後叫 Appearance.ApplyFromSettings，
+// 切歌嗰陣叫 Appearance.ApplyCoverAccent（只喺開咗跟封面主色先有效）。
+
+public enum BackgroundMode
+{
+    Theme,      // 跟主題 Base 色（預設）
+    SolidColor, // 自訂純色 bgColor
+    Image,      // 自訂背景圖 bgImage
+}
+
+public enum BackgroundFit
+{
+    Fill,    // 填滿裁剪（UniformToFill，預設）
+    Fit,     // 完整顯示留邊（Uniform）
+    Stretch, // 拉伸填滿（Fill）
+    Center,  // 原尺寸置中（None）
+}
+
+public enum AccentMode
+{
+    Theme,  // 跟主題主色（預設）
+    Custom, // 自訂主色 accentColor
+    Cover,  // 跟目前封面主色 accentFromCover
+}
+
+public enum WindowMaterial
+{
+    None,    // 唔用材質（預設）
+    Mica,    // Windows 11 Mica
+    MicaAlt, // Windows 11 Mica Alt（Tabbed）
+    Acrylic, // Acrylic（Win11 22H2+ 用 DWM backdrop，Win10 用合成屬性後備）
+}
+
+// ---------- Discord 細節自訂設定模型 ----------
+// key 跟設定頁對齊。注意：Discord.cs 而家係內置 Client ID + 固定
+// details/state/large_text，呢個模型淨係存設定 + 砌文字，
+// 要真正生效要 Discord.cs 改用 BuildLines 嘅結果同 ClientId/AssetKey。
+public sealed class DiscordDetailsSettings
+{
+    public bool Enabled { get; set; } = true;          // discordEnabled（預設開）
+    public bool ShowWhenPaused { get; set; }            // discordShowPaused（預設關）
+    public bool UploadCover { get; set; } = true;       // discordUploadCover（預設開）
+    public string StatusText { get; set; } = "";        // discordStatusText
+    public string Line1 { get; set; } = "{title}";     // discordLine1 → details
+    public string Line2 { get; set; } = "{artist}";    // discordLine2 → state
+    public string Line3 { get; set; } = "{album}";     // discordLine3 → large_text
+    public string AppName { get; set; } = "";           // discordAppName（模型保留，見下）
+    public bool HideDetails { get; set; }               // discordHideDetails
+    public bool ShowTime { get; set; } = true;          // discordShowTime（預設開）
+    public string ClientId { get; set; } = "";          // discordClientId（留空用內置）
+    public string AssetKey { get; set; } = "";          // discordAssetKey（留空用預設圖）
+    public string Badge { get; set; } = "";             // discordBadge（模型保留，見下）
+
+    public static DiscordDetailsSettings Load() => new()
+    {
+        Enabled = AppSettings.Get("discordEnabled") != "0",
+        ShowWhenPaused = AppSettings.Get("discordShowPaused") == "1",
+        UploadCover = AppSettings.Get("discordUploadCover") != "0",
+        StatusText = AppSettings.Get("discordStatusText") ?? "",
+        Line1 = AppSettings.Get("discordLine1") ?? "{title}",
+        Line2 = AppSettings.Get("discordLine2") ?? "{artist}",
+        Line3 = AppSettings.Get("discordLine3") ?? "{album}",
+        AppName = AppSettings.Get("discordAppName") ?? "",
+        HideDetails = AppSettings.Get("discordHideDetails") == "1",
+        ShowTime = AppSettings.Get("discordShowTime") != "0",
+        ClientId = AppSettings.Get("discordClientId") ?? "",
+        AssetKey = AppSettings.Get("discordAssetKey") ?? "",
+        Badge = AppSettings.Get("discordBadge") ?? "",
+    };
+
+    public void Save()
+    {
+        AppSettings.Set("discordEnabled", Enabled ? "1" : "0");
+        AppSettings.Set("discordShowPaused", ShowWhenPaused ? "1" : "0");
+        AppSettings.Set("discordUploadCover", UploadCover ? "1" : "0");
+        AppSettings.Set("discordStatusText", StatusText.Trim());
+        AppSettings.Set("discordLine1", Line1);
+        AppSettings.Set("discordLine2", Line2);
+        AppSettings.Set("discordLine3", Line3);
+        AppSettings.Set("discordAppName", AppName.Trim());
+        AppSettings.Set("discordHideDetails", HideDetails ? "1" : "0");
+        AppSettings.Set("discordShowTime", ShowTime ? "1" : "0");
+        AppSettings.Set("discordClientId", ClientId.Trim());
+        AppSettings.Set("discordAssetKey", AssetKey.Trim());
+        AppSettings.Set("discordBadge", Badge.Trim());
+    }
+
+    // 模板代入：{title} {artist} {album} {status}（播放中/已暫停）。
+    // 代入完trim、截到 Discord 上限 128 字；空就回 null（唔送嗰欄）。
+    public string? FormatLine(string? template, Track? track, bool paused)
+    {
+        if (string.IsNullOrWhiteSpace(template) || track == null) return null;
+        string text = template
+            .Replace("{title}", track.Title)
+            .Replace("{artist}", track.Artist)
+            .Replace("{album}", track.Album)
+            .Replace("{status}", paused ? "已暫停" : "播放中")
+            .Trim();
+        if (text.Length == 0) return null;
+        return text.Length <= 128 ? text : text[..127] + "…";
+    }
+
+    // 砌 Discord activity 三行文字。HideDetails 開咗就三行都唔送
+    // （淨係留封面/時間）。AppName/Badge/StatusText Discord activity
+    // 冇對應欄位（程式名係 Discord 後台定死），模型存住但唔會送出。
+    public (string? Details, string? State, string? LargeText) BuildLines(
+        Track? track, bool paused)
+    {
+        if (HideDetails || track == null) return (null, null, null);
+        return (FormatLine(Line1, track, paused),
+                FormatLine(Line2, track, paused),
+                FormatLine(Line3, track, paused));
+    }
+
+    // 設定合理性檢查，回傳問題清單（空 = 冇問題），俾設定頁顯示。
+    public List<string> Validate()
+    {
+        var problems = new List<string>();
+        string clientId = ClientId.Trim();
+        if (clientId.Length > 0 && !clientId.All(char.IsDigit))
+            problems.Add("自訂 Client ID 應該係純數字，留空即用內置。");
+        string asset = AssetKey.Trim();
+        if (asset.Length > 0 && asset.Any(char.IsWhiteSpace))
+            problems.Add("圖片 Asset Key 唔應該有空格。");
+        if (!HideDetails
+            && string.IsNullOrWhiteSpace(Line1)
+            && string.IsNullOrWhiteSpace(Line2)
+            && string.IsNullOrWhiteSpace(Line3))
+            problems.Add("三行內容都係空，Discord 只會顯示封面。");
+        return problems;
+    }
+}
+
+// ---------- 外觀設定模型 ----------
+public sealed class AppearanceSettings : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private BackgroundMode _mode = BackgroundMode.Theme;
+    public BackgroundMode Mode
+    {
+        get => _mode;
+        set => SetField(ref _mode, value);
+    }
+
+    private string _backgroundImagePath = "";
+    public string BackgroundImagePath // bgImage
+    {
+        get => _backgroundImagePath;
+        set => SetField(ref _backgroundImagePath, value ?? "");
+    }
+
+    private string _backgroundColorHex = "";
+    public string BackgroundColorHex // bgColor，留空跟主題
+    {
+        get => _backgroundColorHex;
+        set => SetField(ref _backgroundColorHex, value ?? "");
+    }
+
+    private double _backgroundDarkness = 40;
+    // bgDarkness：背景圖暗度 0–100（%），只對背景圖有效。
+    public double BackgroundDarkness
+    {
+        get => _backgroundDarkness;
+        set => SetField(ref _backgroundDarkness, Math.Clamp(value, 0, 100));
+    }
+
+    private double _backgroundBlur = 24;
+    // bgBlur：背景圖模糊半徑 0–60（px），只對背景圖有效。
+    public double BackgroundBlur
+    {
+        get => _backgroundBlur;
+        set => SetField(ref _backgroundBlur, Math.Clamp(value, 0, 60));
+    }
+
+    private double _backgroundOpacity = 1;
+    // bgOpacity：背景層不透明度 0–1，調低可以透出窗口材質。
+    public double BackgroundOpacity
+    {
+        get => _backgroundOpacity;
+        set => SetField(ref _backgroundOpacity, Math.Clamp(value, 0, 1));
+    }
+
+    private BackgroundFit _fit = BackgroundFit.Fill;
+    public BackgroundFit Fit // bgFit：fill/fit/stretch/center
+    {
+        get => _fit;
+        set => SetField(ref _fit, value);
+    }
+
+    private string _accentColorHex = "";
+    public string AccentColorHex // accentColor，留空跟主題
+    {
+        get => _accentColorHex;
+        set => SetField(ref _accentColorHex, value ?? "");
+    }
+
+    private bool _accentFromCover;
+    public bool AccentFromCover // accentFromCover
+    {
+        get => _accentFromCover;
+        set => SetField(ref _accentFromCover, value);
+    }
+
+    // 跟封面優先過自訂色（設定頁兩個掣同時有值嗰陣嘅定義）。
+    public AccentMode EffectiveAccentMode => AccentFromCover
+        ? AccentMode.Cover
+        : Appearance.TryParseColor(AccentColorHex, out _)
+            ? AccentMode.Custom
+            : AccentMode.Theme;
+
+    private WindowMaterial _material = WindowMaterial.None;
+    public WindowMaterial Material // windowMaterial：none/mica/mica-alt/acrylic
+    {
+        get => _material;
+        set => SetField(ref _material, value);
+    }
+
+    private string _customIconPath = "";
+    public string CustomIconPath // appIcon（相容 customIcon/iconPath 舊 key）
+    {
+        get => _customIconPath;
+        set => SetField(ref _customIconPath, value ?? "");
+    }
+
+    public DiscordDetailsSettings Discord { get; set; } = new();
+
+    private void SetField<T>(ref T field, T value,
+        [System.Runtime.CompilerServices.CallerMemberName] string name = "")
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+
+    public static AppearanceSettings Load()
+    {
+        string image = AppSettings.Get("bgImage") ?? "";
+        string color = AppSettings.Get("bgColor") ?? "";
+        // bgMode 係新 key；冇存過就由 bgImage/bgColor 推斷，
+        // 同設定頁而家嘅行為一致（有圖用圖、冇圖有色用色、都冇跟主題）。
+        BackgroundMode mode = (AppSettings.Get("bgMode") ?? "").Trim().ToLowerInvariant() switch
+        {
+            "image" => BackgroundMode.Image,
+            "color" or "solid" => BackgroundMode.SolidColor,
+            "theme" => BackgroundMode.Theme,
+            _ => image.Trim().Length > 0 ? BackgroundMode.Image
+                : color.Trim().Length > 0 ? BackgroundMode.SolidColor
+                : BackgroundMode.Theme,
+        };
+        return new AppearanceSettings
+        {
+            Mode = mode,
+            BackgroundImagePath = image,
+            BackgroundColorHex = color,
+            BackgroundDarkness = Math.Clamp(AppSettings.GetDouble("bgDarkness", 40), 0, 100),
+            BackgroundBlur = Math.Clamp(AppSettings.GetDouble("bgBlur", 24), 0, 60),
+            BackgroundOpacity = Math.Clamp(AppSettings.GetDouble("bgOpacity", 1), 0, 1),
+            Fit = Appearance.ParseFit(AppSettings.Get("bgFit")),
+            AccentColorHex = AppSettings.Get("accentColor") ?? "",
+            AccentFromCover = AppSettings.Get("accentFromCover") != "0", // ui_V1 預設開（舊版）
+            Material = Appearance.ParseMaterial(AppSettings.Get("windowMaterial")),
+            CustomIconPath = AppSettings.Get("appIcon")
+                ?? AppSettings.Get("customIcon")
+                ?? AppSettings.Get("iconPath") ?? "",
+            Discord = DiscordDetailsSettings.Load(),
+        };
+    }
+
+    public void Save()
+    {
+        AppSettings.Set("bgMode", Mode switch
+        {
+            BackgroundMode.Image => "image",
+            BackgroundMode.SolidColor => "color",
+            _ => "theme",
+        });
+        AppSettings.Set("bgImage", BackgroundImagePath.Trim());
+        AppSettings.Set("bgColor", BackgroundColorHex.Trim());
+        AppSettings.SetDouble("bgDarkness", BackgroundDarkness);
+        AppSettings.SetDouble("bgBlur", BackgroundBlur);
+        AppSettings.SetDouble("bgOpacity", BackgroundOpacity);
+        AppSettings.Set("bgFit", Fit switch
+        {
+            BackgroundFit.Fit => "fit",
+            BackgroundFit.Stretch => "stretch",
+            BackgroundFit.Center => "center",
+            _ => "fill",
+        });
+        AppSettings.Set("accentColor", AccentColorHex.Trim());
+        AppSettings.Set("accentFromCover", AccentFromCover ? "1" : "0");
+        AppSettings.Set("windowMaterial", Material switch
+        {
+            WindowMaterial.Mica => "mica",
+            WindowMaterial.MicaAlt => "mica-alt",
+            WindowMaterial.Acrylic => "acrylic",
+            _ => "none",
+        });
+        AppSettings.Set("appIcon", CustomIconPath.Trim());
+        Discord.Save();
+    }
+}
+
+// ---------- 外觀套用 ----------
+public static class Appearance
+{
+    public const string BackgroundLayerName = "AppearanceBackgroundLayer";
+
+    // 最近一次失敗原因（背景圖/圖標讀唔到、材質唔支援），設定頁診斷用。
+    public static string LastError { get; private set; } = "";
+
+    // 設定改完（Save 之後）通知，俾主視窗即時重新套用。
+    public static event Action<AppearanceSettings>? Changed;
+
+    private static AppearanceSettings? _current;
+    public static AppearanceSettings Current => _current ??= AppearanceSettings.Load();
+
+    // 由 AppSettings 重新讀（設定頁直接寫 key 嗰陣用呢個先攞到新值）。
+    public static AppearanceSettings Reload()
+    {
+        _current = AppearanceSettings.Load();
+        return _current;
+    }
+
+    public static void Save(AppearanceSettings? settings = null)
+    {
+        settings ??= Current;
+        settings.Save();
+        _current = settings;
+        Changed?.Invoke(settings);
+    }
+
+    // 一站式套用：重新讀設定 → 背景層 → 主色（自訂）→ 材質 → 圖標。
+    // 主題要先 Themes.Apply，呢度先覆寫主色/背景。封面主色要切歌嗰陣
+    // 另外叫 ApplyCoverAccent。root 傳 RootGrid；傳 null 就淨係改
+    // window.Background（冇暗度/模糊效果）。
+    public static AppearanceSettings ApplyFromSettings(
+        Window window, Grid? root, ThemePalette theme)
+    {
+        AppearanceSettings settings = Reload();
+        ApplyAll(window, root, theme, settings);
+        return settings;
+    }
+
+    public static void ApplyAll(Window window, Grid? root,
+        ThemePalette theme, AppearanceSettings? settings = null)
+    {
+        settings ??= Current;
+        if (root != null)
+            AttachBackgroundLayer(root, settings, theme);
+        else
+            window.Background = CreateBackgroundBrush(settings, theme);
+        ApplyAccentFromSettings(settings, theme);
+        ApplyWindowMaterial(window, settings.Material, IsDarkTheme(theme));
+        ApplyCustomIcon(window, settings.CustomIconPath);
+    }
+
+    // ---------- 顏色工具 ----------
+    public static bool TryParseColor(string? text, out Color color)
+    {
+        color = default;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        try
+        {
+            color = (Color)ColorConverter.ConvertFromString(text.Trim());
+            return true;
+        }
+        catch { return false; }
+    }
+
+    public static Color ParseColor(string? text, Color fallback)
+        => TryParseColor(text, out Color c) ? c : fallback;
+
+    public static string ToHex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+
+    public static Color Mix(Color a, Color b, double t)
+    {
+        t = Math.Clamp(t, 0, 1);
+        return Color.FromRgb(
+            (byte)Math.Round(a.R + (b.R - a.R) * t),
+            (byte)Math.Round(a.G + (b.G - a.G) * t),
+            (byte)Math.Round(a.B + (b.B - a.B) * t));
+    }
+
+    // 相對亮度（sRGB 線性化），0=黑 1=白。
+    public static double Luminance(Color c)
+    {
+        static double Lin(byte v)
+        {
+            double s = v / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Lin(c.R) + 0.7152 * Lin(c.G) + 0.0722 * Lin(c.B);
+    }
+
+    public static bool IsDarkTheme(ThemePalette theme)
+        => Luminance(ParseColor(theme.Base, Colors.Black)) < 0.18;
+
+    // 喺呢個底色上面用黑字定白字清楚啲。
+    public static Color ContrastTextColor(Color background)
+        => Luminance(background) > 0.35
+            ? Color.FromRgb(0x1A, 0x1A, 0x1A)
+            : Colors.White;
+
+    // ---------- 背景 ----------
+    private static string _bgCacheKey = "";
+    private static BitmapImage? _bgCache;
+
+    // 載入背景圖（凍結、解碼寬上限 2560 慳記憶體、按路徑+修改時間快取）。
+    // 讀唔到回 null 並寫 LastError。
+    public static BitmapImage? LoadBackgroundImage(AppearanceSettings settings)
+    {
+        string path = settings.BackgroundImagePath.Trim();
+        if (path.Length == 0 || !File.Exists(path))
+        {
+            if (path.Length > 0) LastError = $"背景圖片不存在：{path}";
+            return null;
+        }
+        try
+        {
+            string key = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
+            if (_bgCache != null && _bgCacheKey == key) return _bgCache;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.UriSource = new Uri(path, UriKind.Absolute);
+            bmp.DecodePixelWidth = 2560;
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.EndInit();
+            bmp.Freeze();
+            _bgCache = bmp;
+            _bgCacheKey = key;
+            LastError = "";
+            return bmp;
+        }
+        catch (Exception ex)
+        {
+            LastError = $"背景圖片載入失敗：{ex.Message}";
+            return null;
+        }
+    }
+
+    public static void ClearBackgroundImageCache()
+    {
+        _bgCache = null;
+        _bgCacheKey = "";
+    }
+
+    // 簡單版背景 brush（俾 window.Background 直接用）。
+    // 暗度/模糊喺 brush 度做唔到，要嗰啲效果請用背景層。
+    public static Brush CreateBackgroundBrush(
+        AppearanceSettings settings, ThemePalette theme)
+    {
+        switch (settings.Mode)
+        {
+            case BackgroundMode.Image:
+                BitmapImage? img = LoadBackgroundImage(settings);
+                if (img != null)
+                {
+                    var brush = new ImageBrush(img)
+                    {
+                        Stretch = ToStretch(settings.Fit),
+                        Opacity = settings.BackgroundOpacity,
+                    };
+                    brush.Freeze();
+                    return brush;
+                }
+                break;
+            case BackgroundMode.SolidColor:
+                if (TryParseColor(settings.BackgroundColorHex, out Color solid))
+                {
+                    var brush = new SolidColorBrush(solid)
+                    { Opacity = settings.BackgroundOpacity };
+                    brush.Freeze();
+                    return brush;
+                }
+                break;
+        }
+        // 跟主題（或自訂值無效）：用主題 Base 色；
+        // 有窗口材質嗰陣要透明，先透到 Mica/Acrylic。
+        if (settings.Material != WindowMaterial.None)
+            return Brushes.Transparent;
+        var themeBrush = new SolidColorBrush(ParseColor(theme.Base, Colors.Black));
+        themeBrush.Freeze();
+        return themeBrush;
+    }
+
+    // 砌背景層：底圖（可模糊）+ 黑色暗度遮罩，唔截滑鼠。
+    // 暗度/模糊只對背景圖有效；純色就係原色，唔會俾預設暗度改暗。
+    public static Grid CreateBackgroundLayer(
+        AppearanceSettings settings, ThemePalette theme)
+    {
+        var layer = new Grid
+        {
+            Name = BackgroundLayerName,
+            IsHitTestVisible = false,
+            ClipToBounds = true,
+            Opacity = settings.BackgroundOpacity,
+        };
+
+        bool handled = false;
+        if (settings.Mode == BackgroundMode.Image)
+        {
+            BitmapImage? img = LoadBackgroundImage(settings);
+            if (img != null)
+            {
+                double blur = settings.BackgroundBlur;
+                var image = new Image
+                {
+                    Source = img,
+                    Stretch = ToStretch(settings.Fit),
+                    // 模糊會令邊緣變淡，放大少少遮住淡邊。
+                    Margin = blur > 0
+                        ? new Thickness(-blur * 1.2)
+                        : new Thickness(0),
+                };
+                if (blur > 0)
+                {
+                    image.Effect = new BlurEffect
+                    {
+                        Radius = blur,
+                        RenderingBias = RenderingBias.Performance,
+                    };
+                }
+                layer.Children.Add(image);
+                double darkness = settings.BackgroundDarkness / 100.0;
+                if (darkness > 0)
+                {
+                    layer.Children.Add(new Border
+                    {
+                        Background = new SolidColorBrush(
+                            Color.FromArgb((byte)Math.Round(darkness * 255), 0, 0, 0)),
+                    });
+                }
+                handled = true;
+            }
+        }
+        else if (settings.Mode == BackgroundMode.SolidColor
+                 && TryParseColor(settings.BackgroundColorHex, out Color solid))
+        {
+            layer.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(solid),
+            });
+            handled = true;
+        }
+
+        if (!handled)
+        {
+            if (settings.Material != WindowMaterial.None)
+            {
+                // 材質模式：背景層全透明，俾 DWM backdrop 透出嚟。
+                layer.Background = Brushes.Transparent;
+            }
+            else
+            {
+                // 跟主題：綁 DynamicResource，主題切換自動跟，唔使重砌。
+                var border = new Border();
+                border.SetResourceReference(Border.BackgroundProperty, "BaseBrush");
+                layer.Children.Add(border);
+            }
+        }
+        return layer;
+    }
+
+    // 將背景層插入 root 最底（跨晒所有行列），舊嗰層會換走。
+    // 注意：root 入面原本嘅面板如果有不透明背景（例如側欄 SideBrush），
+    // 會遮住背景圖嗰部分，要透出嚟要嗰啲面板自己改半透明。
+    public static Grid AttachBackgroundLayer(
+        Grid root, AppearanceSettings settings, ThemePalette theme)
+    {
+        RemoveBackgroundLayer(root);
+        Grid layer = CreateBackgroundLayer(settings, theme);
+        Grid.SetRow(layer, 0);
+        Grid.SetColumn(layer, 0);
+        Grid.SetRowSpan(layer, Math.Max(1, root.RowDefinitions.Count));
+        Grid.SetColumnSpan(layer, Math.Max(1, root.ColumnDefinitions.Count));
+        root.Children.Insert(0, layer);
+        return layer;
+    }
+
+    public static void RemoveBackgroundLayer(Grid root)
+    {
+        for (int i = root.Children.Count - 1; i >= 0; i--)
+        {
+            if (root.Children[i] is FrameworkElement fe
+                && fe.Name == BackgroundLayerName)
+                root.Children.RemoveAt(i);
+        }
+    }
+
+    private static Stretch ToStretch(BackgroundFit fit) => fit switch
+    {
+        BackgroundFit.Fit => Stretch.Uniform,
+        BackgroundFit.Stretch => Stretch.Fill,
+        BackgroundFit.Center => Stretch.None,
+        _ => Stretch.UniformToFill,
+    };
+
+    public static BackgroundFit ParseFit(string? text)
+        => (text ?? "").Trim().ToLowerInvariant() switch
+        {
+            "fit" => BackgroundFit.Fit,
+            "stretch" => BackgroundFit.Stretch,
+            "center" => BackgroundFit.Center,
+            _ => BackgroundFit.Fill,
+        };
+
+    // ---------- 主色 ----------
+    // 將主色寫入 DynamicResource：AccentBrush / AccentTextBrush /
+    // OnAccentBrush / PlayingRowBrush。Themes.Apply 會覆寫晒，
+    // 所以次序係先套主題、再套主色。
+    public static void ApplyAccent(Color accent, ThemePalette theme)
+    {
+        var res = Application.Current.Resources;
+        Color baseColor = ParseColor(theme.Base, Colors.Black);
+        bool dark = IsDarkTheme(theme);
+
+        // AccentText 要喺底色上面睇得清：太暗就溝白、太淺就溝黑，
+        // 直到對比夠或者溝到盡。
+        Color accentText = accent;
+        for (int i = 0; i < 10; i++)
+        {
+            double l1 = Luminance(accentText), l2 = Luminance(baseColor);
+            double ratio = (Math.Max(l1, l2) + 0.05) / (Math.Min(l1, l2) + 0.05);
+            if (ratio >= 3.0) break;
+            accentText = Mix(accentText, dark ? Colors.White : Colors.Black, 0.18);
+        }
+
+        void Set(string key, Color c)
+        {
+            var brush = new SolidColorBrush(c);
+            brush.Freeze();
+            res[key] = brush;
+        }
+        Set("AccentBrush", accent);
+        Set("AccentTextBrush", accentText);
+        Set("OnAccentBrush", ContrastTextColor(accent));
+        Set("PlayingRowBrush",
+            Mix(ParseColor(theme.Hover, baseColor), accent, 0.18));
+    }
+
+    // 跟設定套主色：自訂色先即刻套；跟封面要等切歌有封面先套，
+    // 呢度唔郁（回 null）；跟主題就乜都唔做（Themes.Apply 已套）。
+    public static Color? ApplyAccentFromSettings(
+        AppearanceSettings settings, ThemePalette theme)
+    {
+        if (settings.EffectiveAccentMode == AccentMode.Custom
+            && TryParseColor(settings.AccentColorHex, out Color custom))
+        {
+            ApplyAccent(custom, theme);
+            return custom;
+        }
+        return null;
+    }
+
+    // 切歌嗰陣叫：開咗跟封面主色先提取同套用，回傳用咗嘅色。
+    public static Color? ApplyCoverAccent(BitmapSource? cover,
+        AppearanceSettings settings, ThemePalette theme)
+    {
+        if (!settings.AccentFromCover || cover == null) return null;
+        Color? accent = ExtractAccentColor(cover, IsDarkTheme(theme));
+        if (accent == null) return null;
+        ApplyAccent(accent.Value, theme);
+        return accent;
+    }
+
+    public static Color? ApplyCoverAccent(byte[]? coverBytes,
+        AppearanceSettings settings, ThemePalette theme)
+    {
+        if (!settings.AccentFromCover || coverBytes == null
+            || coverBytes.Length == 0)
+            return null;
+        Color? accent = ExtractAccentColor(coverBytes, IsDarkTheme(theme));
+        if (accent == null) return null;
+        ApplyAccent(accent.Value, theme);
+        return accent;
+    }
+
+    // ---------- 封面主色提取 ----------
+    // 縮到 96px、量化色桶計數，鮮豔色加權，避開近黑/近白/灰
+    // （除非成張圖都係灰階）。回傳原色，唔做亮度調整。
+    public static Color? ExtractDominantColor(BitmapSource? source)
+    {
+        if (source == null) return null;
+        try
+        {
+            BitmapSource small = source;
+            if (source.PixelWidth > 96 || source.PixelHeight > 96)
+            {
+                double scale = 96.0 / Math.Max(source.PixelWidth, source.PixelHeight);
+                small = new TransformedBitmap(source,
+                    new ScaleTransform(scale, scale));
+            }
+            var converted = new FormatConvertedBitmap(
+                small, PixelFormats.Bgra32, null, 0);
+            int w = converted.PixelWidth, h = converted.PixelHeight;
+            if (w <= 0 || h <= 0) return null;
+            int stride = w * 4;
+            byte[] pixels = new byte[stride * h];
+            converted.CopyPixels(pixels, stride, 0);
+
+            // key = 量化後 RGB（每通道 4 bit），值 = 計數同原色總和。
+            var buckets = new Dictionary<int, (long Count, long R, long G, long B)>();
+            long totalR = 0, totalG = 0, totalB = 0, total = 0;
+            for (int i = 0; i + 3 < pixels.Length; i += 4)
+            {
+                byte b = pixels[i], g = pixels[i + 1], r = pixels[i + 2], a = pixels[i + 3];
+                if (a < 128) continue;
+                int key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+                buckets.TryGetValue(key, out var cur);
+                buckets[key] = (cur.Count + 1, cur.R + r, cur.G + g, cur.B + b);
+                totalR += r; totalG += g; totalB += b; total++;
+            }
+            if (total == 0) return null;
+
+            Color? best = null;
+            double bestScore = -1;
+            Color? bestAny = null;
+            double bestAnyScore = -1;
+            foreach (var (count, sumR, sumG, sumB) in buckets.Values)
+            {
+                var avg = Color.FromRgb(
+                    (byte)(sumR / count), (byte)(sumG / count), (byte)(sumB / count));
+                var (_, sat, light) = RgbToHsl(avg);
+                // 鮮豔加權：灰色唔好搶贏真正嘅主色。
+                double score = count * (0.2 + sat * sat);
+                if (score > bestAnyScore)
+                {
+                    bestAnyScore = score;
+                    bestAny = avg;
+                }
+                if (sat < 0.22 || light < 0.07 || light > 0.93) continue;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = avg;
+                }
+            }
+            return best ?? bestAny ?? Color.FromRgb(
+                (byte)(totalR / total), (byte)(totalG / total), (byte)(totalB / total));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static Color? ExtractDominantColor(byte[]? imageBytes)
+    {
+        if (imageBytes == null || imageBytes.Length == 0) return null;
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.StreamSource = new MemoryStream(imageBytes);
+            bmp.DecodePixelWidth = 96;
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.EndInit();
+            bmp.Freeze();
+            return ExtractDominantColor(bmp);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // 主色版：提取之後將飽和度/亮度拉返去做主色睇得清嘅範圍。
+    public static Color? ExtractAccentColor(BitmapSource? cover, bool darkBackground)
+    {
+        Color? dominant = ExtractDominantColor(cover);
+        return dominant == null
+            ? null
+            : NormalizeAccent(dominant.Value, darkBackground);
+    }
+
+    public static Color? ExtractAccentColor(byte[]? coverBytes, bool darkBackground)
+    {
+        Color? dominant = ExtractDominantColor(coverBytes);
+        return dominant == null
+            ? null
+            : NormalizeAccent(dominant.Value, darkBackground);
+    }
+
+    public static Color NormalizeAccent(Color color, bool darkBackground)
+    {
+        var (h, s, l) = RgbToHsl(color);
+        // 近灰階封面唔好硬谷飽和度變怪色，淨係調亮度。
+        if (s >= 0.12) s = Math.Clamp(s, 0.35, 0.85);
+        l = darkBackground
+            ? Math.Clamp(l, 0.45, 0.68)
+            : Math.Clamp(l, 0.32, 0.52);
+        return HslToRgb(h, s, l);
+    }
+
+    private static (double H, double S, double L) RgbToHsl(Color c)
+    {
+        double r = c.R / 255.0, g = c.G / 255.0, b = c.B / 255.0;
+        double max = Math.Max(r, Math.Max(g, b));
+        double min = Math.Min(r, Math.Min(g, b));
+        double l = (max + min) / 2;
+        if (Math.Abs(max - min) < 0.0001) return (0, 0, l);
+        double d = max - min;
+        double s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        double h;
+        if (max == r) h = (g - b) / d + (g < b ? 6 : 0);
+        else if (max == g) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+        return (h / 6, s, l);
+    }
+
+    private static Color HslToRgb(double h, double s, double l)
+    {
+        if (s < 0.0001)
+        {
+            byte v = (byte)Math.Round(l * 255);
+            return Color.FromRgb(v, v, v);
+        }
+        double q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+        double p = 2 * l - q;
+        static double Hue(double p, double q, double t)
+        {
+            if (t < 0) t += 1;
+            if (t > 1) t -= 1;
+            if (t < 1.0 / 6) return p + (q - p) * 6 * t;
+            if (t < 1.0 / 2) return q;
+            if (t < 2.0 / 3) return p + (q - p) * (2.0 / 3 - t) * 6;
+            return p;
+        }
+        return Color.FromRgb(
+            (byte)Math.Round(Hue(p, q, h + 1.0 / 3) * 255),
+            (byte)Math.Round(Hue(p, q, h) * 255),
+            (byte)Math.Round(Hue(p, q, h - 1.0 / 3) * 255));
+    }
+
+    // ---------- 窗口材質（DWM） ----------
+    public static WindowMaterial ParseMaterial(string? text)
+        => (text ?? "").Trim().ToLowerInvariant() switch
+        {
+            "mica" => WindowMaterial.Mica,
+            "mica-alt" or "micaalt" or "tabbed" => WindowMaterial.MicaAlt,
+            "acrylic" => WindowMaterial.Acrylic,
+            _ => WindowMaterial.None,
+        };
+
+    private static int WindowsBuild => Environment.OSVersion.Version.Build;
+
+    public static bool IsMaterialSupported(WindowMaterial material) => material switch
+    {
+        WindowMaterial.None => true,
+        // Mica 要 Win11（22000+）；Acrylic 後備路 Win10 1803+ 都有。
+        WindowMaterial.Mica or WindowMaterial.MicaAlt => WindowsBuild >= 22000,
+        WindowMaterial.Acrylic => WindowsBuild >= 17134,
+        _ => false,
+    };
+
+    private const int DwmwaUseImmersiveDarkMode = 20;
+    private const int DwmwaSystemBackdropType = 38;
+    private const int DwmwaMicaEffect = 1029; // Win11 22000 舊路
+    private const int DwmsbtNone = 1;
+    private const int DwmsbtMainWindow = 2;       // Mica
+    private const int DwmsbtTransientWindow = 3;  // Acrylic
+    private const int DwmsbtTabbedWindow = 4;     // Mica Alt
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(
+        IntPtr hwnd, int attribute, ref int value, int size);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowCompositionAttribute(
+        IntPtr hwnd, ref WindowCompositionAttributeData data);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AccentPolicy
+    {
+        public int AccentState;
+        public int AccentFlags;
+        public int GradientColor; // AABBGGRR
+        public int AnimationId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowCompositionAttributeData
+    {
+        public int Attribute; // WCA_ACCENT_POLICY = 19
+        public IntPtr Data;
+        public int SizeOfData;
+    }
+
+    // 套窗口材質。視窗未建立 hwnd 會延到 SourceInitialized 先套，
+    // 嗰陣都回 true。唔支援嘅材質（例如 Win10 揀 Mica）回 false
+    // 並寫 LastError，唔會改壞視窗。材質開咗會將 window.Background
+    // 設透明（唔係 WPF 不透明底色會遮晒 backdrop）；關返嗰陣如果
+    // 背景仲係透明就還原跟主題 BaseBrush。
+    // 注意：有不透明背景層/面板遮住嘅部分一樣透唔到材質。
+    public static bool ApplyWindowMaterial(
+        Window window, WindowMaterial material, bool darkMode)
+    {
+        IntPtr hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero)
+        {
+            void OnSourceInitialized(object? sender, EventArgs e)
+            {
+                window.SourceInitialized -= OnSourceInitialized;
+                ApplyWindowMaterial(window, material, darkMode);
+            }
+            window.SourceInitialized += OnSourceInitialized;
+            return true;
+        }
+
+        try
+        {
+            int dark = darkMode ? 1 : 0;
+            DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode,
+                ref dark, sizeof(int));
+
+            bool ok;
+            if (material == WindowMaterial.None)
+            {
+                ok = ClearBackdrop(hwnd);
+                if (window.Background == Brushes.Transparent)
+                    window.SetResourceReference(
+                        Window.BackgroundProperty, "BaseBrush");
+            }
+            else if (!IsMaterialSupported(material))
+            {
+                LastError = material == WindowMaterial.Acrylic
+                    ? "Acrylic 需要 Windows 10 1803 或以上。"
+                    : "Mica 需要 Windows 11。";
+                ClearBackdrop(hwnd);
+                return false;
+            }
+            else if (WindowsBuild >= 22621)
+            {
+                // Win11 22H2+：正式 DWM backdrop type。
+                int backdrop = material switch
+                {
+                    WindowMaterial.Mica => DwmsbtMainWindow,
+                    WindowMaterial.MicaAlt => DwmsbtTabbedWindow,
+                    _ => DwmsbtTransientWindow,
+                };
+                ok = DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType,
+                    ref backdrop, sizeof(int)) == 0;
+            }
+            else if (material is WindowMaterial.Mica or WindowMaterial.MicaAlt)
+            {
+                // Win11 22000：未有 backdrop type，用舊 Mica 屬性
+                // （Mica Alt 喺呢版分唔到，當 Mica）。
+                int mica = 1;
+                ok = DwmSetWindowAttribute(hwnd, DwmwaMicaEffect,
+                    ref mica, sizeof(int)) == 0;
+            }
+            else
+            {
+                // Win10 Acrylic：合成屬性後備，帶深/淺色調。
+                ok = SetAccentPolicy(hwnd, accentState: 4, // ACRYLICBLURBEHIND
+                    gradientColor: darkMode ? unchecked((int)0xB3181818)
+                                            : unchecked((int)0xB3F5F5F5));
+            }
+
+            if (ok && material != WindowMaterial.None)
+            {
+                window.Background = Brushes.Transparent;
+                LastError = "";
+            }
+            else if (!ok)
+            {
+                LastError = "窗口材質套用失敗（DWM 拒絕）。";
+            }
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            LastError = $"窗口材質套用失敗：{ex.Message}";
+            return false;
+        }
+    }
+
+    private static bool ClearBackdrop(IntPtr hwnd)
+    {
+        bool ok = true;
+        if (WindowsBuild >= 22621)
+        {
+            int none = DwmsbtNone;
+            ok = DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType,
+                ref none, sizeof(int)) == 0;
+        }
+        else if (WindowsBuild >= 22000)
+        {
+            int mica = 0;
+            DwmSetWindowAttribute(hwnd, DwmwaMicaEffect,
+                ref mica, sizeof(int));
+        }
+        if (WindowsBuild < 22621)
+        {
+            // 清走 Win10 Acrylic 後備（ACCENT_DISABLED = 0）。
+            SetAccentPolicy(hwnd, accentState: 0, gradientColor: 0);
+        }
+        return ok;
+    }
+
+    private static bool SetAccentPolicy(
+        IntPtr hwnd, int accentState, int gradientColor)
+    {
+        var policy = new AccentPolicy
+        {
+            AccentState = accentState,
+            AccentFlags = 0,
+            GradientColor = gradientColor,
+            AnimationId = 0,
+        };
+        int size = Marshal.SizeOf<AccentPolicy>();
+        IntPtr ptr = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(policy, ptr, false);
+            var data = new WindowCompositionAttributeData
+            {
+                Attribute = 19, // WCA_ACCENT_POLICY
+                Data = ptr,
+                SizeOfData = size,
+            };
+            return SetWindowCompositionAttribute(hwnd, ref data) != 0;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    // ---------- 自訂圖標 ----------
+    // 載入圖標圖（.ico 揀最大嗰格，其他格式解碼寬上限 256）。
+    // 俾 window.Icon 同系統匣 IconSource 共用。讀唔到回 null。
+    public static ImageSource? LoadIconSource(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        path = path.Trim();
+        if (!File.Exists(path))
+        {
+            LastError = $"圖標檔案不存在：{path}";
+            return null;
+        }
+        try
+        {
+            ImageSource source;
+            if (path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+            {
+                var decoder = new IconBitmapDecoder(
+                    new Uri(path, UriKind.Absolute),
+                    BitmapCreateOptions.PreservePixelFormat,
+                    BitmapCacheOption.OnLoad);
+                source = decoder.Frames
+                    .OrderByDescending(f => f.PixelWidth * f.PixelHeight)
+                    .First();
+            }
+            else
+            {
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.UriSource = new Uri(path, UriKind.Absolute);
+                bmp.DecodePixelWidth = 256;
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.EndInit();
+                source = bmp;
+            }
+            if (source.CanFreeze) source.Freeze();
+            LastError = "";
+            return source;
+        }
+        catch (Exception ex)
+        {
+            LastError = $"圖標載入失敗：{ex.Message}";
+            return null;
+        }
+    }
+
+    // 套自訂圖標去視窗（標題列/工作列/Alt-Tab）。路徑留空 = 清除，
+    // 還原程式預設圖標。exe 檔案本身嘅圖標執行時改唔到。
+    // 載入失敗回 false 並保留現有圖標，唔會清走。
+    public static bool ApplyCustomIcon(Window window, string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            window.Icon = null;
+            return true;
+        }
+        ImageSource? icon = LoadIconSource(path);
+        if (icon == null) return false;
+        window.Icon = icon;
+        return true;
+    }
+}

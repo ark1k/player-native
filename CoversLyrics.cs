@@ -213,6 +213,7 @@ public partial class MainWindow
                         if (_current == track)
                         {
                             NowCoverImage.Source = bmp;
+                            RefreshPlayerAccent();
                             // 面板/全螢幕大封面由 LoadLargeCoverAsync 原來源解碼，
                             // 唔好用 68px 縮圖覆寫（會 blur）
                         }
@@ -631,7 +632,15 @@ public partial class MainWindow
     private readonly Dictionary<ListBox, int> _lyricScrollGen = new();
 
     private void LyricsButton_Click(object sender, RoutedEventArgs e)
-        => SetRightPanel(_lyricsVisible ? "none" : "lyrics");
+    {
+        if (_uiVersion == 2 && !_fullscreen)
+        {
+            SetXpTab(true);
+            SetXpPane("lyrics");
+            return;
+        }
+        SetRightPanel(_lyricsVisible ? "none" : "lyrics");
+    }
 
     private void InitLyricsPanel()
     {

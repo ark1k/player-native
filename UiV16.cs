@@ -124,6 +124,8 @@ public partial class MainWindow
             FullscreenShift.BeginAnimation(TranslateTransform.YProperty, slide);
             AnimateSpline(FullscreenPanel, OpacityProperty, 1, 0, 300);
         }
+        SyncChevron();
+        RefreshPlayerAccent();
     }
 
     private void FsSeekBar_MouseDown(object sender, MouseButtonEventArgs e)
@@ -157,6 +159,7 @@ public partial class MainWindow
             if (_fullscreen) FadeSlideIn(FsTitleText, fromY: 8);
         }
         UpdateFormatPill();
+        RefreshPlayerAccent();
     }
 
     // 大封面：原來源解碼 860px（全螢幕 430 顯示嘅 2 倍），
@@ -194,6 +197,7 @@ public partial class MainWindow
             FsLyricsCoverImage.Source = bmp;
             FsQueueCoverImage.Source = bmp;
             FadeSlideIn(PanelCoverImage, fromY: 0, ms: 240);
+            RefreshPlayerAccent();
             if (_fullscreen) FadeSlideIn(FsCoverImage, fromY: 0, ms: 240);
         }
     }

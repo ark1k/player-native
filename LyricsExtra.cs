@@ -1,0 +1,692 @@
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace MusicPlayerNative;
+
+// 歌詞附加功能（後台批次）：編輯儲存／匯出 .lrc、手動載入、快取清除／大小、
+// 逐首偏移儲存、簡體轉繁體顯示、下一首歌詞預載。
+//
+// 同現有實作嘅分工（唔重複）：
+// - 本地讀取次序（中央資料夾 > 同名 .lrc/.txt > DB 快取 > 內嵌）仍然係
+//   CoversLyrics.cs 嘅 ReadLyricsText；線上搜尋仍然係 OnlineLyrics。
+// - 中央歌詞資料夾沿用舊版 %APPDATA%\Music Player\lyrics，同
+//   ReadLyricsText / CacheOnlineLyrics 同一個，編輯儲存寫入去即刻俾現有
+//   讀取次序第一位讀到，唔使改讀取邏輯。
+// - 編輯／手動載入嘅檔案第一行寫 [x-song-path:<歌曲路徑>] 標記
+//   （ReadLyricsText 已會 StripSongPathMarker 濾走，唔會顯示）；
+//   線上快取（CacheOnlineLyrics 寫入）冇標記。清除快取就靠呢個分別：
+//   只刪冇標記嘅線上快取，編輯過／手動載入嘅歌詞唔會俾清快取刪走。
+// - 舊版 library.db 維持只讀（原生版同舊版共存）：逐首偏移唔寫 DB，
+//   存原生版自己 %APPDATA%\Music Player Native\lyrics-offsets.tsv，
+//   讀取時覆蓋 Track.LyricsOffset（DB 舊值做後備）。
+// - Track.LyricsText / LyricsOffset 係 init-only，呢度唔改 Track 物件；
+//   儲存後呼叫方要重新 LoadLyricsAsync，偏移顯示要改用 GetLyricsOffset。
+public static class LyricsExtra
+{
+    // ---------- 路徑 ----------
+
+    /// <summary>中央歌詞資料夾（同 CoversLyrics.ReadLyricsText 一致）。</summary>
+    public static string CentralLyricsDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "Music Player", "lyrics");
+
+    /// <summary>原生版自己嘅資料夾（偏移檔放呢度，唔掂舊版 DB）。</summary>
+    public static string NativeDataDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "Music Player Native");
+
+    private static string OffsetFilePath =>
+        Path.Combine(NativeDataDir, "lyrics-offsets.tsv");
+
+    private const string SongPathMarkerPrefix = "[x-song-path:";
+    private const long MaxManualLyricsBytes = 2 * 1024 * 1024;
+
+    // ---------- 編輯儲存 ----------
+
+    /// <summary>
+    /// 將編輯後歌詞儲存去中央歌詞資料夾，回傳實際檔案路徑。
+    /// 檔名「歌手 - 歌名.lrc」（無歌手用「歌名.lrc」），同現有讀取次序對齊；
+    /// 若同名檔已被另一首歌（標記路徑唔同）佔用，改用加路徑雜湊後綴嘅檔名，
+    /// 唔覆寫人哋首歌。無標記嘅同名檔視為線上快取，編輯儲存直接取代。
+    /// 文字原樣儲存（只統一換行、去走舊標記），唔做簡繁轉換。
+    /// </summary>
+    public static async Task<string> SaveEditedLyricsAsync(
+        Track track, string text, CancellationToken cancellationToken = default)
+    {
+        string body = NormalizeLyricsBody(text);
+        if (body.Length == 0)
+            throw new InvalidDataException("歌詞內容為空，未有儲存。");
+        Directory.CreateDirectory(CentralLyricsDir);
+        string path = ResolveEditedLyricsPath(track);
+        string content = SongPathMarkerPrefix + track.Path + "]\n" + body + "\n";
+        await WriteFileAtomicAsync(path, content, bom: false, cancellationToken)
+            .ConfigureAwait(false);
+        ClearPreloadedLyrics(track);
+        return path;
+    }
+
+    /// <summary>
+    /// 讀返呢首歌編輯／手動載入過嘅歌詞（中央資料夾入面標記路徑相符嘅檔）；
+    /// 冇就回 null。線上快取（無標記）唔當編輯版，唔會喺度回傳。
+    /// </summary>
+    public static string? TryReadEditedLyrics(Track track)
+    {
+        foreach (string path in EditedCandidatePaths(track))
+        {
+            try
+            {
+                if (!File.Exists(path)) continue;
+                string raw = ReadTextFile(path);
+                if (ExtractSongPathMarker(raw) == track.Path)
+                    return NormalizeLyricsBody(raw);
+            }
+            catch { /* 讀唔到當冇 */ }
+        }
+        return null;
+    }
+
+    // 編輯檔候選：雜湊名（撞名時用）先，普通名後。
+    private static IEnumerable<string> EditedCandidatePaths(Track track)
+    {
+        yield return Path.Combine(CentralLyricsDir, HashedLyricsFileName(track));
+        yield return Path.Combine(CentralLyricsDir, PlainLyricsFileName(track));
+    }
+
+    private static string ResolveEditedLyricsPath(Track track)
+    {
+        string hashed = Path.Combine(CentralLyricsDir, HashedLyricsFileName(track));
+        string plain = Path.Combine(CentralLyricsDir, PlainLyricsFileName(track));
+        // 之前撞名用開雜湊名就繼續用，唔好喺兩個檔之間跳。
+        if (File.Exists(hashed) && MarkerMatches(hashed, track.Path))
+            return hashed;
+        if (File.Exists(plain))
+        {
+            string? marker = TryExtractMarkerFromFile(plain);
+            // 標記係自己、或者無標記（線上快取）：用普通名，現有讀取即刻讀到。
+            if (marker == null || marker == track.Path) return plain;
+            return hashed; // 俾另一首歌佔用，唔覆寫
+        }
+        return plain;
+    }
+
+    private static bool MarkerMatches(string path, string trackPath)
+        => TryExtractMarkerFromFile(path) == trackPath;
+
+    private static string? TryExtractMarkerFromFile(string path)
+    {
+        // 標記喺檔頭第一行：統計／清除掃成個資料夾時只讀頭 8KB，唔成檔讀。
+        try
+        {
+            using var fs = File.OpenRead(path);
+            byte[] head = new byte[Math.Min(8192, fs.Length)];
+            int read = fs.Read(head, 0, head.Length);
+            return ExtractSongPathMarker(
+                DecodeTextBytes(head[..read]));
+        }
+        catch { return null; }
+    }
+
+    private static string? ExtractSongPathMarker(string text)
+    {
+        var m = Regex.Match(text, @"\[x-song-path:([^\]]*)\]");
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    /// <summary>中央資料夾普通檔名：「歌手 - 歌名.lrc」，無歌手用「歌名.lrc」。</summary>
+    public static string PlainLyricsFileName(Track track)
+        => string.IsNullOrWhiteSpace(track.Artist)
+            ? SafeFileName(track.Title) + ".lrc"
+            : SafeFileName(track.Artist) + " - " + SafeFileName(track.Title) + ".lrc";
+
+    private static string HashedLyricsFileName(Track track)
+    {
+        string hash = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(track.Path)))[..8]
+            .ToLowerInvariant();
+        string plain = PlainLyricsFileName(track);
+        return plain[..^4] + "." + hash + ".lrc";
+    }
+
+    private static string SafeFileName(string value)
+    {
+        string safe = string.Concat((value ?? "").Select(c =>
+            Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim();
+        return safe.Length == 0 ? "未命名" : safe;
+    }
+
+    // 統一換行、去 BOM 字元同舊標記、去頭尾空白行；內容本身唔郁。
+    private static string NormalizeLyricsBody(string? text)
+    {
+        string body = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n')
+            .TrimStart('\uFEFF');
+        body = Regex.Replace(body, @"\[x-song-path:[^\]]*\]\n?", "");
+        return body.Trim();
+    }
+
+    // ---------- 匯出 .lrc ----------
+
+    /// <summary>匯出對話框建議檔名（同中央資料夾普通名一致）。</summary>
+    public static string SuggestedLrcFileName(Track track)
+        => PlainLyricsFileName(track);
+
+    /// <summary>
+    /// 將歌詞匯出做 .lrc 檔（UTF-8 連 BOM，方便其他播放器讀）。
+    /// 唔寫 x-song-path 標記（匯出檔要通用）；原文冇 [ti:] 標籤先補
+    /// [ti:]/[ar:]/[al:] 檔頭，已有就原樣唔重複加。
+    /// </summary>
+    public static async Task ExportLrcAsync(
+        Track track, string text, string destinationPath,
+        CancellationToken cancellationToken = default)
+    {
+        string body = NormalizeLyricsBody(text);
+        if (body.Length == 0)
+            throw new InvalidDataException("歌詞內容為空，未有匯出。");
+        if (!Regex.IsMatch(body, @"\[ti:", RegexOptions.IgnoreCase))
+        {
+            var header = new StringBuilder();
+            header.Append("[ti:").Append(track.Title).Append("]\n");
+            if (!string.IsNullOrWhiteSpace(track.Artist))
+                header.Append("[ar:").Append(track.Artist).Append("]\n");
+            if (!string.IsNullOrWhiteSpace(track.Album))
+                header.Append("[al:").Append(track.Album).Append("]\n");
+            body = header + body;
+        }
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(destinationPath));
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        await WriteFileAtomicAsync(destinationPath, body + "\n",
+            bom: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    // ---------- 手動載入 ----------
+
+    /// <summary>
+    /// 讀取用戶揀嘅歌詞檔（.lrc/.txt，上限 2MB）。
+    /// 編碼：認 UTF-8/UTF-16 BOM，冇 BOM 先嚴格 UTF-8，唔得先用取代字元兜底
+    /// （.NET 內置冇 GB18030/Big5 碼頁，舊式 ANSI 中文檔可能出亂碼，
+    /// 轉做 UTF-8 再載入即可）。回傳已去標記、統一換行嘅文字。
+    /// </summary>
+    public static async Task<string> ReadManualLyricsFileAsync(
+        string path, CancellationToken cancellationToken = default)
+    {
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext is not (".lrc" or ".txt"))
+            throw new InvalidDataException("只支援 .lrc 或 .txt 歌詞檔。");
+        var info = new FileInfo(path);
+        if (!info.Exists)
+            throw new FileNotFoundException("找不到歌詞檔。", path);
+        if (info.Length > MaxManualLyricsBytes)
+            throw new InvalidDataException("歌詞檔太大（上限 2MB）。");
+        byte[] bytes = await File.ReadAllBytesAsync(path, cancellationToken)
+            .ConfigureAwait(false);
+        string body = NormalizeLyricsBody(DecodeTextBytes(bytes));
+        if (body.Length == 0)
+            throw new InvalidDataException("歌詞檔內容為空。");
+        return body;
+    }
+
+    /// <summary>
+    /// 手動載入歌詞檔並即刻存做呢首歌嘅編輯版（中央資料夾連標記），
+    /// 之後現有讀取次序會優先讀到。回傳 (歌詞文字, 儲存路徑)。
+    /// </summary>
+    public static async Task<(string Text, string SavedPath)> ImportManualLyricsAsync(
+        Track track, string sourcePath, CancellationToken cancellationToken = default)
+    {
+        string text = await ReadManualLyricsFileAsync(sourcePath, cancellationToken)
+            .ConfigureAwait(false);
+        string saved = await SaveEditedLyricsAsync(track, text, cancellationToken)
+            .ConfigureAwait(false);
+        return (text, saved);
+    }
+
+    private static string ReadTextFile(string path)
+        => DecodeTextBytes(File.ReadAllBytes(path));
+
+    private static string DecodeTextBytes(byte[] bytes)
+    {
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+            return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+            return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+        try
+        {
+            return new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            return Encoding.UTF8.GetString(bytes); // 取代字元兜底，唔阻載入
+        }
+    }
+
+    private static async Task WriteFileAtomicAsync(
+        string path, string content, bool bom, CancellationToken cancellationToken)
+    {
+        string tmp = path + ".tmp";
+        await File.WriteAllTextAsync(tmp, content,
+            new UTF8Encoding(bom), cancellationToken).ConfigureAwait(false);
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    // ---------- 快取大小／清除 ----------
+    // 「快取」指中央資料夾入面無標記嘅線上歌詞檔；有標記嘅係編輯／手動版，
+    // 分開統計、清除時保留。
+
+    public sealed record LyricsCacheStats(
+        int OnlineFileCount, long OnlineBytes,
+        int EditedFileCount, long EditedBytes)
+    {
+        public int TotalFileCount => OnlineFileCount + EditedFileCount;
+        public long TotalBytes => OnlineBytes + EditedBytes;
+    }
+
+    public sealed record LyricsClearResult(
+        int DeletedFiles, long FreedBytes, int FailedFiles);
+
+    /// <summary>中央歌詞資料夾大小統計（線上快取同編輯版分開計）。</summary>
+    public static LyricsCacheStats GetCacheStats()
+    {
+        int onlineCount = 0, editedCount = 0;
+        long onlineBytes = 0, editedBytes = 0;
+        try
+        {
+            if (!Directory.Exists(CentralLyricsDir))
+                return new LyricsCacheStats(0, 0, 0, 0);
+            foreach (string path in Directory.EnumerateFiles(
+                         CentralLyricsDir, "*.lrc"))
+            {
+                long len;
+                try { len = new FileInfo(path).Length; } catch { continue; }
+                if (TryExtractMarkerFromFile(path) != null)
+                {
+                    editedCount++; editedBytes += len;
+                }
+                else
+                {
+                    onlineCount++; onlineBytes += len;
+                }
+            }
+        }
+        catch { /* 統計失敗回已計到嘅部分 */ }
+        return new LyricsCacheStats(
+            onlineCount, onlineBytes, editedCount, editedBytes);
+    }
+
+    /// <summary>
+    /// 清除全部線上歌詞快取（無標記檔案）；編輯／手動載入版保留。
+    /// 同時清走下一首預載槽，免清完仲用返舊預載。
+    /// </summary>
+    public static LyricsClearResult ClearOnlineLyricsCache()
+    {
+        int deleted = 0, failed = 0;
+        long freed = 0;
+        try
+        {
+            if (Directory.Exists(CentralLyricsDir))
+            {
+                foreach (string path in Directory.EnumerateFiles(
+                             CentralLyricsDir, "*.lrc").ToList())
+                {
+                    if (TryExtractMarkerFromFile(path) != null) continue;
+                    try
+                    {
+                        long len = new FileInfo(path).Length;
+                        File.Delete(path);
+                        deleted++; freed += len;
+                    }
+                    catch { failed++; }
+                }
+            }
+        }
+        catch { /* 資料夾讀唔到當冇嘢清 */ }
+        ClearPreloadedLyrics();
+        return new LyricsClearResult(deleted, freed, failed);
+    }
+
+    /// <summary>
+    /// 清除單首歌嘅歌詞快取（重新搜尋前用）：刪走佢嘅線上快取檔；
+    /// includeEdited=true 先連編輯／手動版一齊刪（預設保留）。
+    /// </summary>
+    public static LyricsClearResult ClearLyricsCacheForTrack(
+        Track track, bool includeEdited = false)
+    {
+        int deleted = 0, failed = 0;
+        long freed = 0;
+        foreach (string path in EditedCandidatePaths(track)
+                     .Append(Path.Combine(CentralLyricsDir,
+                         SafeFileName(track.Title) + ".lrc"))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (!File.Exists(path)) continue;
+                string? marker = TryExtractMarkerFromFile(path);
+                bool isEdited = marker != null;
+                if (isEdited && marker != track.Path) continue; // 人哋首歌
+                if (isEdited && !includeEdited) continue;
+                long len = new FileInfo(path).Length;
+                File.Delete(path);
+                deleted++; freed += len;
+            }
+            catch { failed++; }
+        }
+        ClearPreloadedLyrics(track);
+        return new LyricsClearResult(deleted, freed, failed);
+    }
+
+    /// <summary>快取大小顯示文字，例如「12 首 · 340 KB」。</summary>
+    public static string FormatCacheSize(LyricsCacheStats stats)
+        => $"{stats.OnlineFileCount} 首 · {FormatBytes(stats.OnlineBytes)}";
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024)
+            return (bytes / 1024.0).ToString("0.#", CultureInfo.InvariantCulture) + " KB";
+        return (bytes / 1024.0 / 1024.0)
+            .ToString("0.##", CultureInfo.InvariantCulture) + " MB";
+    }
+
+    // ---------- 逐首偏移儲存 ----------
+    // 範圍 ±120 秒、0.5 秒步進（跟舊版）。存原生版自己 TSV，
+    // 一行一首「路徑<TAB>偏移秒數」；冇記錄就用返 DB 嘅 Track.LyricsOffset。
+
+    public const double MaxLyricsOffsetSecs = 120;
+    public const double LyricsOffsetStepSecs = 0.5;
+
+    private static readonly object _offsetLock = new();
+    private static Dictionary<string, double>? _offsets;
+
+    /// <summary>將偏移夾入 ±120 秒並四捨五入到 0.5 秒步進。</summary>
+    public static double NormalizeLyricsOffset(double seconds)
+    {
+        if (double.IsNaN(seconds) || double.IsInfinity(seconds)) return 0;
+        double stepped = Math.Round(seconds / LyricsOffsetStepSecs)
+            * LyricsOffsetStepSecs;
+        return Math.Clamp(stepped, -MaxLyricsOffsetSecs, MaxLyricsOffsetSecs);
+    }
+
+    /// <summary>呢首歌目前生效嘅偏移：原生版存檔優先，冇先用 DB 舊值，再冇係 0。</summary>
+    public static double GetLyricsOffset(Track track)
+    {
+        lock (_offsetLock)
+        {
+            if (LoadOffsetsLocked().TryGetValue(track.Path, out double saved))
+                return saved;
+        }
+        return NormalizeLyricsOffset(track.LyricsOffset ?? 0);
+    }
+
+    /// <summary>呢首歌有冇喺原生版存過偏移（唔計 DB 舊值）。</summary>
+    public static bool HasSavedLyricsOffset(Track track)
+    {
+        lock (_offsetLock) return LoadOffsetsLocked().ContainsKey(track.Path);
+    }
+
+    /// <summary>
+    /// 儲存逐首偏移（自動夾範圍／步進），回傳實際儲存值。
+    /// 存 0 係明確存 0（會蓋過 DB 舊值）；想還原用 DB 值用 ClearLyricsOffset。
+    /// </summary>
+    public static double SaveLyricsOffset(Track track, double seconds)
+    {
+        double value = NormalizeLyricsOffset(seconds);
+        lock (_offsetLock)
+        {
+            LoadOffsetsLocked()[track.Path] = value;
+            PersistOffsetsLocked();
+        }
+        return value;
+    }
+
+    /// <summary>喺目前生效偏移上加減（例如 ±0.5），儲存並回傳新值。</summary>
+    public static double AdjustLyricsOffset(Track track, double deltaSeconds)
+        => SaveLyricsOffset(track, GetLyricsOffset(track) + deltaSeconds);
+
+    /// <summary>刪走原生版存檔偏移，還原用 DB 舊值（冇就係 0）。</summary>
+    public static void ClearLyricsOffset(Track track)
+    {
+        lock (_offsetLock)
+        {
+            if (LoadOffsetsLocked().Remove(track.Path))
+                PersistOffsetsLocked();
+        }
+    }
+
+    private static Dictionary<string, double> LoadOffsetsLocked()
+    {
+        if (_offsets != null) return _offsets;
+        var dict = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (File.Exists(OffsetFilePath))
+            {
+                foreach (string line in File.ReadAllLines(OffsetFilePath))
+                {
+                    int tab = line.LastIndexOf('\t');
+                    if (tab <= 0) continue;
+                    if (double.TryParse(line[(tab + 1)..],
+                            NumberStyles.Float, CultureInfo.InvariantCulture,
+                            out double v))
+                        dict[line[..tab]] = NormalizeLyricsOffset(v);
+                }
+            }
+        }
+        catch { /* 讀唔到當冇存檔 */ }
+        _offsets = dict;
+        return dict;
+    }
+
+    private static void PersistOffsetsLocked()
+    {
+        try
+        {
+            Directory.CreateDirectory(NativeDataDir);
+            string tmp = OffsetFilePath + ".tmp";
+            File.WriteAllLines(tmp, LoadOffsetsLocked().Select(kv =>
+                kv.Key + "\t" + kv.Value.ToString(
+                    CultureInfo.InvariantCulture)));
+            File.Move(tmp, OffsetFilePath, overwrite: true);
+        }
+        catch { /* 存唔到唔阻播放，下次再試 */ }
+    }
+
+    // ---------- 簡體轉繁體（顯示用） ----------
+    // 內置對照表，唔上網下載、唔加套件。覆蓋範圍：歌詞／歌名常見簡體字
+    // 約 540 個一對一常用字，加一小批詞組規則處理多義字（头发→頭髮、
+    // 干什么→幹什麼、这里→這裡、面条→麵條、关系→關係之類）。
+    // 唔係完整 OpenCC：生僻字、表外字原樣保留；多義字冇詞組命中時用
+    // 歌詞最常見義（发→發、云→雲、后靠詞組、只／里／面／干唔做單字轉換）。
+    // 含假名嘅文字成份唔轉（日文歌詞原樣，漢字唔會俾誤轉）；
+    // 純顯示轉換，搜尋／儲存一律用原文，唔好將轉換後文字餵返搜尋。
+
+    /// <summary>簡體轉繁體顯示；含假名（日文）原樣回傳。</summary>
+    public static string ToTraditionalForDisplay(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return text ?? "";
+        foreach (char c in text)
+            if (c is >= '\u3040' and <= '\u30FF') return text; // 日文唔轉
+        string result = text;
+        foreach (var (from, to) in TraditionalPhrases)
+            result = result.Replace(from, to, StringComparison.Ordinal);
+        var sb = new StringBuilder(result.Length);
+        foreach (char c in result)
+            sb.Append(SimplifiedToTraditionalMap.TryGetValue(c, out char t) ? t : c);
+        return sb.ToString();
+    }
+
+    /// <summary>跟設定 lyricsS2T（預設開）決定轉唔轉，顯示層直接用呢個。</summary>
+    public static string ToTraditionalIfEnabled(string? text)
+        => AppSettings.Get("lyricsS2T") == "0"
+            ? text ?? ""
+            : ToTraditionalForDisplay(text);
+
+    // 多義字詞組規則（先行，之後先逐字轉；輸出全繁體，唔會俾逐字表轉返轉頭）
+    private static readonly (string From, string To)[] TraditionalPhrases =
+    {
+        ("头发", "頭髮"), ("发丝", "髮絲"), ("发型", "髮型"), ("长发", "長髮"),
+        ("短发", "短髮"), ("白发", "白髮"), ("黑发", "黑髮"), ("发梢", "髮梢"),
+        ("干什么", "幹什麼"), ("干嘛", "幹嘛"), ("干杯", "乾杯"),
+        ("干燥", "乾燥"), ("干活", "幹活"), ("树干", "樹幹"),
+        ("这里", "這裡"), ("那里", "那裡"), ("哪里", "哪裡"), ("心里", "心裡"),
+        ("夜里", "夜裡"), ("梦里", "夢裡"), ("眼里", "眼裡"), ("手里", "手裡"),
+        ("怀里", "懷裡"), ("里面", "裡面"), ("里边", "裡邊"), ("屋里", "屋裡"),
+        ("面条", "麵條"), ("面包", "麵包"),
+        ("一只", "一隻"), ("这只", "這隻"), ("那只", "那隻"), ("两只", "兩隻"),
+        ("关系", "關係"), ("联系", "聯繫"), ("没关系", "沒關係"),
+        ("后来", "後來"), ("之后", "之後"), ("以后", "以後"), ("最后", "最後"),
+        ("然后", "然後"), ("后面", "後面"), ("后悔", "後悔"), ("后天", "後天"),
+        ("后退", "後退"), ("背后", "背後"), ("身后", "身後"),
+        ("台湾", "臺灣"), ("放松", "放鬆"), ("轻松", "輕鬆"),
+        ("准备", "準備"), ("准确", "準確"), ("标准", "標準"),
+        ("恢复", "恢復"), ("重复", "重複"), ("复杂", "複雜"), ("复习", "複習"),
+        ("答复", "答覆"), ("剩余", "剩餘"), ("多余", "多餘"), ("余生", "餘生"),
+        ("胡须", "鬍鬚"), ("必须", "必須"),
+        ("云朵", "雲朵"), ("白云", "白雲"), ("乌云", "烏雲"), ("风云", "風雲"),
+    };
+
+    // 一對一常用字表：每兩個字一組「簡繁」，只收簡繁唔同形嘅字。
+    private const string SimplifiedToTraditionalPairs =
+        "爱愛恋戀梦夢泪淚伤傷离離别別远遠还還没沒这這谁誰么麼样樣为為时時间間现現过過来來归歸记記忆憶怀懷绪緒愿願" +
+        "败敗摆擺办辦帮幫绑綁宝寶饱飽报報备備贝貝笔筆毕畢闭閉边邊变變标標宾賓并並拨撥补補" +
+        "残殘灿燦层層产產长長场場尝嘗偿償厂廠车車彻徹尘塵陈陳称稱撑撐惩懲迟遲驰馳齿齒冲衝虫蟲宠寵丑醜处處传傳创創词詞辞辭从從丛叢错錯" +
+        "达達带帶单單担擔胆膽诞誕当當党黨荡盪导導岛島灯燈敌敵递遞点點电電叠疊丢丟动動栋棟冻凍斗鬥读讀独獨赌賭断斷队隊对對兑兌吨噸夺奪堕墮" +
+        "恶惡儿兒尔爾饵餌" +
+        "发發罚罰饭飯访訪飞飛废廢费費坟墳奋奮愤憤丰豐风風凤鳳讽諷抚撫辅輔负負妇婦赋賦复復" +
+        "该該赶趕刚剛钢鋼岗崗个個给給够夠顾顧挂掛关關观觀惯慣广廣轨軌贵貴滚滾国國" +
+        "韩韓汉漢号號贺賀红紅壶壺护護华華画畫话話坏壞欢歡环環缓緩换換黄黃挥揮辉輝会會绘繪浑渾伙夥获獲祸禍" +
+        "机機积積极極际際继繼纪紀夹夾价價坚堅艰艱监監简簡减減见見剑劍渐漸践踐鉴鑑将將讲講奖獎骄驕娇嬌脚腳阶階结結节節洁潔杰傑届屆尽盡进進经經惊驚静靜镜鏡旧舊举舉剧劇据據惧懼决決绝絕觉覺军軍" +
+        "开開壳殼课課宽寬矿礦亏虧阔闊" +
+        "赖賴兰蘭蓝藍懒懶劳勞乐樂类類礼禮历歷厉厲丽麗励勵连連怜憐炼煉练練凉涼两兩谅諒疗療辽遼临臨灵靈领領龙龍楼樓炉爐陆陸录錄绿綠乱亂轮輪论論" +
+        "妈媽马馬骂罵吗嗎买買卖賣迈邁脉脈满滿猫貓门門弥彌绵綿灭滅" +
+        "难難恼惱脑腦闹鬧内內拟擬鸟鳥宁寧浓濃" +
+        "欧歐" +
+        "盘盤抛拋喷噴骗騙贫貧凭憑朴樸" +
+        "栖棲凄淒骑騎启啟气氣弃棄迁遷牵牽铅鉛钱錢潜潛浅淺枪槍强強墙牆抢搶桥橋却卻亲親轻輕倾傾请請庆慶穷窮劝勸确確" +
+        "让讓饶饒扰擾热熱认認荣榮软軟锐銳润潤" +
+        "洒灑赛賽伞傘丧喪扫掃杀殺厦廈闪閃烧燒绍紹舍捨设設摄攝审審声聲胜勝圣聖诗詩师師湿濕实實识識试試饰飾视視适適寿壽书書输輸属屬数數树樹帅帥双雙顺順说說丝絲苏蘇诉訴随隨岁歲孙孫损損锁鎖" +
+        "态態叹嘆汤湯讨討题題体體条條贴貼铁鐵听聽厅廳头頭图圖涂塗团團脱脫" +
+        "弯彎湾灣顽頑万萬违違围圍维維伟偉伪偽谓謂温溫纹紋闻聞问問无無雾霧误誤" +
+        "习習袭襲戏戲细細侠俠狭狹鲜鮮闲閒显顯险險线線乡鄉详詳响響萧蕭潇瀟晓曉谐諧携攜写寫谢謝绣繡须須虚虛许許续續悬懸选選寻尋训訓讯訊" +
+        "压壓哑啞亚亞烟煙严嚴盐鹽颜顏厌厭彦彥艳艷扬揚阳陽杨楊养養摇搖遥遙谣謠药藥爷爺叶葉页頁业業医醫仪儀遗遺艺藝议議异異译譯银銀饮飲隐隱应應婴嬰赢贏优優忧憂犹猶邮郵游遊诱誘于於鱼魚渔漁与與语語预預愈癒约約云雲运運" +
+        "杂雜灾災载載暂暫赞贊脏髒责責择擇则則赠贈扎紮债債战戰张張着著针針诊診阵陣镇鎮争爭征徵证證郑鄭织織执執职職纸紙质質钟鐘种種皱皺骤驟诸諸烛燭专專砖磚转轉装裝壮壯状狀坠墜" +
+        "东東麽麼们們调調净淨凑湊凛凜凯凱击擊划劃刘劉删刪剂劑剥剝";
+
+    private static readonly Dictionary<char, char> SimplifiedToTraditionalMap =
+        BuildTraditionalMap();
+
+    private static Dictionary<char, char> BuildTraditionalMap()
+    {
+        var map = new Dictionary<char, char>();
+        string pairs = SimplifiedToTraditionalPairs;
+        for (int i = 0; i + 1 < pairs.Length; i += 2)
+            map.TryAdd(pairs[i], pairs[i + 1]); // 重複鍵保留第一個
+        return map;
+    }
+
+    // ---------- 下一首預載槽 ----------
+    // 只存一首（下一首），唔預載成張專輯。MainWindow.PreloadNextLyricsAsync
+    // 負責填入（重用 ReadLyricsText + OnlineLyrics），LoadLyricsAsync
+    // 整合時先 TryGetPreloadedLyrics 命中就唔使再讀檔／搜尋。
+
+    private static readonly object _preloadLock = new();
+    private static (string TrackPath, string Text, string Source)? _preloaded;
+
+    /// <summary>目前預載槽入面嘅歌曲路徑，冇就 null。</summary>
+    public static string? PreloadedTrackPath
+    {
+        get { lock (_preloadLock) return _preloaded?.TrackPath; }
+    }
+
+    public static void SetPreloadedLyrics(Track track, string text, string source)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        lock (_preloadLock) _preloaded = (track.Path, text, source);
+    }
+
+    /// <summary>預載槽係咪正係呢首歌；命中回傳歌詞文字同來源（唔消費，可重讀）。</summary>
+    public static bool TryGetPreloadedLyrics(
+        Track track, out string? text, out string source)
+    {
+        lock (_preloadLock)
+        {
+            if (_preloaded is { } hit && hit.TrackPath == track.Path)
+            {
+                text = hit.Text;
+                source = hit.Source;
+                return true;
+            }
+        }
+        text = null;
+        source = "";
+        return false;
+    }
+
+    /// <summary>清走預載槽；俾 track 就只清嗰首（編輯／清快取後免用舊詞）。</summary>
+    public static void ClearPreloadedLyrics(Track? track = null)
+    {
+        lock (_preloadLock)
+        {
+            if (track == null || _preloaded?.TrackPath == track.Path)
+                _preloaded = null;
+        }
+    }
+}
+
+public partial class MainWindow
+{
+    // 下一首歌詞預載：切歌後背景預先讀下一首（本地優先，冇先線上搜尋，
+    // 同 LoadLyricsAsync 同一條鏈、同一套把關），結果入 LyricsExtra 預載槽。
+    // 只預載一首；新一次呼叫會取消舊嗰次，過期結果唔入槽。
+    // 設定：lyricsPreloadNext=0 唔預載；onlineLyrics=0 唔上網；
+    // lyricsCache=0 線上結果唔寫中央快取（預載槽照用）。
+    private CancellationTokenSource? _lyricsPreloadCts;
+    private int _lyricsPreloadGeneration;
+
+    public async Task PreloadNextLyricsAsync(
+        Track? next, CancellationToken cancellationToken = default)
+    {
+        if (next == null || AppSettings.Get("lyricsPreloadNext") == "0")
+        {
+            LyricsExtra.ClearPreloadedLyrics();
+            return;
+        }
+        if (LyricsExtra.PreloadedTrackPath == next.Path) return; // 已預載好
+        _lyricsPreloadCts?.Cancel();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _lyricsPreloadCts = cts;
+        int generation = ++_lyricsPreloadGeneration;
+        try
+        {
+            string? text = await Task.Run(
+                () => ReadLyricsText(next), cts.Token).ConfigureAwait(false);
+            string source = "本地歌詞";
+            if (string.IsNullOrWhiteSpace(text)
+                && AppSettings.Get("onlineLyrics") != "0")
+            {
+                var (online, onlineSource, _) = await OnlineLyrics
+                    .SearchWithDiagnosticsAsync(next, cts.Token)
+                    .ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(online))
+                {
+                    text = online;
+                    source = onlineSource;
+                    if (AppSettings.Get("lyricsCache") != "0")
+                        _ = Task.Run(() => CacheOnlineLyrics(next, online));
+                }
+            }
+            // 期間已切去第二首／再預載過：過期結果唔入槽，免覆蓋新預載。
+            if (generation != _lyricsPreloadGeneration
+                || cts.IsCancellationRequested)
+                return;
+            if (!string.IsNullOrWhiteSpace(text))
+                LyricsExtra.SetPreloadedLyrics(next, text, source);
+            else
+                LyricsExtra.ClearPreloadedLyrics(next);
+        }
+        catch (OperationCanceledException) { /* 被新預載取消，正常 */ }
+        catch { /* 預載失敗唔阻播放，切到嗰首時照正常載入 */ }
+    }
+}

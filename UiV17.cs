@@ -143,7 +143,7 @@ public partial class MainWindow
                     (Color)ColorConverter.ConvertFromString(theme.Accent)),
                 BorderBrush = theme.Id == _theme.Id
                     ? (Brush)FindResource("TextBrush")
-                    : (Brush)FindResource("BorderBrush"),
+                    : (Brush)FindResource("BorderBrush"), // BuildThemeDots 轉 UI 時重建
                 BorderThickness = new Thickness(theme.Id == _theme.Id ? 2 : 1),
             };
             dot.Template = RoundDotTemplate();
@@ -185,7 +185,7 @@ public partial class MainWindow
     {
         _theme = theme;
         Themes.Apply(theme);
-        if (_uiVersion == 2) ApplyXpPalette();
+        if (_uiVersion == 2) { ApplyXpPalette(); StyleXpChrome(); }
         ThemeButtonText.Text = $"主題：{theme.Name}";
         BuildThemeDots();
         BuildPlaylistNav();
@@ -193,6 +193,7 @@ public partial class MainWindow
         UpdateNowHeart();
         UpdateViewToggleButtons();
         UpdateNavSelection();
+        RefreshPlayerAccent();
     }
 
     // ---------- 導覽 ----------
@@ -239,8 +240,10 @@ public partial class MainWindow
     {
         void Mark(Button b, bool on)
         {
-            b.Background = on
-                ? (Brush)FindResource("SelectedBrush") : Brushes.Transparent;
+            // 跟資源引用唔存舊色快照：轉 UI/主題即刻跟新色，
+            // 唔會留 XP 淺藍底配淺色字睇唔到（用戶截圖 bug）
+            if (on) b.SetResourceReference(Button.BackgroundProperty, "SelectedBrush");
+            else b.Background = Brushes.Transparent;
         }
         Mark(NavAllButton, _navKind == "all");
         Mark(NavAlbumsButton, _navKind == "albums");
@@ -288,17 +291,7 @@ public partial class MainWindow
         RefreshMainView();
     }
 
-    private void UpdateViewToggleButtons()
-    {
-        ViewAlbumButton.Background = _albumView
-            ? (Brush)FindResource("SelectedBrush") : Brushes.Transparent;
-        ViewListButton.Background = !_albumView
-            ? (Brush)FindResource("SelectedBrush") : Brushes.Transparent;
-        ViewAlbumButton.Foreground = (Brush)FindResource(
-            _albumView ? "TextBrush" : "MutedBrush");
-        ViewListButton.Foreground = (Brush)FindResource(
-            !_albumView ? "TextBrush" : "MutedBrush");
-    }
+    private void UpdateViewToggleButtons() => SlideViewToggleIndicator();
 
     // 主區顯示：專輯分組區塊 / 清單。播放清單、讚好跟預覽約定
     // 轉清單形式嗰陣由切換掣控制，唔再自動變。
@@ -525,9 +518,10 @@ public partial class MainWindow
         FsQueuePane.Visibility = pane == "queue" ? Visibility.Visible : Visibility.Collapsed;
         void Mark(Button b, bool on)
         {
-            b.Background = on
-                ? (Brush)FindResource("SelectedBrush") : Brushes.Transparent;
-            b.Foreground = (Brush)FindResource(on ? "TextBrush" : "MutedBrush");
+            if (on) b.SetResourceReference(Button.BackgroundProperty, "SelectedBrush");
+            else b.Background = Brushes.Transparent;
+            b.SetResourceReference(Button.ForegroundProperty,
+                on ? "TextBrush" : "MutedBrush");
         }
         Mark(FsTabCover, pane == "cover");
         Mark(FsTabLyrics, pane == "lyrics");
@@ -549,7 +543,7 @@ public partial class MainWindow
         if (e.OriginalSource is DependencyObject src
             && FindAncestorButton(src) == NowHeartButton)
             return;
-        if (!_fullscreen) OpenFullscreen("cover");
+        ToggleFullscreenFromBar();
     }
 
     private static Button? FindAncestorButton(DependencyObject? src)
