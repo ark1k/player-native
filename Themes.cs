@@ -1,4 +1,3 @@
-using System.IO;
 using System.Windows;
 using System.Windows.Media;
 
@@ -26,23 +25,10 @@ public static class Themes
             "#69786E", "#9BA89E", "#3E604A", "#345440", "#F2F4F1", "#E6ECE6", "#DDE6DD", "#FAFBF9", "#D6DED6"),
     };
 
-    private static string SettingsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "Music Player Native", "settings.txt");
-
     public static ThemePalette LoadSaved()
     {
-        try
-        {
-            if (File.Exists(SettingsPath))
-            {
-                string id = File.ReadAllText(SettingsPath).Trim();
-                var found = All.FirstOrDefault(t => t.Id == id);
-                if (found != null) return found;
-            }
-        }
-        catch { /* 讀唔到就用預設 */ }
-        return All[0];
+        string? id = AppSettings.Get("theme");
+        return All.FirstOrDefault(t => t.Id == id) ?? All[0];
     }
 
     public static void Apply(ThemePalette theme, bool save = true)
@@ -65,12 +51,6 @@ public static class Themes
         Set("PlayingRowBrush", theme.Hover);
         Set("InputBrush", theme.Input);
         Set("TrackBrush", theme.Track);
-        if (!save) return;
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            File.WriteAllText(SettingsPath, theme.Id);
-        }
-        catch { /* 存唔到唔阻使用 */ }
+        if (save) AppSettings.Set("theme", theme.Id);
     }
 }

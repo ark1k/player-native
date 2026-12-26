@@ -64,15 +64,65 @@ public sealed class Track : INotifyPropertyChanged
     }
 }
 
+
+// 解碼跳過包裝：由頭讀、丟棄頭 N bytes 先出聲，位置報告 = 跳過量 + 已讀量。
+// 唔依賴 MediaFoundation seek（實機三次跳轉失敗，CurrentTime/Position 設定後
+// 播放位置不變），改為自己丟棄解碼數據，保證出聲位置係目標位置。
+public sealed class SkipWaveStream : WaveStream
+{
+    private readonly WaveStream _inner;
+    private long _skipRemaining;
+    private readonly long _skipTotal;
+    private long _readTotal;
+    private readonly byte[] _scratch = new byte[65536];
+
+    public SkipWaveStream(WaveStream inner, long skipBytes)
+    {
+        _inner = inner;
+        int block = Math.Max(1, inner.WaveFormat.BlockAlign);
+        _skipTotal = Math.Max(0, skipBytes - skipBytes % block);
+        _skipRemaining = _skipTotal;
+    }
+
+    public override WaveFormat WaveFormat => _inner.WaveFormat;
+    public override long Length => _inner.Length;
+    public override long Position
+    {
+        get => _skipTotal + _readTotal;
+        set { /* 跳轉靠重建管線，唔支援原地改位置 */ }
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        while (_skipRemaining > 0)
+        {
+            int want = (int)Math.Min(_scratch.Length, _skipRemaining);
+            int got = _inner.Read(_scratch, 0, want);
+            if (got <= 0) { _skipRemaining = 0; break; }
+            _skipRemaining -= got;
+        }
+        int read = _inner.Read(buffer, offset, count);
+        _readTotal += read;
+        return read;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _inner.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
 public partial class MainWindow : Window
 {
     private readonly List<Track> _all = new();
     private readonly ObservableCollection<Track> _visible = new();
     private WaveOutEvent? _output;
-    private MediaFoundationReader? _reader;
+    private WaveStream? _reader;
     private Track? _current;
     private bool _manualStop;
     private bool _seekDragging;
+    private double _seekFraction;
     private DateTime _seekSuppressUntil = DateTime.MinValue;
     private ThemePalette _theme = Themes.All[0];
     private HashSet<string>? _navFilter; // null=全部歌曲
@@ -85,12 +135,55 @@ public partial class MainWindow : Window
         Themes.Apply(_theme, save: false);
         InitializeComponent();
         ThemeButtonText.Text = $"主題：{_theme.Name}";
+        VolumeSlider.Value = Math.Clamp(AppSettings.GetDouble("volume", 80), 0, 100);
+        RestoreWindowBounds();
         TrackList.ItemsSource = _visible;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _timer.Tick += Timer_Tick;
         _timer.Start();
         Loaded += (_, _) => { LoadLibrary(); _ = CheckForUpdatesAsync(manual: false); };
+        Closing += (_, _) => SaveWindowBounds();
         Closed += (_, _) => StopPlayback(manual: true);
+    }
+
+
+    private void RestoreWindowBounds()
+    {
+        double w = AppSettings.GetDouble("winWidth", 0);
+        double h = AppSettings.GetDouble("winHeight", 0);
+        if (w < MinWidth || h < MinHeight) return;
+        double left = AppSettings.GetDouble("winLeft", double.NaN);
+        double top = AppSettings.GetDouble("winTop", double.NaN);
+        // 夾喺虛擬螢幕範圍內，換螢幕/解像度都唔會飛出畫面外
+        double vsL = SystemParameters.VirtualScreenLeft;
+        double vsT = SystemParameters.VirtualScreenTop;
+        double vsR = vsL + SystemParameters.VirtualScreenWidth;
+        double vsB = vsT + SystemParameters.VirtualScreenHeight;
+        Width = Math.Min(w, SystemParameters.VirtualScreenWidth);
+        Height = Math.Min(h, SystemParameters.VirtualScreenHeight);
+        if (!double.IsNaN(left) && !double.IsNaN(top))
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = Math.Clamp(left, vsL, Math.Max(vsL, vsR - Width));
+            Top = Math.Clamp(top, vsT, Math.Max(vsT, vsB - Height));
+        }
+        if (AppSettings.Get("winState") == "maximized")
+            WindowState = WindowState.Maximized;
+    }
+
+    private void SaveWindowBounds()
+    {
+        AppSettings.Set("winState", WindowState == WindowState.Maximized ? "maximized" : "normal");
+        // 最大化/最小化時存 RestoreBounds，唔好存全螢幕尺寸
+        Rect b = WindowState == WindowState.Normal
+            ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+        if (b.Width >= MinWidth && b.Height >= MinHeight)
+        {
+            AppSettings.SetDouble("winLeft", b.Left);
+            AppSettings.SetDouble("winTop", b.Top);
+            AppSettings.SetDouble("winWidth", b.Width);
+            AppSettings.SetDouble("winHeight", b.Height);
+        }
     }
 
     // ---------- 音樂庫（只讀現有 library.db） ----------
@@ -216,8 +309,8 @@ public partial class MainWindow : Window
         }
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.3"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.3";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.4"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.4";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -233,7 +326,7 @@ public partial class MainWindow : Window
     // （beta1.1 直接設、beta1.2 暫停+byte 對齊都係撳位閃一下唔跳，異常仲被靜默吞），
     // 但未播之前設定始位置係 work 嘅（CUE 分曲就係咁播），所以跳轉改為
     // 拆走舊管線、重建新管線由目標位置播，唔再依賴播緊改位置。
-    private bool StartPlayback(Track track, double startSecs, bool autoplay)
+    private bool StartPlayback(Track track, double startSecs, bool autoplay, bool useSkip = false)
     {
         if (track.IsMissing)
         {
@@ -243,9 +336,18 @@ public partial class MainWindow : Window
         StopPlayback(manual: true);
         try
         {
-            _reader = new MediaFoundationReader(track.RealPath);
-            if (startSecs > 0)
-                _reader.CurrentTime = TimeSpan.FromSeconds(startSecs);
+            var mf = new MediaFoundationReader(track.RealPath);
+            if (useSkip && startSecs > 0)
+            {
+                long skipBytes = (long)(startSecs * mf.WaveFormat.AverageBytesPerSecond);
+                _reader = new SkipWaveStream(mf, skipBytes);
+            }
+            else
+            {
+                _reader = mf;
+                if (startSecs > 0)
+                    _reader.CurrentTime = TimeSpan.FromSeconds(startSecs);
+            }
             _output = new WaveOutEvent { DesiredLatency = 200 };
             _output.Volume = (float)(VolumeSlider.Value / 100.0);
             _output.Init(_reader);
@@ -404,7 +506,8 @@ public partial class MainWindow : Window
     private void SeekSlider_PreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
         _seekDragging = true;
-        SeekSlider.Value = SeekFractionFromMouse(e) * 1000;
+        _seekFraction = SeekFractionFromMouse(e);
+        SeekSlider.Value = _seekFraction * 1000;
         SeekSlider.CaptureMouse();
         e.Handled = true;
     }
@@ -412,7 +515,8 @@ public partial class MainWindow : Window
     private void SeekSlider_PreviewMouseMove(object sender, MouseEventArgs e)
     {
         if (!_seekDragging) return;
-        SeekSlider.Value = SeekFractionFromMouse(e) * 1000;
+        _seekFraction = SeekFractionFromMouse(e);
+        SeekSlider.Value = _seekFraction * 1000;
         double dur = CurrentRelDuration();
         if (dur > 0) TimeCurText.Text = Track.FormatTime(SeekSlider.Value / 1000.0 * dur);
     }
@@ -421,19 +525,29 @@ public partial class MainWindow : Window
     {
         if (!_seekDragging) return;
         _seekDragging = false;
-        SeekSlider.Value = SeekFractionFromMouse(e) * 1000;
+        // 用按下/拖動時記低嘅比例，唔喺放手嗰刻再量滑鼠位置
+        SeekSlider.Value = _seekFraction * 1000;
         SeekSlider.ReleaseMouseCapture();
         e.Handled = true;
-        if (_reader == null || _current == null) return;
+        if (_current == null)
+        {
+            StatusText.Text = "未播放歌曲，無法跳轉";
+            return;
+        }
         double dur = CurrentRelDuration();
-        if (dur <= 0) return;
-        double target = SeekSlider.Value / 1000.0 * dur + (_current.CueStartSecs ?? 0);
+        if (dur <= 0)
+        {
+            StatusText.Text = "無法取得歌曲時長，無法跳轉";
+            return;
+        }
+        double target = _seekFraction * dur + (_current.CueStartSecs ?? 0);
         SeekTo(target);
     }
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_output != null) _output.Volume = (float)(e.NewValue / 100.0);
+        AppSettings.SetDouble("volume", e.NewValue);
     }
 
     // 跳轉：重建播放管線由目標位置開始（見 StartPlayback 註解）。
@@ -444,7 +558,7 @@ public partial class MainWindow : Window
         bool wasPlaying = _output?.PlaybackState == PlaybackState.Playing;
         var track = _current;
         double cueStart = track.CueStartSecs ?? 0;
-        if (!StartPlayback(track, targetSecs, autoplay: wasPlaying))
+        if (!StartPlayback(track, targetSecs, autoplay: wasPlaying, useSkip: true))
         {
             StatusText.Text = $"跳轉失敗：{track.Title}";
             return;
@@ -454,16 +568,8 @@ public partial class MainWindow : Window
         TimeCurText.Text = Track.FormatTime(rel);
         double dur = CurrentRelDuration();
         if (dur > 0) SeekSlider.Value = Math.Clamp(rel / dur * 1000, 0, 1000);
-        try
-        {
-            double actual = _reader?.CurrentTime.TotalSeconds ?? -1;
-            if (actual >= 0 && Math.Abs(actual - targetSecs) > 2.0)
-                StatusText.Text = $"跳轉位置偏差：目標 {Track.FormatTime(rel)}，實際 {Track.FormatTime(Math.Max(0, actual - cueStart))}";
-        }
-        catch (Exception ex)
-        {
-            StatusText.Text = $"跳轉後讀取位置失敗：{ex.Message}";
-        }
+        // 明確診斷：每次跳轉都顯示目標位置，截圖可判斷事件/計算有冇出事
+        StatusText.Text = $"跳轉至 {Track.FormatTime(rel)}";
     }
 
     // ---------- 側欄導覽 / 主題 / 更新 ----------
