@@ -302,8 +302,8 @@ public partial class MainWindow
             b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
         SettingsScrollViewer.ScrollToTop();
-        var active = panels.FirstOrDefault(p => p.Key == cat).Panel;
-        if (active != null) AnimateSettingsCategory(active);
+        var activePanel = panels.FirstOrDefault(p => p.Key == cat).Panel;
+        if (activePanel != null) AnimateSettingsCategory(activePanel);
     }
 
     private void StyleSettingCombos(DependencyObject root)
