@@ -38,12 +38,12 @@ public partial class MainWindow
             baseColor = CoverGlowColor() ?? Colors.White;
         }
         double strength = Math.Clamp(
-            AppSettings.GetDouble("lyricsGlowStrength", 35), 0, 200) / 100;
+            AppSettings.GetDouble("lyricsGlowStrength", 80), 0, 200) / 100;
         double spread = Math.Clamp(
-            AppSettings.GetDouble("lyricsGlowSpread", 100), 0, 300) / 100;
+            AppSettings.GetDouble("lyricsGlowSpread", 120), 0, 300) / 100;
         double bright = Math.Clamp(
-            AppSettings.GetDouble("lyricsGlowBrightness", 100), 0, 200) / 100;
-        double rawTime = AppSettings.GetDouble("lyricsGlowTime", 0.9);
+            AppSettings.GetDouble("lyricsGlowBrightness", 80), 0, 200) / 100;
+        double rawTime = AppSettings.GetDouble("lyricsGlowTime", 2.0);
         if (rawTime > 3) rawTime /= 1000; // beta1.20 舊設定係毫秒
         double seconds = Math.Clamp(rawTime, 0.2, 3.0);
         // 舊版 applyLyricGlow 嘅 alpha 公式，逐條照搬
@@ -196,13 +196,13 @@ public partial class MainWindow
             "自訂光暈顏色（#RRGGBB）", "#FFFFFF", ReplayGlowPreview);
         root.Children.Add(_glowColorPanel);
         root.Children.Add(SettingSlider("lyricsGlowStrength", "光暈強度",
-            0, 200, 35, "%", ReplayGlowPreview));
+            0, 200, 80, "%", ReplayGlowPreview));
         root.Children.Add(SettingSlider("lyricsGlowSpread", "光暈擴散範圍",
-            0, 300, 100, "%", ReplayGlowPreview));
+            0, 300, 120, "%", ReplayGlowPreview));
         root.Children.Add(SettingSlider("lyricsGlowBrightness", "光暈亮度",
-            0, 200, 100, "%", ReplayGlowPreview));
+            0, 200, 80, "%", ReplayGlowPreview));
         root.Children.Add(SettingSlider("lyricsGlowTime", "光暈持續時間",
-            0.2, 3.0, 0.9, " 秒", ReplayGlowPreview));
+            0.2, 3.0, 2.0, " 秒", ReplayGlowPreview));
         root.Children.Add(BuildGlowPreview());
         UpdateGlowColorEnabled();
         ReplayGlowPreview();
