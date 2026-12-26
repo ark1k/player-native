@@ -21,7 +21,10 @@ public partial class MainWindow
     {
         StateChanged += (_, _) =>
         {
-            MaxButton.Content = WindowState == WindowState.Maximized ? "❐" : "▢";
+            MaxIcon.Visibility = WindowState == WindowState.Maximized
+                ? Visibility.Collapsed : Visibility.Visible;
+            RestoreIcon.Visibility = WindowState == WindowState.Maximized
+                ? Visibility.Visible : Visibility.Collapsed;
             RootGrid.Margin = WindowState == WindowState.Maximized
                 ? new Thickness(7) : new Thickness(0);
         };

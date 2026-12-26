@@ -928,7 +928,8 @@ public partial class MainWindow : Window
         ShuffleButton.Foreground = (System.Windows.Media.Brush)FindResource(
             _shuffle ? "AccentBrush" : "MutedBrush");
         ShuffleButton.ToolTip = _shuffle ? "隨機播放：開" : "隨機播放：關";
-        RepeatButton.Content = _repeatMode == 2 ? "🔂" : "🔁";
+        RepeatOneBadge.Visibility = _repeatMode == 2
+            ? Visibility.Visible : Visibility.Collapsed;
         RepeatButton.Foreground = (System.Windows.Media.Brush)FindResource(
             _repeatMode > 0 ? "AccentBrush" : "MutedBrush");
         RepeatButton.ToolTip = _repeatMode switch
@@ -1024,11 +1025,13 @@ public partial class MainWindow : Window
 
     private void UpdateNowHeart()
     {
-        NowHeartButton.Content = _current?.HeartText ?? "♡";
-        NowHeartButton.Foreground = _current?.IsLiked == true
+        var heartBrush = _current?.IsLiked == true
             ? new System.Windows.Media.SolidColorBrush(
                   System.Windows.Media.Color.FromRgb(0xD6, 0x45, 0x45))
             : (System.Windows.Media.Brush)FindResource("MutedBrush");
+        NowHeartButton.Foreground = heartBrush;
+        NowHeartPath.Fill = _current?.IsLiked == true
+            ? heartBrush : System.Windows.Media.Brushes.Transparent;
         NowHeartButton.ToolTip = _current?.IsLiked == true
             ? "從「讚好過的歌曲」移除" : "加入「讚好過的歌曲」";
     }
@@ -1202,10 +1205,13 @@ public partial class MainWindow : Window
         }
     }
 
+    public bool IsPlayingState { get; private set; }
+
     private void SyncPlayState(bool playing)
     {
-        PlayButton.Content = FsPlayButton.Content = playing ? "⏸" : "▶";
-        if (_current != null) _current.CurrentMarkText = playing ? "❚❚" : "▶";
+        IsPlayingState = playing;
+        PlayIcon.Visibility = playing ? Visibility.Collapsed : Visibility.Visible;
+        PauseIcon.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void PlayButton_Click(object sender, RoutedEventArgs e)
