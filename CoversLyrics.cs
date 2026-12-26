@@ -649,17 +649,61 @@ public partial class MainWindow
         }
         _lyricsPendingTrack = null;
         _activeLyricIndex = -1;
-        var parsed = await System.Threading.Tasks.Task.Run(
-            () => ParseLyrics(ReadLyricsText(track)));
+        string? localText = await System.Threading.Tasks.Task.Run(
+            () => ReadLyricsText(track));
         if (_current != track) return; // 已切歌
+        string? text = localText;
+        if (string.IsNullOrWhiteSpace(text)
+            && AppSettings.Get("onlineLyrics") != "0")
+        {
+            // 本地冇先上網：來源次序同嚴格配對跟舊版（OnlineLyrics），
+            // 搜尋期間顯示狀態，搵到快取去中央歌詞資料夾，下次本地讀。
+            _lyricLines = new List<LyricLine>
+                { new() { Text = "線上搜尋歌詞中…" } };
+            LyricsList.ItemsSource = _lyricLines;
+            try
+            {
+                var (online, source, _) =
+                    await OnlineLyrics.SearchWithDiagnosticsAsync(track);
+                if (_current != track) return;
+                if (!string.IsNullOrWhiteSpace(online))
+                {
+                    text = online;
+                    _ = System.Threading.Tasks.Task.Run(
+                        () => CacheOnlineLyrics(track, online));
+                }
+            }
+            catch { /* 線上失敗照顯示找不到 */ }
+        }
+        if (_current != track) return;
+        var parsed = ParseLyrics(text);
         if (parsed.Count == 0)
-            parsed.Add(new LyricLine { Text = "找不到本地歌詞" });
+            parsed.Add(new LyricLine { Text = "找不到歌詞" });
         // 一次過換清單（虛擬化 ListBox），唔逐行 Add 觸發通知；
         // 舊版 ItemsControl 非虛擬化，成首歌詞行全部實體化排版。
         _lyricLines = parsed;
         LyricsList.ItemsSource = _lyricLines;
         if (_lyricLines.Count > 0) LyricsList.ScrollIntoView(_lyricLines[0]);
         UpdateActiveLyric(force: true);
+    }
+
+    private static void CacheOnlineLyrics(Track track, string text)
+    {
+        try
+        {
+            string central = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Music Player", "lyrics");
+            Directory.CreateDirectory(central);
+            string Safe(string v) => string.Concat(v.Select(c =>
+                Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim();
+            string name = string.IsNullOrWhiteSpace(track.Artist)
+                ? $"{Safe(track.Title)}.lrc"
+                : $"{Safe(track.Artist)} - {Safe(track.Title)}.lrc";
+            string path = Path.Combine(central, name);
+            if (!File.Exists(path)) File.WriteAllText(path, text);
+        }
+        catch { /* 快取失敗唔阻顯示 */ }
     }
 
     private static string? ReadLyricsText(Track track)

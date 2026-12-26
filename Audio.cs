@@ -128,3 +128,47 @@ public sealed class NormalizeSampleProvider : ISampleProvider
         return read;
     }
 }
+
+// 視覺效果音訊抽頭：包住音訊鏈尾，計 32 頻帶能量+總電平，
+// 唔改音訊本身。頻帶用分段 RMS 近似（低頻段窄、高頻段闊）。
+public static class AudioTap
+{
+    public static readonly float[] Bands = new float[32];
+    public static float Level;
+}
+
+public sealed class TapSampleProvider : ISampleProvider
+{
+    private readonly ISampleProvider _source;
+    public TapSampleProvider(ISampleProvider source) => _source = source;
+    public WaveFormat WaveFormat => _source.WaveFormat;
+
+    public int Read(float[] buffer, int offset, int count)
+    {
+        int read = _source.Read(buffer, offset, count);
+        if (read <= 0) return read;
+        int channels = Math.Max(1, WaveFormat.Channels);
+        double total = 0;
+        for (int b = 0; b < AudioTap.Bands.Length; b++)
+        {
+            int start = (int)(read * Math.Pow(b / 32.0, 1.6));
+            int end = Math.Max(start + channels,
+                (int)(read * Math.Pow((b + 1) / 32.0, 1.6)));
+            end = Math.Min(end, read);
+            double sum = 0;
+            int n = 0;
+            for (int i = start; i < end; i += channels)
+            {
+                sum += (double)buffer[offset + i] * buffer[offset + i];
+                n++;
+            }
+            float rms = n > 0 ? (float)Math.Sqrt(sum / n) : 0;
+            // 平滑：快升慢跌
+            AudioTap.Bands[b] = rms > AudioTap.Bands[b]
+                ? rms : AudioTap.Bands[b] * 0.82f + rms * 0.18f;
+            total += rms;
+        }
+        AudioTap.Level = (float)(total / AudioTap.Bands.Length);
+        return read;
+    }
+}

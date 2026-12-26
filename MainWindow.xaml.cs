@@ -65,6 +65,8 @@ public sealed class Track : INotifyPropertyChanged
     private string? _artistKey;
     public string ArtistKey => _artistKey ??= Artist.Trim().ToLowerInvariant();
 
+    public string AlbumGroup =>
+        string.IsNullOrWhiteSpace(Album) ? Artist : $"{Artist} – {Album}";
     public string Subtitle =>
         string.IsNullOrWhiteSpace(Album) ? Artist : $"{Artist} · {Album}";
 
@@ -226,6 +228,7 @@ public partial class MainWindow : Window
         InitLyricsPanel();
         InitQueuePanel();
         InitSettingsPanel();
+        InitUiVersions();
         _shuffle = AppSettings.Get("shuffle") == "1";
         _repeatMode = Math.Clamp((int)AppSettings.GetDouble("repeatMode", 0), 0, 2);
         UpdateShuffleRepeatButtons();
@@ -341,6 +344,7 @@ public partial class MainWindow : Window
         _playlists.Clear();
         _playlists.AddRange(data.Playlists);
         _byPath = null;
+        ApplySavedOrder();
         InitLiked();
         _queue = new List<Track>(_all);
         // 隨機狀態記低咗但洗牌佇列冇重建，係「開隨機下一首唔隨機」主因：
@@ -459,6 +463,7 @@ public partial class MainWindow : Window
             : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.15";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         PreloadCoversAround(0);
+        ApplyAlbumGrouping();
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -561,7 +566,7 @@ public partial class MainWindow : Window
             ISampleProvider chain = _reader.ToSampleProvider();
             _norm = new NormalizeSampleProvider(chain, AudioSettings.Normalize);
             _eq = new EqSampleProvider(_norm, AudioSettings.EqGains(), AudioSettings.EqEnabled);
-            _output.Init(_eq);
+            _output.Init(new TapSampleProvider(_eq));
             _output.PlaybackStopped += Output_PlaybackStopped;
             _manualStop = false;
             if (autoplay) _output.Play();
@@ -637,7 +642,7 @@ public partial class MainWindow : Window
                 ISampleProvider chain = reader.ToSampleProvider();
                 norm = new NormalizeSampleProvider(chain, normalize);
                 eq = new EqSampleProvider(norm, eqGains, eqEnabled);
-                output.Init(eq); // 預緩衝讀取亦喺背景
+                output.Init(new TapSampleProvider(eq)); // 預緩衝讀取亦喺背景
             }
             catch (Exception ex) { error = ex; }
         });
@@ -1416,7 +1421,7 @@ public partial class MainWindow : Window
                 _output.Stop();
                 route = AudioReaders.SeekInPlace(_reader, targetSecs);
                 _lastSeekRoute = route;
-                _output.Init(_eq!);
+                _output.Init(new TapSampleProvider(_eq!));
                 _manualStop = false;
                 if (wasPlaying) _output.Play();
             }
@@ -1520,6 +1525,7 @@ public partial class MainWindow : Window
             {
                 _theme = theme;
                 Themes.Apply(theme);
+                if (_uiVersion == 3) ApplyXpPalette();
                 ThemeButtonText.Text = $"主題：{theme.Name}";
                 BuildPlaylistNav();
                 UpdateShuffleRepeatButtons();
