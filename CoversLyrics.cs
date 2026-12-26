@@ -364,6 +364,52 @@ public partial class MainWindow
         encoder.Save(fs);
     }
 
+    // Discord 封面上載用：中心裁正方形縮 512 JPEG（跟舊版）。
+    // 逐個來源試，解唔到試下一個；同專輯 donor 都試。
+    private byte[]? GetCoverJpeg512(Track track)
+    {
+        var sources = new List<Track> { track };
+        string? gk = CoverGroupKey(track);
+        if (gk != null)
+            sources.AddRange(_all.Where(t => t != track && !t.IsMissing
+                && CoverGroupKey(t) == gk).Take(3));
+        foreach (var src in sources)
+        {
+            foreach (var (_, bytes) in CoverCandidates(src))
+            {
+                try
+                {
+                    using var ms = new MemoryStream(bytes);
+                    var decoder = BitmapDecoder.Create(ms,
+                        BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+                    var frame = decoder.Frames[0];
+                    int side = Math.Min(frame.PixelWidth, frame.PixelHeight);
+                    if (side <= 0) continue;
+                    var cropped = new CroppedBitmap(frame, new Int32Rect(
+                        (frame.PixelWidth - side) / 2, (frame.PixelHeight - side) / 2,
+                        side, side));
+                    var visual = new System.Windows.Media.DrawingVisual();
+                    using (var dc = visual.RenderOpen())
+                    {
+                        dc.DrawRectangle(System.Windows.Media.Brushes.White, null,
+                            new Rect(0, 0, 512, 512));
+                        dc.DrawImage(cropped, new Rect(0, 0, 512, 512));
+                    }
+                    var rtb = new RenderTargetBitmap(512, 512, 96, 96,
+                        System.Windows.Media.PixelFormats.Pbgra32);
+                    rtb.Render(visual);
+                    var encoder = new JpegBitmapEncoder { QualityLevel = 85 };
+                    encoder.Frames.Add(BitmapFrame.Create(rtb));
+                    using var outMs = new MemoryStream();
+                    encoder.Save(outMs);
+                    return outMs.ToArray();
+                }
+                catch { /* 試下一個來源 */ }
+            }
+        }
+        return null;
+    }
+
     private static BitmapImage LoadBitmap(string path, int decodeWidth)
     {
         var bmp = new BitmapImage();

@@ -176,6 +176,7 @@ public partial class MainWindow : Window
     private List<Track> _queue = new(); // 目前播放所屬清單次序
     private bool _shuffle;
     private List<Track> _shuffleQueue = new();
+    private Track? _pendingRandomNext; // 隨機+冇循環：預載抽定嘅下一首
     private int _repeatMode; // 0=關 1=全部 2=單首
     private readonly Random _rng = new();
     private List<string> _likedOrder = new();
@@ -214,9 +215,9 @@ public partial class MainWindow : Window
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _timer.Tick += Timer_Tick;
         _timer.Start();
-        Loaded += (_, _) => { LoadLibrary(); HookTrackListScroll(); _ = CheckForUpdatesAsync(manual: false); };
+        Loaded += (_, _) => { LoadLibrary(); HookTrackListScroll(); InitIntegrations(); _ = CheckForUpdatesAsync(manual: false); };
         Closing += (_, _) => SaveWindowBounds();
-        Closed += (_, _) => StopPlayback(manual: true);
+        Closed += (_, _) => { StopPlayback(manual: true); DisposeIntegrations(); };
     }
 
 
@@ -305,7 +306,7 @@ public partial class MainWindow : Window
         _queue = new List<Track>(_all);
         // 隨機狀態記低咗但洗牌佇列冇重建，係「開隨機下一首唔隨機」主因：
         // 重開後 ActiveOrder 跌返順序清單。載入完即重建。
-        if (_shuffle) BuildShuffleQueue(_current);
+        if (_shuffle && _repeatMode == 1) BuildShuffleQueue(_current);
         BuildPlaylistNav();
         ApplyFilter();
     }
@@ -406,8 +407,8 @@ public partial class MainWindow : Window
         }
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.9"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.9";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.10"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.10";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         PreloadCoversAround(0);
     }
@@ -437,7 +438,8 @@ public partial class MainWindow : Window
         if (_visible.Contains(track))
         {
             _queue = new List<Track>(_visible);
-            if (_shuffle) BuildShuffleQueue(track);
+            _pendingRandomNext = null;
+            if (_shuffle && _repeatMode == 1) BuildShuffleQueue(track);
         }
         PlayTrack(track);
     }
@@ -502,6 +504,7 @@ public partial class MainWindow : Window
         _ = LoadLyricsAsync(track);
         PlayButton.Content = autoplay ? "⏸" : "▶";
         RefreshQueuePanel();
+        UpdateIntegrations(trackChanged: true);
         // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
         return true;
     }
@@ -534,7 +537,8 @@ public partial class MainWindow : Window
 
     private List<Track> ActiveOrder()
     {
-        if (_shuffle)
+        // 只有隨機+全部循環先跟洗好序列；隨機+冇循環每次重新抽。
+        if (_shuffle && _repeatMode == 1)
         {
             // 任何情況開住隨機都要跟洗牌序列：佇列空/目前歌唔喺入面就即重建
             if (_shuffleQueue.Count == 0
@@ -553,6 +557,12 @@ public partial class MainWindow : Window
     {
         endlessNewRound = false;
         if (auto && _repeatMode == 2) return _current;
+        // 隨機+冇循環：每次下一首重新隨機抽（預載抽定一次，唔重抽）。
+        if (_shuffle && _repeatMode == 0)
+        {
+            _pendingRandomNext ??= DrawRandomNext();
+            return _pendingRandomNext;
+        }
         // 手動下一首：如果之前按過上一首，沿歷史向前返
         if (!auto && _historyPos >= 0 && _historyPos < _history.Count - 1)
             return _history[_historyPos + 1];
@@ -564,18 +574,24 @@ public partial class MainWindow : Window
             idx++;
             if (idx >= order.Count)
             {
-                if (_shuffle && _repeatMode == 0)
-                {
-                    // 無盡隨機：手動同自動下一首都開新一輪，唔順序、唔停
-                    endlessNewRound = true;
-                    return null;
-                }
                 if (_repeatMode == 0 && auto) return null;
-                idx = 0;
+                idx = 0; // 全部循環行完由頭同一序列；手動下一首到尾都返頭
             }
             if (!order[idx].IsMissing) return order[idx];
         }
         return null;
+    }
+
+    // 重新隨機抽一首：唔抽目前嗰首，盡量避開連續同一歌手。
+    private Track? DrawRandomNext()
+    {
+        var pool = (_queue.Count > 0 ? _queue : _all)
+            .Where(t => !t.IsMissing && t != _current).ToList();
+        if (pool.Count == 0) return null;
+        var diffArtist = _current == null ? pool
+            : pool.Where(t => !SameArtist(_current, t)).ToList();
+        var pickFrom = diffArtist.Count > 0 ? diffArtist : pool;
+        return pickFrom[_rng.Next(pickFrom.Count)];
     }
 
     private void PlayRelative(int delta, bool auto = false)
@@ -600,18 +616,16 @@ public partial class MainWindow : Window
             }
             return;
         }
-        if (!auto && _historyPos >= 0 && _historyPos < _history.Count - 1)
+        bool redrawRandom = _shuffle && _repeatMode == 0;
+        if (!auto && !redrawRandom
+            && _historyPos >= 0 && _historyPos < _history.Count - 1)
         {
             _historyPos++;
             PlayTrack(_history[_historyPos], recordHistory: false);
             return;
         }
-        var next = PeekNext(auto, out bool endless);
-        if (endless)
-        {
-            BuildShuffleQueue(null, avoidFirst: _current);
-            next = _shuffleQueue.FirstOrDefault(t => !t.IsMissing);
-        }
+        var next = PeekNext(auto, out _);
+        _pendingRandomNext = null; // 抽咗就用，下一首再重新抽
         if (next == null)
         {
             if (auto) PlayButton.Content = "▶";
@@ -657,7 +671,8 @@ public partial class MainWindow : Window
     {
         _shuffle = !_shuffle;
         AppSettings.Set("shuffle", _shuffle ? "1" : "0");
-        if (_shuffle)
+        _pendingRandomNext = null;
+        if (_shuffle && _repeatMode == 1)
         {
             if (_queue.Count == 0) _queue = new List<Track>(_all);
             BuildShuffleQueue(_current);
@@ -670,6 +685,12 @@ public partial class MainWindow : Window
     {
         _repeatMode = (_repeatMode + 1) % 3;
         AppSettings.SetDouble("repeatMode", _repeatMode);
+        _pendingRandomNext = null;
+        if (_shuffle && _repeatMode == 1)
+        {
+            if (_queue.Count == 0) _queue = new List<Track>(_all);
+            BuildShuffleQueue(_current);
+        }
         UpdateShuffleRepeatButtons();
         RefreshQueuePanel();
     }
@@ -850,6 +871,16 @@ public partial class MainWindow : Window
 
     private void RefreshQueuePanel(bool scrollToCurrent = false)
     {
+        // 隨機+冇循環：下一首未定，唔顯示假序列，淨係目前歌。
+        if (_shuffle && _repeatMode == 0)
+        {
+            _queueItems.Clear();
+            if (_current != null)
+                _queueItems.Add(new QueueItem
+                    { Track = _current, PosText = "▶", IsCurrent = true });
+            QueueModeText.Text = "隨機抽取：下一首未定";
+            return;
+        }
         var order = ActiveOrder();
         bool same = _queueItems.Count == order.Count
             && _queueItems.Select(q => q.Track).SequenceEqual(order);
@@ -871,7 +902,7 @@ public partial class MainWindow : Window
         }
         QueueModeText.Text = _repeatMode == 2
             ? "單首循環中"
-            : _shuffle ? "隨機次序" : "清單次序";
+            : _shuffle ? "隨機次序（全部循環）" : "清單次序";
         if (_queueVisible && currentItem != null
             && (scrollToCurrent || _queueItems.IndexOf(currentItem) >= 0))
         {
@@ -907,6 +938,7 @@ public partial class MainWindow : Window
             _output.Play();
             PlayButton.Content = "⏸";
         }
+        UpdateIntegrations();
     }
 
     private void PrevButton_Click(object sender, RoutedEventArgs e) => PlayRelative(-1);
@@ -950,6 +982,15 @@ public partial class MainWindow : Window
     private void Timer_Tick(object? sender, EventArgs e)
     {
         UpdateFade();
+        _mini?.SyncFromMain();
+        if (++_smtcTick >= 10) // 約每秒同步 SMTC timeline
+        {
+            _smtcTick = 0;
+            if (_current != null)
+                _smtc.Update(_current,
+                    _output?.PlaybackState == PlaybackState.Playing,
+                    CurrentRelSecs(), CurrentRelDuration(), _smtcCoverPath);
+        }
         if (_reader == null || _current == null) return;
         MaybeStartCrossfade();
         // CUE 分曲播到結尾自動下一首
@@ -1068,6 +1109,7 @@ public partial class MainWindow : Window
         StatusText.Text = $"跳轉至 {Track.FormatTime(rel)}";
         _seekDiagTarget = rel;
         _seekDiagAt = DateTime.Now.AddSeconds(1);
+        UpdateIntegrations();
     }
 
     // ---------- 側欄導覽 / 主題 / 更新 ----------
@@ -1114,8 +1156,10 @@ public partial class MainWindow : Window
         // 切清單後播放次序跟新清單；開住隨機就即刻按新清單洗牌，
         // 下一首仍然隨機，唔好跟返舊清單順序。
         _queue = NavTracks();
-        if (_shuffle) BuildShuffleQueue(_current != null && _queue.Contains(_current)
-            ? _current : null);
+        _pendingRandomNext = null;
+        if (_shuffle && _repeatMode == 1)
+            BuildShuffleQueue(_current != null && _queue.Contains(_current)
+                ? _current : null);
         RefreshQueuePanel();
         PreloadCoversAround(0);
     }
@@ -1239,12 +1283,7 @@ public partial class MainWindow : Window
         }
         double trigger = crossfade > 0 ? crossfade : 0.15;
         if (remaining > trigger || remaining < -1) return;
-        var next = PeekNext(auto: true, out bool endless);
-        if (endless)
-        {
-            BuildShuffleQueue(null, avoidFirst: _current);
-            next = _shuffleQueue.FirstOrDefault(t => !t.IsMissing);
-        }
+        var next = PeekNext(auto: true, out _);
         if (next == null || next == _current && _repeatMode != 2) return;
         // 保存舊 deck 淡出，新 deck 由 StartPlayback 建立（佢會 StopPlayback，
         // 所以先抽走舊 deck 引用並暫停其 PlaybackStopped 處理）
@@ -1261,6 +1300,7 @@ public partial class MainWindow : Window
             _manualStop = false;
             return;
         }
+        _pendingRandomNext = null;
         // 記錄歷史（同自動下一首一致）
         if (_historyPos < _history.Count - 1)
             _history.RemoveRange(_historyPos + 1, _history.Count - _historyPos - 1);
@@ -1321,6 +1361,9 @@ public partial class MainWindow : Window
 
     private void InitSettingsPanel()
     {
+        DiscordCheck.IsChecked = DiscordEnabled;
+        DiscordPausedCheck.IsChecked = DiscordShowPaused;
+        DiscordCoverCheck.IsChecked = DiscordUploadCover;
         GaplessCheck.IsChecked = AudioSettings.Gapless;
         NormalizeCheck.IsChecked = AudioSettings.Normalize;
         EqCheck.IsChecked = AudioSettings.EqEnabled;

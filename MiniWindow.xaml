@@ -1,0 +1,62 @@
+<Window x:Class="MusicPlayerNative.MiniWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Music Player Native" Width="420" Height="104"
+        MinWidth="340" MinHeight="104" MaxHeight="104"
+        WindowStyle="None" ResizeMode="CanResizeWithGrip"
+        Background="{DynamicResource SideBrush}"
+        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+    <Grid Margin="14,10">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="64"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <Border Width="56" Height="56" CornerRadius="5" VerticalAlignment="Center"
+                Background="{DynamicResource SelectedBrush}">
+            <Image x:Name="MiniCover" Stretch="UniformToFill"/>
+        </Border>
+        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0">
+            <TextBlock x:Name="MiniTitle" Text="未播放" FontSize="14" FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="MiniArtist" Text="" FontSize="12" Margin="0,2,0,6"
+                       Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="MiniTimeCur" Text="0:00" FontSize="11" Width="34" TextAlignment="Right"
+                           Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+                <Grid Grid.Column="1" x:Name="MiniSeekBar" Margin="8,0" Height="16" Background="Transparent"
+                      MouseLeftButtonDown="MiniSeek_MouseDown" MouseMove="MiniSeek_MouseMove"
+                      MouseLeftButtonUp="MiniSeek_MouseUp">
+                    <Border Height="3" CornerRadius="2" Background="{DynamicResource TrackBrush}" VerticalAlignment="Center"/>
+                    <Border x:Name="MiniSeekFill" Height="3" CornerRadius="2" Width="0" HorizontalAlignment="Left"
+                            Background="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                </Grid>
+                <TextBlock Grid.Column="2" x:Name="MiniTimeDur" Text="0:00" FontSize="11" Width="34"
+                           Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+            </Grid>
+        </StackPanel>
+        <StackPanel Grid.Column="2" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="MiniPinButton" Content="📌" FontSize="12" Width="30" Height="28"
+                        Click="MiniPin_Click" ToolTip="置頂"/>
+                <Button Content="⤢" FontSize="13" Width="30" Height="28" Margin="4,0,0,0"
+                        Click="MiniExpand_Click" ToolTip="還原主視窗"/>
+                <Button Content="✕" FontSize="12" Width="30" Height="28" Margin="4,0,0,0"
+                        Click="MiniExpand_Click" ToolTip="關閉迷你播放器"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                <Button Content="⏮" FontSize="14" Width="34" Height="34" Click="MiniPrev_Click" ToolTip="上一首"/>
+                <Button x:Name="MiniPlayButton" Content="▶" FontSize="14" Width="38" Height="38" Margin="4,0"
+                        Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentBrush}"
+                        Click="MiniPlay_Click" ToolTip="播放／暫停"/>
+                <Button Content="⏭" FontSize="14" Width="34" Height="34" Click="MiniNext_Click" ToolTip="下一首"/>
+            </StackPanel>
+            <Slider x:Name="MiniVolume" Style="{StaticResource FlatSliderMuted}" Minimum="0" Maximum="100"
+                    Width="118" Margin="0,4,0,0" IsMoveToPointEnabled="True"
+                    ValueChanged="MiniVolume_ValueChanged" ToolTip="音量"/>
+        </StackPanel>
+    </Grid>
+</Window>
