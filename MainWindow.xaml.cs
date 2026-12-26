@@ -455,8 +455,8 @@ public partial class MainWindow : Window
         TrackList.ItemsSource = _visible;
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.14"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.14";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.15"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.15";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         PreloadCoversAround(0);
     }
@@ -1277,7 +1277,8 @@ public partial class MainWindow : Window
                 $"媒體鍵：SMTC {(_smtcOk ? "已註冊" : "失敗")}，hook {(_mediaKeyHook.IsInstalled ? "已安裝" : "未安裝")}，最近 {_lastMediaKeyDiag}\n" +
                 $"Discord：{_discord.State}" +
                 (_discord.LastSentAt > DateTime.MinValue ? $"，最近送出 {_discord.LastSentAt:HH:mm:ss}" : "") +
-                (_discord.LastError.Length > 0 ? $"，錯誤 {_discord.LastError}" : "");
+                (_discord.LastError.Length > 0 ? $"，錯誤 {_discord.LastError}" : "") +
+                $"\nDiscord 封面：{_discord.CoverDiag}";
         }
     }
 

@@ -146,7 +146,7 @@ public partial class MainWindow
             DiscordUploadCover,
             // 封面解碼喺 Discord 背景線程直接做，唔好 Invoke 返 UI
             // 線程同步解 512 圖（舊版每次切歌凍結介面來源之一）
-            track => GetCoverJpeg512(track));
+            track => GetCoverJpeg512WithDiag(track));
         _mini?.SyncFromMain();
     }
 

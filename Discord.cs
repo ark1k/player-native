@@ -22,12 +22,15 @@ public sealed class DiscordPresence : IDisposable
     public string State { get; private set; } = "未連接";
     public string LastError { get; private set; } = "";
     public DateTime LastSentAt { get; private set; } = DateTime.MinValue;
+    // 封面診斷：來源/上載圖床/HTTP 狀態/驗證/Discord 回應，設定頁顯示
+    public string CoverDiag { get; private set; } = "未試";
+    private int _generation;
     private readonly Dictionary<string, (string Url, DateTime Expires)> _coverCache = new();
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
 
     public void Update(Track? track, bool paused, double posSecs, double durSecs,
         bool enabled, bool showWhenPaused, bool uploadCover,
-        Func<Track, byte[]?> coverJpegProvider)
+        Func<Track, (byte[]? Jpeg, string Diag)> coverJpegProvider)
     {
         if (!enabled || track == null || (paused && !showWhenPaused))
         {
@@ -35,21 +38,49 @@ public sealed class DiscordPresence : IDisposable
             return;
         }
         string key = $"{track.Path}|{paused}|{uploadCover}";
+        int generation;
         lock (_lock)
         {
             if (key == _lastKey && _pipe?.IsConnected == true) return;
             _lastKey = key;
+            generation = ++_generation;
         }
         _ = System.Threading.Tasks.Task.Run(async () =>
         {
-            // 即刻送活動（預設圖），唔好等封面上傳——圖床慢/逾時
-            // 舊版要等幾十秒先顯示，用戶以為 presence 唔 work。
-            SendActivity(track, paused, posSecs, durSecs, DefaultAssetKey);
-            if (uploadCover)
+            // 即刻送活動（預設圖），唔好等封面上傳；上載好再更新封面。
+            // 世代守衛：已切歌/清除就唔好用舊歌封面覆蓋新活動。
+            string? err = SendActivity(track, paused, posSecs, durSecs, DefaultAssetKey);
+            if (err != null) CoverDiag = $"預設圖活動被拒：{err}";
+            if (!uploadCover) { CoverDiag = "封面上載已關閉，只顯示預設圖"; return; }
+            for (int attempt = 0; attempt < 3; attempt++)
             {
+                if (attempt > 0)
+                {
+                    await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(15));
+                    lock (_lock) { if (generation != _generation) return; }
+                }
                 string? url = await GetCoverUrlAsync(track, coverJpegProvider);
-                if (!string.IsNullOrEmpty(url))
-                    SendActivity(track, paused, posSecs, durSecs, url);
+                lock (_lock) { if (generation != _generation) return; }
+                if (string.IsNullOrEmpty(url)) continue;
+                err = SendActivity(track, paused, posSecs, durSecs, url);
+                if (err == null)
+                {
+                    CoverDiag += "；Discord 已接受封面活動";
+                    return;
+                }
+                CoverDiag += $"；Discord 拒絕封面活動：{err}";
+                // 可能係更新限速：等一陣用同一連結再送一次
+                await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(3));
+                lock (_lock) { if (generation != _generation) return; }
+                err = SendActivity(track, paused, posSecs, durSecs, url);
+                if (err == null)
+                {
+                    CoverDiag += "；重送已接受";
+                    return;
+                }
+                CoverDiag += $"；重送仍被拒：{err}，改送預設圖";
+                SendActivity(track, paused, posSecs, durSecs, DefaultAssetKey);
+                return;
             }
         });
     }
@@ -60,6 +91,7 @@ public sealed class DiscordPresence : IDisposable
         {
             if (_lastKey == "" && _pipe?.IsConnected != true) return;
             _lastKey = "";
+            _generation++;
         }
         _ = System.Threading.Tasks.Task.Run(() => SendFrame(1, new
         {
@@ -70,24 +102,37 @@ public sealed class DiscordPresence : IDisposable
     }
 
     private async System.Threading.Tasks.Task<string?> GetCoverUrlAsync(
-        Track track, Func<Track, byte[]?> provider)
+        Track track, Func<Track, (byte[]? Jpeg, string Diag)> provider)
     {
+        byte[]? jpeg; string providerDiag;
+        try { (jpeg, providerDiag) = provider(track); }
+        catch (Exception ex) { jpeg = null; providerDiag = $"封面取得例外：{ex.GetType().Name} {ex.Message}"; }
+        if (jpeg == null || jpeg.Length == 0)
+        {
+            CoverDiag = $"封面取得失敗：{providerDiag}";
+            return null;
+        }
+        // 快取按封面內容 hash：同專輯共用封面唔使逐首重複上載；
+        // 只快取成功，失敗唔入快取（舊版失敗後同首歌永遠唔再試）。
+        string cacheKey = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(jpeg));
         lock (_coverCache)
         {
-            if (_coverCache.TryGetValue(track.Path, out var hit)
+            if (_coverCache.TryGetValue(cacheKey, out var hit)
                 && hit.Expires > DateTime.UtcNow)
+            {
+                CoverDiag = $"{providerDiag}；{jpeg.Length / 1024}KB；快取連結（{new Uri(hit.Url).Host}）";
                 return hit.Url;
+            }
         }
-        byte[]? jpeg;
-        try { jpeg = provider(track); } catch { jpeg = null; }
-        if (jpeg == null || jpeg.Length == 0) return null;
+        var errors = new List<string>();
         // 圖床次序跟舊版：Litterbox > Uguu > tmpfiles，逐個試、驗證係圖片
-        var attempts = new (string Url, (string, string)[] Fields, string FileField, string[] Prefixes, int TtlMin)[]
+        var attempts = new (string Name, string Url, (string, string)[] Fields, string FileField, string[] Prefixes, int TtlMin)[]
         {
-            ("https://litterbox.catbox.moe/resources/internals/api.php",
+            ("Litterbox", "https://litterbox.catbox.moe/resources/internals/api.php",
                 new[] { ("reqtype", "fileupload"), ("time", "1h") }, "fileToUpload",
                 new[] { "https://litter.catbox.moe/" }, 50),
-            ("https://uguu.se/upload?output=text",
+            ("Uguu", "https://uguu.se/upload?output=text",
                 Array.Empty<(string, string)>(), "files[]",
                 new[] { "https://uguu.se/", "https://a.uguu.se/" }, 50),
         };
@@ -95,47 +140,80 @@ public sealed class DiscordPresence : IDisposable
         {
             try
             {
-                string text = await PostMultipartAsync(a.Url, a.Fields, a.FileField, jpeg);
+                var (status, text) = await PostMultipartAsync(a.Url, a.Fields, a.FileField, jpeg);
                 string? url = text.Split('\n').Select(l => l.Trim())
                     .FirstOrDefault(l => a.Prefixes.Any(p => l.StartsWith(p)));
-                if (url != null && await VerifyImageAsync(url))
+                if (url == null)
                 {
-                    lock (_coverCache)
-                        _coverCache[track.Path] = (url, DateTime.UtcNow.AddMinutes(a.TtlMin));
-                    return url;
+                    errors.Add($"{a.Name} HTTP {status} 無有效連結（{Snippet(text)}）");
+                    continue;
                 }
+                var (ok, detail) = await VerifyImageAsync(url);
+                if (!ok)
+                {
+                    errors.Add($"{a.Name} 連結驗證失敗（{detail}）");
+                    continue;
+                }
+                lock (_coverCache)
+                    _coverCache[cacheKey] = (url, DateTime.UtcNow.AddMinutes(a.TtlMin));
+                CoverDiag = $"{providerDiag}；{jpeg.Length / 1024}KB；已上載 {a.Name} 並驗證";
+                return url;
             }
-            catch { /* 試下一個圖床 */ }
+            catch (Exception ex)
+            {
+                errors.Add($"{a.Name} 上載失敗：{ex.GetType().Name} {ex.Message}");
+            }
         }
         try
         {
-            string text = await PostMultipartAsync(
+            var (status, text) = await PostMultipartAsync(
                 "https://tmpfiles.org/api/v1/upload",
                 Array.Empty<(string, string)>(), "file", jpeg);
             using var doc = JsonDocument.Parse(text);
             string? view = doc.RootElement.GetProperty("data").GetProperty("url").GetString();
-            if (!string.IsNullOrEmpty(view))
+            if (string.IsNullOrEmpty(view))
+            {
+                errors.Add($"tmpfiles HTTP {status} 無有效連結（{Snippet(text)}）");
+            }
+            else
             {
                 string html = await Http.GetStringAsync(view);
                 var m = System.Text.RegularExpressions.Regex.Match(
                     html, @"https://tmpfiles\.org/dl/[^""'<\s]+");
-                if (m.Success)
+                if (!m.Success)
+                {
+                    errors.Add("tmpfiles 檢視頁找不到直圖連結");
+                }
+                else
                 {
                     string url = m.Value.Replace("&amp;", "&");
-                    if (await VerifyImageAsync(url))
+                    var (ok, detail) = await VerifyImageAsync(url);
+                    if (ok)
                     {
                         lock (_coverCache)
-                            _coverCache[track.Path] = (url, DateTime.UtcNow.AddMinutes(4));
+                            _coverCache[cacheKey] = (url, DateTime.UtcNow.AddMinutes(4));
+                        CoverDiag = $"{providerDiag}；{jpeg.Length / 1024}KB；已上載 tmpfiles 並驗證";
                         return url;
                     }
+                    errors.Add($"tmpfiles 連結驗證失敗（{detail}）");
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            errors.Add($"tmpfiles 上載失敗：{ex.GetType().Name} {ex.Message}");
+        }
+        CoverDiag = $"{providerDiag}；{jpeg.Length / 1024}KB；全部圖床失敗：" + string.Join("；", errors);
         return null;
     }
 
-    private static async System.Threading.Tasks.Task<string> PostMultipartAsync(
+    private static string Snippet(string text)
+    {
+        string t = text.Trim().Replace("\r", " ").Replace("\n", " ");
+        return t.Length <= 80 ? t : t[..80] + "…";
+    }
+
+    private static async System.Threading.Tasks.Task<(int Status, string Text)> PostMultipartAsync(
         string url, (string, string)[] fields, string fileField, byte[] jpeg)
     {
         using var form = new MultipartFormDataContent();
@@ -146,25 +224,50 @@ public sealed class DiscordPresence : IDisposable
         form.Add(file, fileField, "cover.jpg");
         using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = form };
         req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) MusicPlayer/1.0");
+        req.Headers.Accept.ParseAdd("*/*");
         using var resp = await Http.SendAsync(req);
-        return await resp.Content.ReadAsStringAsync();
+        return ((int)resp.StatusCode, await resp.Content.ReadAsStringAsync());
     }
 
-    private static async System.Threading.Tasks.Task<bool> VerifyImageAsync(string url)
+    private static async System.Threading.Tasks.Task<(bool Ok, string Detail)> VerifyImageAsync(string url)
     {
+        // 驗證真係圖片：content-type 係 image/*，或者開頭係 JPEG/PNG
+        // magic bytes（部分圖床回 octet-stream，舊版淨睇 content-type
+        // 會誤殺成功上載）。Range 唔受支援就退回普通 GET 讀開頭。
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) MusicPlayer/1.0");
             req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 2047);
             using var resp = await Http.SendAsync(req,
                 HttpCompletionOption.ResponseHeadersRead);
-            return resp.Content.Headers.ContentType?.MediaType?
-                .StartsWith("image/") == true;
+            string ct = resp.Content.Headers.ContentType?.MediaType ?? "";
+            if (!resp.IsSuccessStatusCode)
+                return (false, $"HTTP {(int)resp.StatusCode}，content-type {ct}");
+            byte[] head = new byte[16];
+            int read = 0;
+            using var stream = await resp.Content.ReadAsStreamAsync();
+            while (read < head.Length)
+            {
+                int n = await stream.ReadAsync(head, read, head.Length - read);
+                if (n == 0) break;
+                read += n;
+            }
+            bool magic = read >= 3
+                && ((head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF)
+                    || (read >= 4 && head[0] == 0x89 && head[1] == 0x50
+                        && head[2] == 0x4E && head[3] == 0x47));
+            return ct.StartsWith("image/") || magic
+                ? (true, $"HTTP {(int)resp.StatusCode}，{ct}")
+                : (false, $"HTTP {(int)resp.StatusCode}，content-type {ct}，開頭唔係圖片");
         }
-        catch { return false; }
+        catch (Exception ex)
+        {
+            return (false, $"{ex.GetType().Name} {ex.Message}");
+        }
     }
 
-    private void SendActivity(Track track, bool paused, double pos, double dur, string? image)
+    private string? SendActivity(Track track, bool paused, double pos, double dur, string? image)
     {
         var activity = new Dictionary<string, object?>
         {
@@ -184,7 +287,7 @@ public sealed class DiscordPresence : IDisposable
         if (!string.IsNullOrWhiteSpace(track.Album))
             assets["large_text"] = Truncate(track.Album);
         if (assets.Count > 0) activity["assets"] = assets;
-        SendFrame(1, new
+        return SendFrame(1, new
         {
             cmd = "SET_ACTIVITY",
             args = new { pid = Environment.ProcessId, activity },
@@ -233,17 +336,20 @@ public sealed class DiscordPresence : IDisposable
         }
     }
 
-    private void SendFrame(int opcode, object payload)
+    // 回傳 null = Discord 接受；否則回傳拒絕原因（診斷用）。
+    private string? SendFrame(int opcode, object payload)
     {
         try
         {
-            if (!EnsureConnected()) return;
+            if (!EnsureConnected()) return "Discord 未連接";
+            string? response;
             lock (_lock)
             {
                 WriteFrameLocked(opcode, payload);
-                ReadFrameLocked();
+                response = ReadFrameLocked();
             }
             if (opcode == 1) LastSentAt = DateTime.Now;
+            return ParseErrorResponse(response);
         }
         catch (Exception ex)
         {
@@ -255,7 +361,32 @@ public sealed class DiscordPresence : IDisposable
                 _pipe = null;
                 _lastKey = "";
             }
+            return ex.Message;
         }
+    }
+
+    private static string? ParseErrorResponse(string? response)
+    {
+        if (string.IsNullOrEmpty(response)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(response);
+            var root = doc.RootElement;
+            string evt = root.TryGetProperty("evt", out var e)
+                ? e.GetString() ?? "" : "";
+            if (!evt.Equals("ERROR", StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (root.TryGetProperty("data", out var data))
+            {
+                string msg = data.TryGetProperty("message", out var m)
+                    ? m.GetString() ?? "" : "";
+                string code = data.TryGetProperty("code", out var c)
+                    ? c.ToString() : "";
+                return $"{msg}（code {code}）".Trim();
+            }
+            return "Discord 回傳 ERROR";
+        }
+        catch { return null; }
     }
 
     private void WriteFrameLocked(int opcode, object payload)
@@ -269,17 +400,18 @@ public sealed class DiscordPresence : IDisposable
         _pipe.Flush();
     }
 
-    private void ReadFrameLocked()
+    private string? ReadFrameLocked()
     {
         // 讀走回應，唔俾管道緩衝塞滿；逾時就當冇回應。
         // 用 ReadAsync+逾時，唔用 ReadTimeout 屬性（pipe stream
         // 唔一定支援，設定嗰陣可能直接拋例外令成條連接斷開）。
         byte[] header = new byte[8];
-        if (!ReadExact(header, 8)) return;
+        if (!ReadExact(header, 8)) return null;
         int len = BitConverter.ToInt32(header, 4);
         if (len < 0 || len > 1_000_000) throw new IOException("bad frame");
         byte[] body = new byte[len];
-        ReadExact(body, len);
+        if (!ReadExact(body, len)) return null;
+        return Encoding.UTF8.GetString(body);
     }
 
     private bool ReadExact(byte[] buffer, int count)

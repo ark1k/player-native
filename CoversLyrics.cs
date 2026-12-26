@@ -473,67 +473,135 @@ public partial class MainWindow
     private static readonly Dictionary<string, byte[]?> _cover512Cache = new();
 
     private byte[]? GetCoverJpeg512(Track track)
+        => GetCoverJpeg512WithDiag(track).Jpeg;
+
+    // Discord 用：連來源診斷一齊回，失敗原因入設定診斷，唔再靜默空白。
+    private (byte[]? Jpeg, string Diag) GetCoverJpeg512WithDiag(Track track)
     {
-        // SMTC 同 Discord 切歌各叫一次，舊版即解碼兩次大圖；快取結果
         lock (_cover512Cache)
         {
-            if (_cover512Cache.TryGetValue(track.Path, out var hit)) return hit;
+            if (_cover512Cache.TryGetValue(track.Path, out var hit) && hit != null)
+                return (hit, "封面來源：512 快取");
         }
-        byte[]? result = GetCoverJpeg512Core(track);
-        lock (_cover512Cache)
+        // WPF DrawingVisual/RenderTargetBitmap 有線程親和性：背景
+        // threadpool 線程直接做可能靜默拋例外，封面永遠上載唔到。
+        // 專用 STA 線程做，唔阻塞 UI 都唔會出事。
+        (byte[]? result, string diag) = RunOnSta(() => GetCoverJpeg512Core(track));
+        if (result != null)
         {
-            if (_cover512Cache.Count > 100) _cover512Cache.Clear();
-            _cover512Cache[track.Path] = result;
+            lock (_cover512Cache)
+            {
+                if (_cover512Cache.Count > 100) _cover512Cache.Clear();
+                _cover512Cache[track.Path] = result;
+            }
         }
+        // 失敗唔入快取：舊版 null 都快取，第一次拎唔到就永遠冇封面
+        return (result, diag);
+    }
+
+    private static T RunOnSta<T>(Func<T> func)
+    {
+        if (System.Threading.Thread.CurrentThread.GetApartmentState()
+            == System.Threading.ApartmentState.STA)
+            return func();
+        T result = default!;
+        Exception? error = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try { result = func(); }
+            catch (Exception ex) { error = ex; }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.IsBackground = true;
+        thread.Start();
+        thread.Join();
+        if (error != null) throw error;
         return result;
     }
 
-    private byte[]? GetCoverJpeg512Core(Track track)
+    private (byte[]? Jpeg, string Diag) GetCoverJpeg512Core(Track track)
     {
+        var notes = new List<string>();
         var sources = new List<Track> { track };
         string? gk = CoverGroupKey(track);
         if (gk != null)
             sources.AddRange(CoverDonors(gk, track).Take(3));
         foreach (var src in sources)
         {
-            foreach (var (_, bytes) in CoverCandidates(src))
+            foreach (var (label, bytes) in CoverCandidates(src))
             {
-                try
-                {
-                    using var ms = new MemoryStream(bytes);
-                    var bmp = new BitmapImage();
-                    bmp.BeginInit();
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.DecodePixelWidth = 1024; // 解碼即縮，唔全尺寸解
-                    bmp.StreamSource = ms;
-                    bmp.EndInit();
-                    bmp.Freeze();
-                    BitmapSource frame = bmp;
-                    int side = Math.Min(frame.PixelWidth, frame.PixelHeight);
-                    if (side <= 0) continue;
-                    var cropped = new CroppedBitmap(frame, new Int32Rect(
-                        (frame.PixelWidth - side) / 2, (frame.PixelHeight - side) / 2,
-                        side, side));
-                    var visual = new System.Windows.Media.DrawingVisual();
-                    using (var dc = visual.RenderOpen())
-                    {
-                        dc.DrawRectangle(System.Windows.Media.Brushes.White, null,
-                            new Rect(0, 0, 512, 512));
-                        dc.DrawImage(cropped, new Rect(0, 0, 512, 512));
-                    }
-                    var rtb = new RenderTargetBitmap(512, 512, 96, 96,
-                        System.Windows.Media.PixelFormats.Pbgra32);
-                    rtb.Render(visual);
-                    var encoder = new JpegBitmapEncoder { QualityLevel = 85 };
-                    encoder.Frames.Add(BitmapFrame.Create(rtb));
-                    using var outMs = new MemoryStream();
-                    encoder.Save(outMs);
-                    return outMs.ToArray();
-                }
-                catch { /* 試下一個來源 */ }
+                byte[]? jpeg = TryMakeJpeg512(bytes, out string error);
+                if (jpeg != null)
+                    return (jpeg, src == track
+                        ? $"封面來源：{label}"
+                        : $"封面來源：同專輯共用 · {label}");
+                notes.Add($"{label} 解碼失敗（{error}）");
             }
         }
-        return null;
+        // 後備：清單縮圖快取（96px，放大到 512 有少少朦好過冇圖）。
+        // 原來源檔案搬走/讀唔到嗰陣，清單仲有圖但 Discord 冇圖就係咁。
+        try
+        {
+            string thumbPath = Path.Combine(ThumbDir,
+                Convert.ToHexString(SHA256.HashData(
+                    Encoding.UTF8.GetBytes(track.Path)))[..24] + ".jpg");
+            if (File.Exists(thumbPath))
+            {
+                byte[]? jpeg = TryMakeJpeg512(
+                    File.ReadAllBytes(thumbPath), out string error);
+                if (jpeg != null)
+                    return (jpeg, "封面來源：縮圖快取（後備）");
+                notes.Add($"縮圖快取解碼失敗（{error}）");
+            }
+        }
+        catch (Exception ex) { notes.Add($"縮圖快取讀取失敗（{ex.GetType().Name}）"); }
+        return (null, notes.Count > 0
+            ? string.Join("；", notes)
+            : "無釘選/DB/內嵌/folder 圖，同專輯亦無");
+    }
+
+    private static byte[]? TryMakeJpeg512(byte[] bytes, out string error)
+    {
+        error = "";
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 1024; // 解碼即縮，唔全尺寸解
+            bmp.StreamSource = ms;
+            bmp.EndInit();
+            bmp.Freeze();
+            BitmapSource frame = bmp;
+            int side = Math.Min(frame.PixelWidth, frame.PixelHeight);
+            if (side <= 0) { error = "尺寸為零"; return null; }
+            var cropped = new CroppedBitmap(frame, new Int32Rect(
+                (frame.PixelWidth - side) / 2, (frame.PixelHeight - side) / 2,
+                side, side));
+            var visual = new System.Windows.Media.DrawingVisual();
+            using (var dc = visual.RenderOpen())
+            {
+                dc.DrawRectangle(System.Windows.Media.Brushes.White, null,
+                    new Rect(0, 0, 512, 512));
+                dc.DrawImage(cropped, new Rect(0, 0, 512, 512));
+            }
+            var rtb = new RenderTargetBitmap(512, 512, 96, 96,
+                System.Windows.Media.PixelFormats.Pbgra32);
+            rtb.Render(visual);
+            var encoder = new JpegBitmapEncoder { QualityLevel = 85 };
+            encoder.Frames.Add(BitmapFrame.Create(rtb));
+            using var outMs = new MemoryStream();
+            encoder.Save(outMs);
+            byte[] result = outMs.ToArray();
+            if (result.Length == 0) { error = "JPEG 為空"; return null; }
+            return result;
+        }
+        catch (Exception ex)
+        {
+            error = $"{ex.GetType().Name} {ex.Message}";
+            return null;
+        }
     }
 
     private static BitmapImage LoadBitmap(string path, int decodeWidth)
