@@ -10,6 +10,7 @@ public partial class MainWindow
 {
     private readonly DiscordPresence _discord = new();
     private readonly SmtcControls _smtc = new();
+    private readonly MediaKeyHook _mediaKeyHook = new();
     private Hardcodet.Wpf.TaskbarNotification.TaskbarIcon? _trayIcon;
     private MiniWindow? _mini;
     private int _smtcTick;
@@ -34,8 +35,15 @@ public partial class MainWindow
             if (_current != null)
                 SeekTo(secs + (_current.CueStartSecs ?? 0));
         });
-        if (!_smtc.Init(hwnd))
-            StatusText.Text = $"媒體鍵初始化失敗：{_smtc.LastError}";
+        bool smtcOk = _smtc.Init(hwnd);
+        // 低階 hook 後備：只截 VK_MEDIA_*，背景前景都收到。
+        _mediaKeyHook.MediaKeyPressed += action =>
+            Dispatcher.BeginInvoke(() => HandleMediaKey(action, "鍵盤 hook"));
+        bool hookOk = _mediaKeyHook.Install();
+        // 診斷：初始化結果顯示喺狀態列，截圖可判斷邊條路通。
+        StatusText.Text = smtcOk
+            ? $"媒體鍵：SMTC 已註冊{(hookOk ? "＋鍵盤 hook" : $"（hook 失敗：{_mediaKeyHook.LastError}）")}"
+            : $"媒體鍵：SMTC 失敗（{_smtc.LastError}）{(hookOk ? "，鍵盤 hook 後備已啟用" : $"，hook 亦失敗：{_mediaKeyHook.LastError}")}";
         // 後備：WM_APPCOMMAND。鍵盤媒體鍵會先送去前景視窗，
         // SMTC session 出問題嗰陣呢條路都停到歌；同 SMTC 同時
         // 觸發嗰陣靠 HandleMediaKey 去重，唔會撳一次跳兩次。
@@ -254,6 +262,7 @@ public partial class MainWindow
     private void DisposeIntegrations()
     {
         try { _discord.Dispose(); } catch { }
+        try { _mediaKeyHook.Dispose(); } catch { }
         try
         {
             if (_trayIcon != null)

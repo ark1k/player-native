@@ -179,6 +179,7 @@ public partial class MainWindow : Window
     private DateTime _seekDiagAt = DateTime.MinValue;
     private double _seekFraction;
     private DateTime _seekSuppressUntil = DateTime.MinValue;
+    private string _lastSeekRoute = "";
     private int _playbackGen; // 背景 seek 預備世代，過期結果丟棄
     private bool _seekPreparing; // 背景預備緊 seek 管線
     private bool _pendingAutoplay; // 預備期間用戶撳播放/暫停嘅意願
@@ -436,8 +437,8 @@ public partial class MainWindow : Window
         TrackList.ItemsSource = _visible;
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
-            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.12"
-            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.12";
+            ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）· 原生試用版 beta1.13"
+            : $"{_visible.Count} 首歌曲 · 原生試用版 beta1.13";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         PreloadCoversAround(0);
     }
@@ -529,18 +530,8 @@ public partial class MainWindow : Window
         StopPlayback(manual: true);
         try
         {
-            var mf = new MediaFoundationReader(track.RealPath);
-            if (useSkip && startSecs > 0)
-            {
-                long skipBytes = (long)(startSecs * mf.WaveFormat.AverageBytesPerSecond);
-                _reader = new SkipWaveStream(mf, skipBytes);
-            }
-            else
-            {
-                _reader = mf;
-                if (startSecs > 0)
-                    _reader.CurrentTime = TimeSpan.FromSeconds(startSecs);
-            }
+            _reader = AudioReaders.Create(track.RealPath, startSecs,
+                out _lastSeekRoute);
             _output = new WaveOutEvent
             {
                 DesiredLatency = 100,
@@ -612,6 +603,7 @@ public partial class MainWindow : Window
         bool eqEnabled = AudioSettings.EqEnabled;
         double[] eqGains = AudioSettings.EqGains();
         WaveStream? reader = null;
+        string route = "";
         WaveOutEvent? output = null;
         NormalizeSampleProvider? norm = null;
         EqSampleProvider? eq = null;
@@ -620,20 +612,8 @@ public partial class MainWindow : Window
         {
             try
             {
-                var mf = new MediaFoundationReader(track.RealPath);
-                if (useSkip && startSecs > 0)
-                {
-                    long skipBytes = (long)(startSecs * mf.WaveFormat.AverageBytesPerSecond);
-                    var skip = new SkipWaveStream(mf, skipBytes);
-                    reader = skip;
-                    skip.PreSkip(); // 成段解碼丟棄喺背景，唔阻塞 UI
-                }
-                else
-                {
-                    reader = mf;
-                    if (startSecs > 0)
-                        mf.CurrentTime = TimeSpan.FromSeconds(startSecs);
-                }
+                reader = AudioReaders.Create(track.RealPath, startSecs,
+                    out route);
                 output = new WaveOutEvent { DesiredLatency = 100, DeviceNumber = device };
                 output.Volume = volume;
                 ISampleProvider chain = reader.ToSampleProvider();
@@ -665,6 +645,7 @@ public partial class MainWindow : Window
             return;
         }
         _reader = reader;
+        _lastSeekRoute = route;
         _output = output;
         _norm = norm;
         _eq = eq;
@@ -1228,7 +1209,7 @@ public partial class MainWindow : Window
         // 跳轉診斷：1 秒後報告實際位置，截圖可判斷跳咗未
         if (_seekDiagTarget >= 0 && DateTime.Now >= _seekDiagAt)
         {
-            StatusText.Text = $"跳轉至 {Track.FormatTime(_seekDiagTarget)}（實際 {Track.FormatTime(pos)}）";
+            StatusText.Text = $"跳轉至 {Track.FormatTime(_seekDiagTarget)}（實際 {Track.FormatTime(pos)}，{_lastSeekRoute}）";
             _seekDiagTarget = -1;
         }
     }
@@ -1304,28 +1285,54 @@ public partial class MainWindow : Window
         if (_volumeReady) AppSettings.SetDouble("volume", e.NewValue);
     }
 
-    // 跳轉：重建播放管線由目標位置開始（見 StartPlayback 註解）。
-    // 暫停狀態 seek 保持暫停；失敗喺 status 顯示原因，唔靜默吞。
+    // 跳轉：原地 seek，唔重建管線、唔解碼丟棄（beta1.13）。
+    // reader 係可 seek 解碼器（見 AudioReaders），改位置即刻跳；
+    // 拉去最後幾秒唔使等解碼成首歌。暫停狀態 seek 保持暫停。
     private void SeekTo(double targetSecs)
     {
         if (_current == null) return;
         bool wasPlaying = _output?.PlaybackState == PlaybackState.Playing;
         var track = _current;
         double cueStart = track.CueStartSecs ?? 0;
-        if (!StartPlayback(track, targetSecs, autoplay: wasPlaying, useSkip: true))
-        {
-            StatusText.Text = $"跳轉失敗：{track.Title}";
-            return;
-        }
-        // 背景預備期間 _reader 未換入，timer 位置係 0；抑制視覺更新
-        // 直到換入（Finish 前會重置），免進度條閃返起點。
-        _seekSuppressUntil = DateTime.Now.AddSeconds(30);
         double rel = Math.Max(0, targetSecs - cueStart);
+        string route;
+        if (_reader != null && _output != null
+            && _reader is not SkipWaveStream)
+        {
+            try
+            {
+                // 停輸出清走舊緩衝，改 reader 位置，重新 Init 同一條
+                // 音訊鏈（EQ/正常化保持），再按原狀態播/暫停。
+                _manualStop = true;
+                _output.Stop();
+                route = AudioReaders.SeekInPlace(_reader, targetSecs);
+                _lastSeekRoute = route;
+                _output.Init(_eq!);
+                _manualStop = false;
+                if (wasPlaying) _output.Play();
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = $"跳轉失敗：{ex.Message}";
+                return;
+            }
+        }
+        else
+        {
+            // 未有管線或保底路線：重建（新 reader 本身可 seek，快）
+            if (!StartPlayback(track, targetSecs, autoplay: wasPlaying))
+            {
+                StatusText.Text = $"跳轉失敗：{track.Title}";
+                return;
+            }
+            route = _lastSeekRoute;
+        }
+        _seekSuppressUntil = DateTime.Now.AddMilliseconds(250);
         TimeCurText.Text = Track.FormatTime(rel);
         double dur = CurrentRelDuration();
         if (dur > 0) SetSeekVisual(rel / dur);
-        // 明確診斷：即刻顯示目標，1 秒後 timer 再顯示實際位置
-        StatusText.Text = $"跳轉至 {Track.FormatTime(rel)}";
+        // 診斷：路線＋耗時，1 秒後 timer 再顯示實際位置
+        StatusText.Text = $"跳轉至 {Track.FormatTime(rel)}（{route}）";
         _seekDiagTarget = rel;
         _seekDiagAt = DateTime.Now.AddSeconds(1);
         UpdateIntegrations();
