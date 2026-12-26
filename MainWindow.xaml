@@ -39,7 +39,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.18" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.19" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -73,30 +73,30 @@
                         <Button x:Name="NavAllButton" Click="NavAll_Click" HorizontalContentAlignment="Stretch"
                                 Padding="10,0" Height="36" Margin="0,0,0,2">
                             <Grid>
-                                <TextBlock Text="♪  全部歌曲" FontSize="14" Foreground="{DynamicResource SubBrush}" VerticalAlignment="Center"/>
+                                <TextBlock Text="全部歌曲" FontSize="14" Foreground="{DynamicResource SubBrush}" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="AllCountText" FontSize="12" HorizontalAlignment="Right"
                                            VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                             </Grid>
                         </Button>
                         <Button x:Name="NavAlbumsButton" Click="NavAlbums_Click" HorizontalContentAlignment="Stretch"
                                 Padding="10,0" Height="36" Margin="0,0,0,2">
-                            <TextBlock Text="♪  專輯" FontSize="14" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                            <TextBlock Text="專輯" FontSize="14" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
                         </Button>
                         <Button x:Name="NavArtistsButton" Click="NavArtists_Click" HorizontalContentAlignment="Stretch"
                                 Padding="10,0" Height="36" Margin="0,0,0,2">
-                            <TextBlock Text="♪  歌手" FontSize="14" Foreground="{DynamicResource SubBrush}" VerticalAlignment="Center"/>
+                            <TextBlock Text="歌手" FontSize="14" Foreground="{DynamicResource SubBrush}" VerticalAlignment="Center"/>
                         </Button>
                         <Button x:Name="NavLikedButton" Click="NavLiked_Click" HorizontalContentAlignment="Stretch"
                                 Padding="10,0" Height="36" Margin="0,0,0,2">
                             <Grid>
-                                <TextBlock Text="♪  讚好過的歌曲" FontSize="14" Foreground="{DynamicResource SubBrush}" VerticalAlignment="Center"/>
+                                <TextBlock Text="讚好過的歌曲" FontSize="14" Foreground="{DynamicResource SubBrush}" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="LikedCountText" FontSize="12" HorizontalAlignment="Right"
                                            VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                             </Grid>
                         </Button>
                         <Button x:Name="NavPlaylistsButton" Click="NavPlaylists_Click" HorizontalContentAlignment="Stretch"
                                 Padding="10,0" Height="36" Margin="0,0,0,14">
-                            <TextBlock Text="♪  播放清單" FontSize="14" Foreground="{DynamicResource SubBrush}" VerticalAlignment="Center"/>
+                            <TextBlock Text="播放清單" FontSize="14" Foreground="{DynamicResource SubBrush}" VerticalAlignment="Center"/>
                         </Button>
                         <TextBlock Text="專輯" FontSize="11" Margin="10,0,0,8" Foreground="{DynamicResource FaintBrush}"/>
                     </StackPanel>
@@ -133,12 +133,18 @@
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Grid Height="40">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="44"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                    <Border Width="36" Height="36" CornerRadius="5" Background="{DynamicResource SelectedBrush}"
-                                            VerticalAlignment="Center" HorizontalAlignment="Left">
-                                        <Image Source="{Binding FirstTrack.CoverThumb}" Stretch="UniformToFill"
-                                               Loaded="AlbumNavCover_Loaded" DataContextChanged="AlbumNavCover_DataContextChanged"/>
+                                <Grid Height="44">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <Border Width="40" Height="40" CornerRadius="6" Background="{DynamicResource SelectedBrush}"
+                                            VerticalAlignment="Center" HorizontalAlignment="Left" ClipToBounds="True">
+                                        <Grid>
+                                            <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                            <Image Grid.Row="0" Grid.Column="0" Source="{Binding CollageTracks[0].CoverThumb}" Stretch="UniformToFill" Loaded="AlbumNavCover_Loaded" DataContextChanged="AlbumNavCover_DataContextChanged"/>
+                                            <Image Grid.Row="0" Grid.Column="1" Source="{Binding CollageTracks[1].CoverThumb}" Stretch="UniformToFill"/>
+                                            <Image Grid.Row="1" Grid.Column="0" Source="{Binding CollageTracks[2].CoverThumb}" Stretch="UniformToFill"/>
+                                            <Image Grid.Row="1" Grid.Column="1" Source="{Binding CollageTracks[3].CoverThumb}" Stretch="UniformToFill"/>
+                                        </Grid>
                                     </Border>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding Album}" FontSize="13.5" FontWeight="SemiBold"
@@ -504,14 +510,14 @@
                                Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-                    <Border Background="{DynamicResource SelectedBrush}" CornerRadius="999" Padding="18,7"
-                            HorizontalAlignment="Center">
-                        <TextBlock x:Name="PanelFormatText" Text="—" FontSize="12"
+                    <Border Background="{DynamicResource SelectedBrush}" CornerRadius="14" Padding="14,0" Height="28"
+                            HorizontalAlignment="Center" SnapsToDevicePixels="True">
+                        <TextBlock x:Name="PanelFormatText" Text="—" FontSize="12" VerticalAlignment="Center"
                                    Foreground="{DynamicResource MutedBrush}"/>
                     </Border>
-                    <Border Background="{DynamicResource HoverBrush}" CornerRadius="999" Padding="18,7"
-                            HorizontalAlignment="Center" Margin="0,8,0,0">
-                        <TextBlock x:Name="PanelLyricsStateText" Text="歌詞" FontSize="12"
+                    <Border Background="{DynamicResource HoverBrush}" CornerRadius="14" Padding="14,0" Height="28"
+                            HorizontalAlignment="Center" Margin="0,8,0,0" SnapsToDevicePixels="True">
+                        <TextBlock x:Name="PanelLyricsStateText" Text="歌詞" FontSize="12" VerticalAlignment="Center"
                                    Foreground="{DynamicResource MutedBrush}"/>
                     </Border>
                 </StackPanel>
@@ -745,16 +751,16 @@
                 <Border Background="{DynamicResource BaseBrush}" Opacity="0.45"/>
             <DockPanel Margin="40,18,40,24">
                 <Grid DockPanel.Dock="Top">
-                    <Border Background="{DynamicResource InputBrush}" CornerRadius="999"
+                    <Border Background="{DynamicResource InputBrush}" CornerRadius="20" Height="40"
                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                            HorizontalAlignment="Center" Padding="4">
+                            HorizontalAlignment="Center" Padding="4" SnapsToDevicePixels="True">
                         <StackPanel Orientation="Horizontal">
                             <Button x:Name="FsTabCover" Content="封面" FontSize="13" Width="76" Height="32"
-                                    Click="FsTabCover_Click"/>
+                                    Click="FsTabCover_Click" Style="{StaticResource PillTabButton}"/>
                             <Button x:Name="FsTabLyrics" Content="歌詞" FontSize="13" Width="76" Height="32"
-                                    Click="FsTabLyrics_Click"/>
+                                    Click="FsTabLyrics_Click" Style="{StaticResource PillTabButton}"/>
                             <Button x:Name="FsTabQueue" Content="接下來播放" FontSize="13" Width="104" Height="32"
-                                    Click="FsTabQueue_Click"/>
+                                    Click="FsTabQueue_Click" Style="{StaticResource PillTabButton}"/>
                         </StackPanel>
                     </Border>
                     <Button Content="⌄" FontSize="20" Width="42" Height="42" HorizontalAlignment="Left"
@@ -768,9 +774,9 @@
                             <Image x:Name="FsCoverImage" Stretch="UniformToFill"
                                    RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
-                        <Border Background="{DynamicResource SelectedBrush}" CornerRadius="999" Padding="16,6"
-                                HorizontalAlignment="Center" Margin="0,18,0,0" Opacity="0.9">
-                            <TextBlock x:Name="FsFormatText" Text="—" FontSize="12"
+                        <Border Background="{DynamicResource SelectedBrush}" CornerRadius="14" Padding="14,0" Height="28"
+                                HorizontalAlignment="Center" Margin="0,18,0,0" Opacity="0.9" SnapsToDevicePixels="True">
+                            <TextBlock x:Name="FsFormatText" Text="—" FontSize="12" VerticalAlignment="Center"
                                        Foreground="{DynamicResource MutedBrush}"/>
                         </Border>
                         <TextBlock x:Name="FsTitleText" Text="未播放" FontSize="28" FontWeight="SemiBold"

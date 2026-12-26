@@ -248,7 +248,8 @@ public partial class MainWindow : Window
         _shuffle = AppSettings.Get("shuffle") == "1";
         _repeatMode = Math.Clamp((int)AppSettings.GetDouble("repeatMode", 0), 0, 2);
         UpdateShuffleRepeatButtons();
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        // 33ms：進度條約 30fps 平滑，重工作下面節流返
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _timer.Tick += Timer_Tick;
         _timer.Start();
         Loaded += (_, _) =>
@@ -1109,9 +1110,14 @@ public partial class MainWindow : Window
         }
         _queueVisible = false;
         _lyricsVisible = panel == "lyrics";
-        // 寬度一次過改，內容 transform/opacity 滑入（唔逐幀排版）
-        LyricsColumn.Width = new GridLength(_lyricsVisible ? 292 : 0);
-        if (_lyricsVisible) FadeSlideIn(NowPanel, fromY: 0, fromX: 18, ms: 220);
+        // 寬度補間，主區跟住平滑讓位，唔即刻跳
+        NowPanel.Visibility = Visibility.Visible;
+        AnimateColumnWidth(LyricsColumn, _lyricsVisible ? 292 : 0,
+            onDone: () =>
+            {
+                if (!_lyricsVisible)
+                    NowPanel.Visibility = Visibility.Collapsed;
+            });
         if (save) AppSettings.Set("rightPanel", panel);
         if (_queueVisible) RefreshQueuePanel(scrollToCurrent: true);
         if (_lyricsVisible)
@@ -1311,7 +1317,7 @@ public partial class MainWindow : Window
         _tickTotalMs += ms;
         if (ms > _tickMaxMs) _tickMaxMs = ms;
         if (SettingsPanel.Visibility == Visibility.Visible
-            && ++_perfDiagTick >= 10)
+            && ++_perfDiagTick >= 30)
         {
             _perfDiagTick = 0;
             PerfDiagText.Text =
@@ -1326,11 +1332,14 @@ public partial class MainWindow : Window
         }
     }
 
+    private int _tickPhase;
+
     private void Timer_TickCore()
     {
         UpdateFade();
-        if (_mini?.IsVisible == true) _mini.SyncFromMain();
-        if (++_smtcTick >= 50) // SMTC timeline 約每 5 秒同步（系統自己推算位置）
+        bool slowTick = (++_tickPhase % 3) == 0; // 約 100ms 嘅工作
+        if (slowTick && _mini?.IsVisible == true) _mini.SyncFromMain();
+        if (++_smtcTick >= 150) // SMTC timeline 約每 5 秒同步（系統自己推算位置）
         {
             _smtcTick = 0;
             if (_current != null)
@@ -1339,7 +1348,7 @@ public partial class MainWindow : Window
                     CurrentRelSecs(), CurrentRelDuration(), _smtcCoverPath);
         }
         if (_reader == null || _current == null) return;
-        MaybeStartCrossfade();
+        if (slowTick) MaybeStartCrossfade();
         // CUE 分曲播到結尾自動下一首
         if (_current.CueEndSecs is double end
             && _output?.PlaybackState == PlaybackState.Playing
@@ -1350,7 +1359,7 @@ public partial class MainWindow : Window
         }
         double dur = CurrentRelDuration();
         double pos = CurrentRelSecs();
-        UpdateActiveLyric();
+        if (slowTick) UpdateActiveLyric();
         // 文字冇變唔寫，免每 100ms 觸發排版
         string cur = Track.FormatTime(pos);
         if (TimeCurText.Text != cur) TimeCurText.Text = cur;
@@ -1517,24 +1526,46 @@ public partial class MainWindow : Window
             var btn = new Button
             {
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(10, 0, 10, 0),
-                Height = 36,
+                Padding = new Thickness(6, 4, 6, 4),
+                Height = 52,
                 Margin = new Thickness(0, 0, 0, 2),
                 Tag = p,
             };
-            var grid = new Grid();
-            grid.Children.Add(new TextBlock
+            // 舊版 playlist 四格封面拼貼 + 名 + 首數
+            if (_byPath == null)
             {
-                Text = p.Name, FontSize = 14,
-                Foreground = (System.Windows.Media.Brush)FindResource("SubBrush"),
+                _byPath = new Dictionary<string, Track>(
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (var t in _all) _byPath.TryAdd(t.Path, t);
+            }
+            var plTracks = p.Paths
+                .Select(path => _byPath.TryGetValue(path, out var t) ? t : null)
+                .Where(t => t != null).Cast<Track>();
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition
+                { Width = new GridLength(50) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            var collage = BuildCollage(plTracks, 42);
+            collage.HorizontalAlignment = HorizontalAlignment.Left;
+            grid.Children.Add(collage);
+            var texts = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            texts.Children.Add(new TextBlock
+            {
+                Text = p.Name, FontSize = 13.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = (System.Windows.Media.Brush)FindResource("TextBrush"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
-            grid.Children.Add(new TextBlock
+            texts.Children.Add(new TextBlock
             {
-                Text = p.Paths.Count.ToString("N0"), FontSize = 12,
-                HorizontalAlignment = HorizontalAlignment.Right,
+                Text = $"{p.Paths.Count:N0} 首", FontSize = 11.5,
                 Foreground = (System.Windows.Media.Brush)FindResource("FaintBrush"),
             });
+            Grid.SetColumn(texts, 1);
+            grid.Children.Add(texts);
             btn.Content = grid;
             btn.Click += (_, _) => SetNavKind(p.Name, new List<string>(p.Paths), "playlist");
             PlaylistPanel.Children.Add(btn);

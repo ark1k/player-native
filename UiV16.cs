@@ -89,7 +89,6 @@ public partial class MainWindow
     {
         if (_fullscreen == on) return;
         _fullscreen = on;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         if (on)
         {
             FsLyricsList.ItemsSource = _lyricLines;
@@ -100,30 +99,27 @@ public partial class MainWindow
             else
                 UpdateActiveLyric(force: true);
             FullscreenPanel.Visibility = Visibility.Visible;
-            // 由下升上嚟（舊版入場），transform+opacity，唔觸發排版
-            double from = Math.Max(120, ActualHeight * 0.35);
-            FullscreenShift.BeginAnimation(TranslateTransform.YProperty,
-                new DoubleAnimation(from, 0, TimeSpan.FromMilliseconds(380))
-                { EasingFunction = ease });
-            FullscreenPanel.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300))
-                { EasingFunction = ease });
+            // 舊版入場：輕升 + 淡入，同一曲線同一時長，唔大跳
+            AnimateSpline(FullscreenShift, TranslateTransform.YProperty,
+                36, 0, 360);
+            AnimateSpline(FullscreenPanel, OpacityProperty, 0, 1, 360);
             if (_fsPane == "queue") RefreshQueuePanel(scrollToCurrent: true);
         }
         else
         {
-            double to = Math.Max(120, ActualHeight * 0.35);
-            var slide = new DoubleAnimation(0, to, TimeSpan.FromMilliseconds(320))
-            { EasingFunction = ease };
+            var slide = new DoubleAnimationUsingKeyFrames();
+            slide.KeyFrames.Add(new SplineDoubleKeyFrame(0,
+                KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            slide.KeyFrames.Add(new SplineDoubleKeyFrame(36,
+                KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(300)),
+                OldEaseSpline));
             slide.Completed += (_, _) =>
             {
                 if (!_fullscreen)
                     FullscreenPanel.Visibility = Visibility.Collapsed;
             };
             FullscreenShift.BeginAnimation(TranslateTransform.YProperty, slide);
-            FullscreenPanel.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(260))
-                { EasingFunction = ease });
+            AnimateSpline(FullscreenPanel, OpacityProperty, 1, 0, 300);
         }
     }
 
@@ -201,29 +197,25 @@ public partial class MainWindow
 
     // ---------- Motion：transform/opacity only ----------
     private static void FadeSlideIn(FrameworkElement el, double fromY = 8,
-        double ms = 260, double fromX = 0)
+        double ms = 300, double fromX = 0)
     {
         if (el.RenderTransform is not TranslateTransform tt)
         {
             tt = new TranslateTransform();
             el.RenderTransform = tt;
         }
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var dur = TimeSpan.FromMilliseconds(ms);
-        el.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(0, 1, dur) { EasingFunction = ease });
+        // 舊版曲線；唔由 0 透明硬閃，輕淡入先順滑
+        AnimateSpline(el, OpacityProperty, 0.25, 1, ms);
         if (fromY != 0)
-            tt.BeginAnimation(TranslateTransform.YProperty,
-                new DoubleAnimation(fromY, 0, dur) { EasingFunction = ease });
+            AnimateSpline(tt, TranslateTransform.YProperty, fromY, 0, ms);
         if (fromX != 0)
-            tt.BeginAnimation(TranslateTransform.XProperty,
-                new DoubleAnimation(fromX, 0, dur) { EasingFunction = ease });
+            AnimateSpline(tt, TranslateTransform.XProperty, fromX, 0, ms);
     }
 
     private void InitMotion()
     {
-        // 捲動用原生像素捲動（VirtualizingPanel ScrollUnit=Pixel），
-        // 唔再自訂逐幀捲動動畫——舊版每格滾輪開 timer 逐幀改
-        // offset 觸發虛擬清單重排，係成個程式 lag 來源之一。
+        // 平滑滾輪：累積目標 + Rendering 趨近，唔一格跳三行；
+        // 像素捲動虛擬化照舊，唔重建清單。
+        InitSmoothScroll();
     }
 }

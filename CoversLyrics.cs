@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace MusicPlayerNative;
@@ -627,7 +628,7 @@ public partial class MainWindow
     private List<LyricLine> _lyricLines = new();
     private bool _lyricsVisible;
     private int _activeLyricIndex = -1;
-    private System.Windows.Threading.DispatcherTimer? _lyricScrollTimer;
+    private readonly Dictionary<ListBox, int> _lyricScrollGen = new();
 
     private void LyricsButton_Click(object sender, RoutedEventArgs e)
         => SetRightPanel(_lyricsVisible ? "none" : "lyrics");
@@ -842,35 +843,43 @@ public partial class MainWindow
 
     private void CenterLyricLine(ListBox list, int idx)
     {
-        // 虛擬化清單：先 ScrollIntoView 令行實體化，再平滑置中
-        list.ScrollIntoView(_lyricLines[idx]);
+        var sv = FindScrollViewer(list);
+        if (sv == null) return;
+        // 行未實體化（跳好遠）先 ScrollIntoView；平時唔預跳，
+        // 直接由目前 offset 平滑捲去置中，唔閃跳。
         if (list.ItemContainerGenerator.ContainerFromIndex(idx)
-                is FrameworkElement el
-            && FindScrollViewer(list) is ScrollViewer sv)
+                is not FrameworkElement el)
         {
-            double y = el.TranslatePoint(new Point(0, 0), sv).Y
-                     + sv.VerticalOffset
-                     - sv.ViewportHeight / 2 + el.ActualHeight / 2;
-            double target = Math.Max(0, y);
-            double from = sv.VerticalOffset;
-            if (Math.Abs(target - from) < 2) return;
-            // 單一 timer 重用：新一句即取消舊動畫，唔疊加逐幀捲動
-            _lyricScrollTimer?.Stop();
-            var timer = new System.Windows.Threading.DispatcherTimer
-            {
-                Interval = TimeSpan.FromMilliseconds(16),
-            };
-            _lyricScrollTimer = timer;
-            var start = DateTime.Now;
-            timer.Tick += (_, _) =>
-            {
-                double t = Math.Min(1,
-                    (DateTime.Now - start).TotalMilliseconds / 320);
-                double eased = 1 - Math.Pow(1 - t, 3);
-                sv.ScrollToVerticalOffset(from + (target - from) * eased);
-                if (t >= 1) timer.Stop();
-            };
-            timer.Start();
+            list.ScrollIntoView(_lyricLines[idx]);
+            return;
         }
+        double y = el.TranslatePoint(new Point(0, 0), sv).Y
+                 + sv.VerticalOffset
+                 - sv.ViewportHeight / 2 + el.ActualHeight / 2;
+        double target = Math.Max(0, y);
+        double from = sv.VerticalOffset;
+        if (Math.Abs(target - from) < 2) return;
+        // 逐清單世代守衛：右面板同全螢幕互唔取消
+        int gen = _lyricScrollGen.TryGetValue(list, out int g) ? g + 1 : 1;
+        _lyricScrollGen[list] = gen;
+        var start = DateTime.UtcNow;
+        EventHandler? handler = null;
+        handler = (_, _) =>
+        {
+            if (!_lyricScrollGen.TryGetValue(list, out int cur) || cur != gen)
+            {
+                CompositionTarget.Rendering -= handler;
+                return;
+            }
+            double t = (DateTime.UtcNow - start).TotalMilliseconds / 450;
+            if (t >= 1)
+            {
+                CompositionTarget.Rendering -= handler;
+                sv.ScrollToVerticalOffset(target);
+                return;
+            }
+            sv.ScrollToVerticalOffset(from + (target - from) * EaseOld(t));
+        };
+        CompositionTarget.Rendering += handler;
     }
 }

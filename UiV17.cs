@@ -22,6 +22,18 @@ public sealed class AlbumBlock : INotifyPropertyChanged
     public string Artist { get; init; } = "";
     public List<Track> Tracks { get; init; } = new();
     public Track FirstTrack => Tracks[0];
+
+    // 側欄四格拼貼：頭 4 首封面，唔夠就重用填滿四格
+    public List<Track> CollageTracks
+    {
+        get
+        {
+            var list = Tracks.Take(4).ToList();
+            while (list.Count > 0 && list.Count < 4)
+                list.Add(list[list.Count % Tracks.Count]);
+            return list;
+        }
+    }
     public string Key { get; init; } = "";
 
     private string _yearText = "";
@@ -95,13 +107,23 @@ public partial class MainWindow
 
     private void ApplySidebarCollapsed(bool animate)
     {
-        SidebarColumn.Width = new GridLength(_sidebarCollapsed ? 0 : 210);
-        SidebarPanel.Visibility = _sidebarCollapsed
-            ? Visibility.Collapsed : Visibility.Visible;
         SidebarToggleButton.ToolTip = _sidebarCollapsed
             ? "展開左邊側欄" : "收起左邊側欄";
-        if (animate && !_sidebarCollapsed)
-            FadeSlideIn(SidebarPanel, fromY: 0, fromX: -18, ms: 220);
+        if (!animate)
+        {
+            SidebarColumn.Width = new GridLength(_sidebarCollapsed ? 0 : 210);
+            SidebarPanel.Visibility = _sidebarCollapsed
+                ? Visibility.Collapsed : Visibility.Visible;
+            return;
+        }
+        // 寬度補間跟主區一齊郁，唔再即刻跳位
+        SidebarPanel.Visibility = Visibility.Visible;
+        AnimateColumnWidth(SidebarColumn, _sidebarCollapsed ? 0 : 210,
+            onDone: () =>
+            {
+                if (_sidebarCollapsed)
+                    SidebarPanel.Visibility = Visibility.Collapsed;
+            });
     }
 
     // ---------- 配色圓點（預覽左下） ----------
@@ -241,14 +263,14 @@ public partial class MainWindow
     private void AlbumNavCover_Loaded(object sender, RoutedEventArgs e)
     {
         if (sender is Image img && img.DataContext is AlbumBlock b)
-            _ = EnsureCoverAsync(b.FirstTrack);
+            foreach (var t in b.CollageTracks) _ = EnsureCoverAsync(t);
     }
 
     private void AlbumNavCover_DataContextChanged(object sender,
         DependencyPropertyChangedEventArgs e)
     {
         if (e.NewValue is AlbumBlock b)
-            _ = EnsureCoverAsync(b.FirstTrack);
+            foreach (var t in b.CollageTracks) _ = EnsureCoverAsync(t);
     }
 
     // ---------- 清單／專輯分組切換 ----------
