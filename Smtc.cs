@@ -138,6 +138,15 @@ public sealed class SmtcControls
 
     private static string FileUri(string path)
     {
+        // UNC \\server\share\file 要 file://server/share/file，
+        // 舊版一律 file:/// 拼出 file:////server，縮圖讀唔到。
+        if (path.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            string[] unc = path[2..].Replace('\\', '/').Split('/');
+            if (unc.Length >= 2)
+                return "file://" + unc[0] + "/" + string.Join("/",
+                    unc.Skip(1).Select(System.Uri.EscapeDataString));
+        }
         string[] parts = path.Replace('\\', '/').Split('/');
         for (int i = 1; i < parts.Length; i++)
             parts[i] = System.Uri.EscapeDataString(parts[i]);
@@ -163,7 +172,21 @@ public sealed class SmtcControls
                 _lastMetaKey = "";
                 return;
             }
-            string metaKey = $"{track.Path}|{coverPath}";
+            // metaKey 要包埋標籤同封面檔版本：重新整理改咗標籤、
+            // 釘選換咗同路徑封面內容，舊版 key 冇變唔更新 SMTC。
+            string coverStamp = "";
+            try
+            {
+                if (!string.IsNullOrEmpty(coverPath))
+                {
+                    var fi = new FileInfo(coverPath);
+                    if (fi.Exists)
+                        coverStamp = fi.Length + ":" + fi.LastWriteTimeUtc.Ticks;
+                }
+            }
+            catch { }
+            string metaKey = string.Join("|", track.Path, track.Title,
+                track.Artist, track.Album, coverPath, coverStamp);
             if (metaKey != _lastMetaKey)
             {
                 _lastMetaKey = metaKey;

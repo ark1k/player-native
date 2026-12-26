@@ -262,6 +262,16 @@ public partial class MainWindow : Window
         InitNavHistory();
         InitBatch20();
         InitWiring();
+        // 第二次啟動帶檔案參數（檔案總管開歌/拖去圖標）：聚焦之餘
+        // 將檔案加入音樂庫，舊版參數傳到嚟冇人用，淨係聚焦。
+        App.SecondInstanceActivated += args =>
+        {
+            ShowMainWindow();
+            var files = args.Where(a =>
+                File.Exists(a) || Directory.Exists(a)).ToList();
+            if (files.Count > 0)
+                _ = AddPathsToLibraryAsync(files);
+        };
         // 自訂背景/主色重開還原：舊版冇人喺啟動叫 ApplyAppearanceSettings，
         // 存咗都唔套用。要喺 InitUiVersions（Themes.Apply 覆寫主色）同
         // InitBatch20（設定頁建成）之後先套，watcher 負責之後即時變更。
@@ -283,6 +293,7 @@ public partial class MainWindow : Window
             // 渲染+音樂庫載入爭 UI 線程，延到背景優先級先做。
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
                 () => InitIntegrations());
+            ScheduleSettingsPrewarm();
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
                 async () =>
                 {
@@ -290,7 +301,12 @@ public partial class MainWindow : Window
                     await CheckForUpdatesAsync(manual: false);
                 });
         };
-        Closing += (_, _) => { SaveWindowBounds(); AppSettings.Flush(); };
+        Closing += (_, _) =>
+        {
+            SaveWindowBounds();
+            FlushLikedFiles(); // 讚好背景寫檔閂程式前同步等佢寫完
+            AppSettings.Flush();
+        };
         Closed += (_, _) => { StopPlayback(manual: true); DisposeIntegrations(); };
     }
 
@@ -339,6 +355,18 @@ public partial class MainWindow : Window
     // ---------- 音樂庫（只讀現有 library.db） ----------
 
     private async void LoadLibrary()
+    {
+        // async void 例外冇人接會冧成個程式：成段包 try/catch，
+        // 載入失敗顯示狀態，程式照開（_libraryLoaded 保持 false，
+        // 破壞性動作繼續俾佢擋住）。
+        try { await LoadLibraryCoreAsync(); }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"載入音樂庫失敗：{ex.Message}";
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadLibraryCoreAsync()
     {
         // DB 讀取+千幾次 File.Exists 喺背景做，開程式唔凍結介面
         StatusText.Text = "載入音樂庫中…";
@@ -615,8 +643,9 @@ public partial class MainWindow : Window
         // 管線預備全部背景做：開檔、MediaFoundation 初始化、WaveOut Init
         // 預緩衝（seek 仲要解碼丟棄到目標，拉去最後幾秒即解近乎成首歌）
         // 舊版全部喺 UI 線程同步做，任何切歌/seek 都凍結介面。
-        // 背景預備好先換入嚟播，UI 即刻返。crossfade 預載 deck 要同步
-        // 換入先做到重疊淡出，嗰條路傳 prepareInBackground:false。
+        // 背景預備好先換入嚟播，UI 即刻返。無縫/crossfade 平時用
+        // 背景預載好嘅 deck 換入（GaplessPreload.cs）；預載唔到嗰陣
+        // SwapToNext fallback 傳 prepareInBackground:false 同步砌。
         if (prepareInBackground)
         {
             StartPlaybackAsync(track, startSecs, autoplay, useSkip);
@@ -635,9 +664,9 @@ public partial class MainWindow : Window
                 out _lastSeekRoute);
             _output = new WaveOutEvent
             {
-                DesiredLatency = 100,
+                DesiredLatency = 200,
                 DeviceNumber = Math.Clamp(AudioSettings.OutputDevice, -1,
-                    Math.Max(-1, WaveOut.DeviceCount - 1)),
+                    Math.Max(-1, CachedDeviceCount() - 1)),
             };
             _output.Volume = (float)(VolumeSlider.Value / 100.0);
             // 音訊鏈三條路共用 BuildAudioChain（Wiring.cs）
@@ -691,6 +720,9 @@ public partial class MainWindow : Window
         UpdateFormatPill();
         if (!sameTrack) RefreshQueuePanel();
         UpdateIntegrations(trackChanged: !sameTrack);
+        // 短歌/ seek 去尾：剩餘時間已入預載窗就即刻背景預備下一首，
+        // 唔使等計時器下一個慢 tick。長歌未入窗，呢度只係對照。
+        UpdateGaplessPreload();
         // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
     }
 
@@ -709,7 +741,7 @@ public partial class MainWindow : Window
         // 設定喺 UI 線程先拎，背景唔掂 UI 控件
         float volume = (float)(VolumeSlider.Value / 100.0);
         int device = Math.Clamp(AudioSettings.OutputDevice, -1,
-            Math.Max(-1, WaveOut.DeviceCount - 1));
+            Math.Max(-1, CachedDeviceCount() - 1));
         WaveStream? reader = null;
         string route = "";
         WaveOutEvent? output = null;
@@ -725,7 +757,7 @@ public partial class MainWindow : Window
             {
                 reader = AudioReaders.Create(track.RealPath, startSecs,
                     out route);
-                output = new WaveOutEvent { DesiredLatency = 100, DeviceNumber = device };
+                output = new WaveOutEvent { DesiredLatency = 200, DeviceNumber = device };
                 output.Volume = volume;
                 // 同同步路同一條鏈：舊版呢度冇 AudioFx，變速/移調/
                 // 混響/防削波/略過靜音平時播歌全部唔生效。
@@ -770,10 +802,11 @@ public partial class MainWindow : Window
         _fxBack = fxBack;
         _chainHead = chainHead;
         _manualStop = false;
-        // 預備期間改過嘅音量/EQ/正常化即刻套用返
+        // 預備期間改過嘅音量/EQ/正常化/音效即刻套用返
         _output.Volume = (float)(VolumeSlider.Value / 100.0);
         _norm?.SetEnabled(AudioSettings.Normalize);
         _eq?.Update(AudioSettings.EqGains(), AudioSettings.EqEnabled);
+        ApplyAudioFxSettings(_fxFront, _fxBack, track);
         _output.PlaybackStopped += Output_PlaybackStopped;
         bool play = _pendingAutoplay;
         if (play) _output.Play();
@@ -786,6 +819,9 @@ public partial class MainWindow : Window
     private void StopPlayback(bool manual)
     {
         _manualStop = manual;
+        // 切歌/seek 重建/關閉：舊下一首預載即刻失效，唔好之後
+        // 誤用。無縫換入預載 deck 嗰條路唔經呢度（deck 已拎走）。
+        InvalidateGaplessPreload();
         StopFadingDeck();
         var output = _output;
         var reader = _reader;
@@ -808,8 +844,13 @@ public partial class MainWindow : Window
         if (_manualStop) return;
         Dispatcher.BeginInvoke(() =>
         {
+            // 過期 deck 嘅停止事件（用戶已切歌）唔好誤觸自動下一首。
+            if (!ReferenceEquals(sender, _output)) return;
             if (e.Exception != null)
                 StatusText.Text = $"播放中斷：{e.Exception.Message}";
+            // 自然播完：有預載 deck 就即刻接上（無縫保底，計時器
+            // 錯過觸發點都唔使等背景開檔）；冇先行返舊路。
+            if (TryAutoAdvanceWithPreload()) return;
             PlayRelative(1, auto: true);
         });
     }
@@ -990,6 +1031,7 @@ endlessNewRound = false;
         _shuffle = !_shuffle;
         AppSettings.Set("shuffle", _shuffle ? "1" : "0");
         _pendingRandomNext = null;
+        InvalidateGaplessPreload(); // 下一首會重抽，舊預載唔啱用
         if (_shuffle)
         {
             if (_queue.Count == 0) _queue = new List<Track>(_all);
@@ -1006,6 +1048,7 @@ endlessNewRound = false;
         _repeatMode = (_repeatMode + 1) % 3;
         AppSettings.SetDouble("repeatMode", _repeatMode);
         _pendingRandomNext = null;
+        InvalidateGaplessPreload(); // 循環規則變咗，下一首可能唔同
         if (_shuffle && _repeatMode == 1
             && (_shuffleQueue.Count == 0
                 || (_current != null && !_shuffleQueue.Contains(_current))))
@@ -1057,15 +1100,30 @@ endlessNewRound = false;
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "Music Player Native");
 
+    // 舊版讚好清單固定 Id "liked-songs"（名「讚好的歌曲」）。
+    // 唔可以用 Name.Contains("讚好") 認：用戶自訂清單名含「讚好」
+    // 會俾當讚好來源兼喺側欄消失。Id 對唔到先退回精確名。
+    private (string Id, string Name, List<string> Paths)?
+        LegacyLikedPlaylist()
+    {
+        foreach (var p in _playlists)
+            if (p.Id == "liked-songs") return p;
+        foreach (var p in _playlists)
+            if (p.Name == "讚好的歌曲") return p;
+        return null;
+    }
+
+    private bool _likedInitialized; // InitLiked 之前唔准寫讚好檔（會寫空）
+
     private void InitLiked()
     {
         _likedAdded.Clear();
         _likedRemoved.Clear();
         foreach (string p in ReadPathFile("liked-added.txt")) _likedAdded.Add(p);
         foreach (string p in ReadPathFile("liked-removed.txt")) _likedRemoved.Add(p);
-        var old = _playlists.FirstOrDefault(p => p.Name.Contains("讚好"));
+        var old = LegacyLikedPlaylist();
         _likedOrder = new List<string>();
-        foreach (string p in old.Paths ?? new List<string>())
+        foreach (string p in old?.Paths ?? new List<string>())
             if (!_likedRemoved.Contains(p) && !_likedOrder.Contains(p, StringComparer.OrdinalIgnoreCase))
                 _likedOrder.Add(p);
         foreach (string p in _likedAdded)
@@ -1089,6 +1147,7 @@ endlessNewRound = false;
         }
         var likedSet = new HashSet<string>(_likedOrder, StringComparer.OrdinalIgnoreCase);
         foreach (var t in _all) t.IsLiked = likedSet.Contains(t.Path);
+        _likedInitialized = true;
         UpdateNowHeart();
     }
 
@@ -1104,23 +1163,58 @@ endlessNewRound = false;
         return new List<string>();
     }
 
+    // 讚好三檔串行寫：舊版每次 Task.Run 直接寫原檔，快速連撳
+    // 並發互寫、舊快照可以蓋新快照，寫到一半閂程式仲留半截檔。
+    // 而家入隊定序逐個寫，每檔暫存+換名原子寫；Closing 同步 flush。
+    private readonly object _likedSaveLock = new();
+    private System.Threading.Tasks.Task _likedSaveChain =
+        System.Threading.Tasks.Task.CompletedTask;
+
     private void SaveLikedFiles()
     {
-        // 背景寫，唔喺 UI 線程同步寫檔
+        if (!_likedInitialized) return; // 未載入就寫會用空集合蓋走舊檔
         string[] added = _likedAdded.ToArray();
         string[] removed = _likedRemoved.ToArray();
         string[] order = _likedOrder.ToArray();
-        _ = System.Threading.Tasks.Task.Run(() =>
+        lock (_likedSaveLock)
         {
-            try
-            {
-                Directory.CreateDirectory(NativeDataDir);
-                File.WriteAllLines(Path.Combine(NativeDataDir, "liked-added.txt"), added);
-                File.WriteAllLines(Path.Combine(NativeDataDir, "liked-removed.txt"), removed);
-                File.WriteAllLines(Path.Combine(NativeDataDir, "liked-order.txt"), order);
-            }
-            catch { }
-        });
+            _likedSaveChain = _likedSaveChain.ContinueWith(
+                _ => WriteLikedFiles(added, removed, order),
+                System.Threading.Tasks.TaskScheduler.Default);
+        }
+    }
+
+    private static void WriteLikedFiles(
+        string[] added, string[] removed, string[] order)
+    {
+        try
+        {
+            Directory.CreateDirectory(NativeDataDir);
+            WriteLinesAtomic("liked-added.txt", added);
+            WriteLinesAtomic("liked-removed.txt", removed);
+            WriteLinesAtomic("liked-order.txt", order);
+        }
+        catch { }
+    }
+
+    private static void WriteLinesAtomic(string name, string[] lines)
+    {
+        string path = Path.Combine(NativeDataDir, name);
+        string tmp = path + ".tmp";
+        File.WriteAllLines(tmp, lines);
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    // 閂程式前同步等排隊中嘅寫檔完成（再入隊一次最新狀態，
+    // 保證最後狀態一定寫到）。UI 線程等背景寫，唔會死鎖。
+    private void FlushLikedFiles()
+    {
+        if (!_likedInitialized) return;
+        SaveLikedFiles();
+        System.Threading.Tasks.Task chain;
+        lock (_likedSaveLock) chain = _likedSaveChain;
+        try { chain.Wait(TimeSpan.FromSeconds(5)); }
+        catch { }
     }
 
     private void ToggleLiked(Track track)
@@ -1427,13 +1521,11 @@ endlessNewRound = false;
     private double CurrentRelSecs()
     {
         if (_reader == null || _current == null) return 0;
-        double pos = _reader.CurrentTime.TotalSeconds - (_current.CueStartSecs ?? 0);
-        // reader 位置係已解碼入緩衝嘅位置，比實際出聲快約一個輸出緩衝，
-        // 扣返先接近聽到嘅位置（之前實際時間偵測遲 1-2 秒主要嚟自呢度
-        // 加 250ms 計時器；緩衝已收窄至 100ms、計時器 100ms）。
-        if (_output?.PlaybackState == PlaybackState.Playing)
-            pos -= _output.DesiredLatency / 1000.0;
-        return Math.Max(0, pos);
+        // 聽緊位置（音樂秒數）：用音訊鏈已生成輸出對應嘅來源位置
+        // 扣輸出緩衝（HeardAbsSecs，緩衝換音樂秒數要乘速度）。
+        // 舊版用 reader 解碼位置扣固定 200ms，變速嗰陣緩衝入面
+        // 嘅音樂長度唔同、解碼仲行前 FX 緩衝，位置同結尾都偏。
+        return Math.Max(0, HeardAbsSecs() - (_current.CueStartSecs ?? 0));
     }
 
     private double CurrentRelDuration()
@@ -1480,6 +1572,13 @@ endlessNewRound = false;
     {
         long tickStart = System.Diagnostics.Stopwatch.GetTimestamp();
         Timer_TickCore();
+        if (SettingsPanel.Visibility == Visibility.Visible
+            && _settingsCat == "discord"
+            && ++_discordPreviewTick >= 30)
+        {
+            _discordPreviewTick = 0;
+            RefreshDiscordPreviewProgress();
+        }
         double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - tickStart)
             * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         _tickCount++;
@@ -1494,12 +1593,11 @@ endlessNewRound = false;
                 $"計時器 tick：平均 {(_tickCount > 0 ? _tickTotalMs / _tickCount : 0):0.0} ms，最長 {_tickMaxMs:0.0} ms\n" +
                 $"封面載入中：{CoverLoadingCount}，可見歌曲：{_visible.Count}，音樂庫：{_all.Count}\n" +
                 $"媒體鍵：系統媒體控制 {(_smtcOk ? "已註冊" : "未註冊")}，鍵盤後備 {(_mediaKeyHook.IsInstalled ? "已啟用" : "未啟用")}，最近 {_lastMediaKeyDiag}\n" +
-                $"Discord：{_discord.State}" +
-                (_discord.LastSentAt > DateTime.MinValue ? $"，最近送出 {_discord.LastSentAt:HH:mm:ss}" : "") +
-                (_discord.LastError.Length > 0 ? $"，錯誤 {_discord.LastError}" : "") +
-                $"\nDiscord 封面：{_discord.CoverDiag}";
+                $"Discord 封面：{_discord.CoverDiag}";
         }
     }
+
+    private int _discordPreviewTick;
 
     private int _tickPhase;
 
@@ -1517,11 +1615,21 @@ endlessNewRound = false;
                     CurrentRelSecs(), CurrentRelDuration(), _smtcCoverPath);
         }
         if (_reader == null || _current == null) return;
-        if (slowTick) MaybeStartCrossfade();
-        // CUE 分曲播到結尾自動下一首
-        if (_current.CueEndSecs is double end
+        // 預載對照約 100ms 一次就夠；結尾觸發要密啲（33ms），
+        // 高速播放嗰陣 100ms 牆鐘已經行咗 200ms 音樂，淡出點
+        // 同無縫接點都會遲。MaybeStartCrossfade 未入觸發窗只係
+        // 計剩餘時間，早退好平。
+        if (slowTick) UpdateGaplessPreload();
+        var beforeAdvance = _current;
+        MaybeStartCrossfade();
+        // CUE 分曲播到結尾自動下一首（無縫/crossfade 開咗嘅話上面
+        // 已換入下一首，呢度唔好再跳）。用聽緊位置判，唔好用
+        // reader 解碼位置：解碼行前一個輸出緩衝，舊版分曲尾會
+        // 俾人截走緩衝咁長，變速嗰陣截得仲多（緩衝音樂長度乘速度）。
+        if (_current == beforeAdvance
+            && _current.CueEndSecs is double end
             && _output?.PlaybackState == PlaybackState.Playing
-            && _reader.CurrentTime.TotalSeconds >= end)
+            && HeardAbsSecs() >= end)
         {
             PlayRelative(1, auto: true);
             return;
@@ -1626,7 +1734,11 @@ endlessNewRound = false;
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_output != null) _output.Volume = (float)(e.NewValue / 100.0);
+        // crossfade 淡出期間兩副 deck 音量由 UpdateFade 按滑桿值
+        // 比例分配，呢度唔好直接寫爆新 deck（會跳一格先俾
+        // UpdateFade 修正返）。
+        if (_output != null && _fadingOutput == null)
+            _output.Volume = (float)(e.NewValue / 100.0);
         if (_volumeReady) AppSettings.SetDouble("volume", e.NewValue);
         // 拖到 0 圖示變靜音樣；InitializeComponent 期間掣未砌好要守。
         if (MuteButton != null) UpdateMuteIcon();
@@ -1687,6 +1799,10 @@ endlessNewRound = false;
         _seekDiagTarget = rel;
         _seekDiagAt = DateTime.Now.AddSeconds(1);
         UpdateIntegrations();
+        // seek 唔改變下一首，已預載 deck 保持有效；seek 去尾令
+        // 剩餘入窗就即刻開始預備，唔等計時器。重建管線嗰條路
+        // StartPlayback 已失效舊預載，呢度按新位置重新調度。
+        UpdateGaplessPreload();
     }
 
     // ---------- 側欄導覽 / 主題 / 更新 ----------
@@ -1710,19 +1826,45 @@ endlessNewRound = false;
                     new List<string>(_likedOrder), "liked");
                 if (_uiVersion == 2) SetXpTab(false, "library");
             },
-            out _likedCountText));
+            "liked", out _likedCountText));
         if (_byPath == null)
         {
             _byPath = new Dictionary<string, Track>(
                 StringComparer.OrdinalIgnoreCase);
             foreach (var t in _all) _byPath.TryAdd(t.Path, t);
         }
-        foreach (var p in _playlists.Where(p => !p.Name.Contains("讚好")))
+        // 只排除舊版讚好清單本身（固定 Id/精確名認，見
+        // LegacyLikedPlaylist）：名含「讚好」嘅自訂清單照顯示。
+        string? legacyLikedId = LegacyLikedPlaylist()?.Id;
+        foreach (var p in _playlists.Where(p => p.Id != legacyLikedId))
         {
             var plTracks = p.Paths
                 .Select(path => _byPath.TryGetValue(path, out var t) ? t : null)
                 .Where(t => t != null).Cast<Track>().ToList();
-            FrameworkElement icon = plTracks.Count > 0
+            // 自訂清單封面優先過拼貼：舊版揀完封面存咗 plCover
+            // 但呢度永遠砌拼貼，揀完唔顯示。
+            FrameworkElement? icon = null;
+            string? plCover = PlaylistCoverPath(p.Id);
+            if (plCover != null)
+            {
+                try
+                {
+                    icon = new Border
+                    {
+                        Width = 34, Height = 34,
+                        CornerRadius = new CornerRadius(9),
+                        ClipToBounds = true,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = new Image
+                        {
+                            Source = LoadBitmap(plCover, 68),
+                            Stretch = System.Windows.Media.Stretch.UniformToFill,
+                        },
+                    };
+                }
+                catch { icon = null; /* 圖壞跌返拼貼 */ }
+            }
+            icon ??= plTracks.Count > 0
                 ? BuildCollage(plTracks, 34)
                 : EmptyPlaylistIcon();
             var playlist = p;
@@ -1736,7 +1878,7 @@ endlessNewRound = false;
                         new List<string>(playlist.Paths), "playlist");
                     if (_uiVersion == 2) SetXpTab(false, "library");
                 },
-                out _));
+                playlist.Id, out _));
         }
     }
 
@@ -1859,55 +2001,167 @@ endlessNewRound = false;
     }
 
     // ---------- 無縫 / 淡入淡出 ----------
-    // 播到結尾前預載下一首 deck：crossfade 秒數 >0 就重疊淡入淡出，
-    // 無縫開而 crossfade=0 就喺結尾即刻接上。下一首用 PeekNext，
-    // 同手動下一首/序列面板同一邏輯（隨機跟洗牌、循環跟模式）。
+    // 下一首 deck 提早喺背景預載好（GaplessPreload.cs），結尾即刻
+    // 換入：crossfade 秒數 >0 就重疊淡入淡出，無縫開而 crossfade=0
+    // 就喺結尾接上。下一首用 PeekNext，同手動下一首/序列面板同一
+    // 邏輯（隨機跟抽定嗰首、循環跟模式、手動佇列優先、CUE 次序）。
+    //
+    // 變速計法：觸發點用音樂位置——剩餘音樂秒數 <= crossfade 秒數
+    // 先開始淡出，邊段音樂淡出唔受速度影響；淡出牆鐘時長 =
+    // 剩餘音樂秒數 / 速度，淡完啱啱舊歌播完。舊版淡出時長直接用
+    // crossfade 牆鐘秒數，2 倍速嗰陣淡到一半舊歌已完、新歌音量
+    // 未上滿；0.5 倍速就淡完仲有尾俾 StopFadingDeck 截走。
     private void MaybeStartCrossfade()
     {
         if (_output?.PlaybackState != PlaybackState.Playing || _current == null
             || _reader == null || _fadingOutput != null) return;
         double crossfade = AudioSettings.CrossfadeSecs;
         if (crossfade <= 0 && !AudioSettings.Gapless) return;
-        double remaining;
-        if (_current.CueEndSecs is double cueEnd)
-            remaining = cueEnd - _reader.CurrentTime.TotalSeconds;
-        else
-        {
-            double dur = CurrentRelDuration();
-            if (dur <= 0) return;
-            remaining = dur - CurrentRelSecs();
-        }
-        double trigger = crossfade > 0 ? crossfade : 0.15;
-        if (remaining > trigger || remaining < -1) return;
+        if (RemainingSourceSecs(out double speed, out double segment)
+            is not double remaining)
+            return;
+        // 時長 metadata 短過實際檔案：剩餘負好多都仲播緊唔好截尾，
+        // 真正 EOF 嗰陣 Output_PlaybackStopped 會用預載 deck 接。
+        if (remaining < -1) return;
+        // 短歌/短分曲：淡出唔好長過成段一半，唔好一開始就重疊晒。
+        double effectiveCrossfade = crossfade > 0
+            ? Math.Min(crossfade, Math.Max(0.1, segment * 0.5)) : 0;
+        // 無縫觸發用牆鐘剩餘約 60ms（換音樂秒數乘速度），計時器
+        // 33ms 一查，截尾最多幾十毫秒；錯過咗 EOF 保底即刻接。
+        double trigger = crossfade > 0 ? effectiveCrossfade : 0.06 * speed;
+        if (remaining > trigger) return;
         var next = PeekNext(auto: true, out _);
-        if (next == null || next == _current && _repeatMode != 2) return;
-        // 保存舊 deck 淡出，新 deck 由 StartPlayback 建立（佢會 StopPlayback，
-        // 所以先抽走舊 deck 引用並暫停其 PlaybackStopped 處理）
+        if (next == null || (next == _current && _repeatMode != 2)) return;
+        // 換入啱啱失敗過（壞檔）：冷卻 2 秒唔好每 tick 重試開檔，
+        // 之後再試或者等 EOF 行 PlayRelative 背景路。
+        if (next == _swapFailedNext
+            && DateTime.UtcNow - _swapFailedAt < TimeSpan.FromSeconds(2))
+            return;
+        // seek 入觸發窗、預載仲砌緊：剩餘牆鐘仲有 0.2 秒以上就等
+        // 佢完成先換，唔好即刻同步砌；等唔切就 fallback，唔留空隙。
+        if (remaining / speed > 0.2 && IsPreparingPreloadFor(next)) return;
+        SwapToNext(next, wantFade: crossfade > 0, remaining, speed);
+    }
+
+    // 自然播完（EOF）保底：有啱身份嘅預載 deck 就即刻換入，唔使
+    // 等背景開檔。冇預載/設定關咗就回傳 false，行返 PlayRelative。
+    private bool TryAutoAdvanceWithPreload()
+    {
+        if (AudioSettings.CrossfadeSecs <= 0 && !AudioSettings.Gapless)
+            return false;
+        if (_current == null || _reader == null || _fadingOutput != null)
+            return false;
+        var next = PeekNext(auto: true, out _);
+        if (next == null || (next == _current && _repeatMode != 2))
+            return false;
+        return SwapToNext(next, wantFade: false, remainingSource: 0,
+            EffectivePlaySpeed, requirePreloaded: true);
+    }
+
+    // 換入下一首：優先用背景預載好嘅 deck（即刻 Play，UI 唔阻塞）；
+    // 冇預載/預載失敗/身份唔啱就 fallback 同步砌 deck 舊路。
+    // remainingSource 係舊歌剩餘音樂秒數，淡出牆鐘時長由此除速度。
+    private bool SwapToNext(Track next, bool wantFade,
+        double remainingSource, double speed, bool requirePreloaded = false)
+    {
+        var oldTrack = _current;
+        if (oldTrack == null) return false;
+        var deck = TakePreloadedDeck(next);
+        if (deck == null && requirePreloaded) return false;
+        // 先消費佇列狀態，FinishStartPlayback 入面 PeekNext（歌詞
+        // 預載/下一首預載）先會抽/睇到再下一首，唔係啱啱換入呢首。
+        // 舊版 crossfade 路冇消費手動佇列，佇列頭會重複播。
+        bool consumedManual = _manualQueue.Count > 0 && _manualQueue[0] == next;
+        if (consumedManual) ConsumeManualQueue();
+        var pendingWas = _pendingRandomNext;
+        _pendingRandomNext = null;
+        // 保存舊 deck：淡出用，或者新 deck 起唔到嗰陣還原繼續播。
         var oldOutput = _output;
         var oldReader = _reader;
+        var oldFront = _fxFront;
+        var oldBack = _fxBack;
+        var oldNorm = _norm;
+        var oldEq = _eq;
+        var oldChainHead = _chainHead;
         if (oldOutput != null) oldOutput.PlaybackStopped -= Output_PlaybackStopped;
         _output = null;
         _reader = null;
-        if (!StartPlayback(next, next.CueStartSecs ?? 0, autoplay: true, prepareInBackground: false))
+        bool started;
+        if (deck != null)
         {
+            _reader = deck.Reader;
+            _output = deck.Output;
+            _norm = deck.Norm;
+            _eq = deck.Eq;
+            _fxFront = deck.Front;
+            _fxBack = deck.Back;
+            _chainHead = deck.ChainHead;
+            _lastSeekRoute = deck.Route;
+            _manualStop = false;
+            // 預載之後改過嘅設定（速度/移調/keepPitch/混響/EQ/
+            // 正常化/略過靜音）換入嗰刻重套，唔播舊設定。
+            ApplyAudioFxSettings(deck.Front, deck.Back, next);
+            deck.Norm.SetEnabled(AudioSettings.Normalize);
+            deck.Eq.Update(AudioSettings.EqGains(), AudioSettings.EqEnabled);
+            float userVol = (float)(VolumeSlider.Value / 100.0);
+            deck.Output.Volume = wantFade ? 0 : userVol;
+            deck.Output.PlaybackStopped += Output_PlaybackStopped;
+            try
+            {
+                deck.Output.Play();
+                started = true;
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = $"播放失敗：{next.Title}（{ex.Message}）";
+                deck.Output.PlaybackStopped -= Output_PlaybackStopped;
+                DisposePreparedDeck(deck);
+                started = false;
+            }
+            if (started)
+                FinishStartPlayback(next, autoplay: true,
+                    sameTrack: next == oldTrack);
+        }
+        else
+        {
+            // Fallback：同步砌 deck（舊路）。StartPlayback 會
+            // StopPlayback，所以上面先抽走舊 deck 引用。
+            started = StartPlayback(next, next.CueStartSecs ?? 0,
+                autoplay: true, prepareInBackground: false);
+        }
+        if (!started)
+        {
+            // 還原舊 deck 繼續播，佇列狀態都還原，唔好唔見咗一首。
             _output = oldOutput;
             _reader = oldReader;
+            _fxFront = oldFront;
+            _fxBack = oldBack;
+            _norm = oldNorm;
+            _eq = oldEq;
+            _chainHead = oldChainHead;
             if (oldOutput != null) oldOutput.PlaybackStopped += Output_PlaybackStopped;
             _manualStop = false;
-            return;
+            if (consumedManual) _manualQueue.Insert(0, next);
+            _pendingRandomNext = pendingWas;
+            _swapFailedNext = next;
+            _swapFailedAt = DateTime.UtcNow;
+            return false;
         }
-        _pendingRandomNext = null;
+        _swapFailedNext = null;
         // 記錄歷史（同自動下一首一致）
         if (_historyPos < _history.Count - 1)
             _history.RemoveRange(_historyPos + 1, _history.Count - _historyPos - 1);
         _history.Add(next);
         _historyPos = _history.Count - 1;
-        if (crossfade > 0 && oldOutput != null)
+        if (wantFade && oldOutput != null)
         {
             _fadingOutput = oldOutput;
             _fadingReader = oldReader;
             _fadeStart = DateTime.Now;
-            _fadeDuration = Math.Max(0.1, Math.Min(crossfade, remaining + crossfade));
+            // 牆鐘淡出時長 = 舊歌剩餘音樂秒數 / 速度，淡完啱啱
+            // 舊歌播完，唔截尾唔留空隙；觸發遲咗（計時器粒度）
+            // 就按實際剩餘縮短，仍然對齊結尾。
+            _fadeDuration = Math.Max(0.08, remainingSource / speed);
             if (_output != null) _output.Volume = 0;
         }
         else
@@ -1920,11 +2174,16 @@ endlessNewRound = false;
                 try { oldReader?.Dispose(); } catch { }
             });
         }
+        return true;
     }
 
     private void UpdateFade()
     {
         if (_fadingOutput == null) return;
+        // _fadeDuration 已經係按速度換算好嘅牆鐘秒數（見 SwapToNext），
+        // 呢度用牆鐘行進度，淡完啱啱舊歌結尾。淡出期間改速度只
+        // 影響新 deck（ApplyLiveAudioFx 套 _fxFront），舊 deck 速度
+        // 同結尾時間唔變，淡出對齊唔受影響。
         double progress = _fadeDuration <= 0 ? 1
             : (DateTime.Now - _fadeStart).TotalSeconds / _fadeDuration;
         float userVol = (float)(VolumeSlider.Value / 100.0);
@@ -1968,17 +2227,8 @@ endlessNewRound = false;
         // 近乎不透明起步，保留滑上 motion 就夠。
         if (openingSettings)
             FadeSlideIn(SettingsPanel, fromY: 10, fromOpacity: 0.96);
-        if (SettingsPanel.Visibility == Visibility.Visible && !_deviceListReady)
-        {
-            // 裝置枚舉（winmm 逐個裝置查）延到第一次開設定先做，
-            // 唔好拖慢程式啟動。
-            _deviceListReady = true;
-            OutputDeviceBox.Items.Add("系統預設");
-            for (int i = 0; i < WaveOut.DeviceCount; i++)
-                OutputDeviceBox.Items.Add(WaveOut.GetCapabilities(i).ProductName);
-            int dev = AudioSettings.OutputDevice;
-            OutputDeviceBox.SelectedIndex = dev >= 0 && dev < WaveOut.DeviceCount ? dev + 1 : 0;
-        }
+        if (SettingsPanel.Visibility == Visibility.Visible)
+            EnsureOutputDeviceListAsync(); // 背景列舉+過期失效，唔卡開設定嗰下
         NavRecord();
     }
 

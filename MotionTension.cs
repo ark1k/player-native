@@ -29,7 +29,7 @@ public partial class MainWindow
 
     private void AnimateIndicatorTo(double x, double width)
     {
-        if (!IsLoaded)
+        if (!IsLoaded || !Motion.Enabled)
         {
             ViewToggleIndicatorTransform.X = x;
             ViewToggleIndicator.Width = width;
@@ -39,7 +39,7 @@ public partial class MainWindow
         double fromW = ViewToggleIndicator.ActualWidth > 0
             ? ViewToggleIndicator.ActualWidth : width;
         var start = DateTime.UtcNow;
-        const double ms = 240; // 柔和滑動，唔突出
+        double ms = Motion.DurationMs(240); // 柔和滑動，唔突出
         EventHandler? handler = null;
         handler = (_, _) =>
         {
@@ -73,16 +73,16 @@ public partial class MainWindow
     }
 
     // ---------- Hover motion graphic + 底欄歌位（舊版 bar-info） ----------
+    // hover 放大/底色、按壓縮放、底欄+全螢幕箭嘴轉向全部經呢度，
+    // Motion.AnimateDouble 統一處理開關（熄咗即時去終值，
+    // 箭嘴方向照樣即刻反映開/收狀態）同 animSpeed。
     private void AnimateHover(DependencyObject target, DependencyProperty prop,
         double to, double ms, bool spring = false)
     {
-        var anim = new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms))
-        {
-            EasingFunction = spring
+        Motion.AnimateDouble(target, prop, null, to, ms,
+            spring
                 ? new BackEase { Amplitude = 0.35, EasingMode = EasingMode.EaseOut }
-                : new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        if (target is Animatable a) a.BeginAnimation(prop, anim);
+                : new CubicEase { EasingMode = EasingMode.EaseOut });
     }
 
     private void NowPlayingArea_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)

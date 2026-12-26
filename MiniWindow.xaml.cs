@@ -9,11 +9,13 @@ public partial class MiniWindow : Window
     private bool _seekDragging;
     private double _seekFraction;
     private bool _syncing;
+    private double _uiScaleApplied = 1;
 
     public MiniWindow(MainWindow main)
     {
         _main = main;
         InitializeComponent();
+        ApplyUiScale();
         MouseLeftButtonDown += (_, e) =>
         {
             if (e.ButtonState == MouseButtonState.Pressed) DragMove();
@@ -26,8 +28,32 @@ public partial class MiniWindow : Window
         };
     }
 
+    // 迷你播放器跟主窗 uiScale 一齊縮（決定跟，唔好主窗放大
+    // 迷你窗仲係細字）：內容 LayoutTransform，視窗大細/上下限
+    // 同比例；用戶拉闊過嘅闊度按比例保留，唔重置返 420。
+    private void ApplyUiScale()
+    {
+        double scale = Math.Clamp(
+            AppSettings.GetDouble("uiScale", 1.0), 0.8, 1.4);
+        if (Math.Abs(scale - _uiScaleApplied) < 0.001
+            && Content is System.Windows.Controls.Grid)
+            return;
+        double ratio = scale / _uiScaleApplied;
+        _uiScaleApplied = scale;
+        if (Content is System.Windows.Controls.Grid root)
+            root.LayoutTransform = Math.Abs(scale - 1) < 0.001
+                ? System.Windows.Media.Transform.Identity
+                : new System.Windows.Media.ScaleTransform(scale, scale);
+        MinWidth = 340 * scale;
+        MinHeight = 104 * scale;
+        MaxHeight = 104 * scale;
+        Width = Math.Max(MinWidth, Width * ratio);
+        Height = 104 * scale;
+    }
+
     public void SyncFromMain()
     {
+        ApplyUiScale();
         _syncing = true;
         try
         {
@@ -57,7 +83,6 @@ public partial class MiniWindow : Window
     {
         Topmost = !Topmost;
         MiniPinButton.Opacity = Topmost ? 1.0 : 0.45;
-        MiniPinButton.ToolTip = Topmost ? "置頂：開" : "置頂：關";
     }
 
     private void MiniVolume_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)

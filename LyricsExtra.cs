@@ -3,6 +3,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
 
 namespace MusicPlayerNative;
 
@@ -17,11 +18,15 @@ namespace MusicPlayerNative;
 //   讀取次序第一位讀到，唔使改讀取邏輯。
 // - 編輯／手動載入嘅檔案第一行寫 [x-song-path:<歌曲路徑>] 標記
 //   （ReadLyricsText 已會 StripSongPathMarker 濾走，唔會顯示）；
-//   線上快取（CacheOnlineLyrics 寫入）冇標記。清除快取就靠呢個分別：
-//   只刪冇標記嘅線上快取，編輯過／手動載入嘅歌詞唔會俾清快取刪走。
+//   線上快取而家都寫同一標記再加 [x-online-cache:1] 第二行，
+//   寫入/讀取共用 PlainLyricsFileName，撞名（同歌手同歌名唔同
+//   檔、清洗後撞名）改用雜湊名，唔會套錯另一首嘅詞。清除快取
+//   靠 online 標記分辨：只刪線上快取（連舊版無標記檔），編輯
+//   過／手動載入嘅歌詞唔會俾清快取刪走。
 // - 舊版 library.db 維持只讀（原生版同舊版共存）：逐首偏移唔寫 DB，
-//   存原生版自己 %APPDATA%\Music Player Native\lyrics-offsets.tsv，
-//   讀取時覆蓋 Track.LyricsOffset（DB 舊值做後備）。
+//   存原生版自己 %APPDATA%\Music Player Native\lyrics-offsets.tsv；
+//   原生冇記錄嗰陣 fallback 唯讀舊 DB tracks.lyrics_offset 遷移
+//   （連正負號換算，見逐首偏移一節），用戶喺原生改過就以 TSV 為準。
 // - Track.LyricsText / LyricsOffset 係 init-only，呢度唔改 Track 物件；
 //   儲存後呼叫方要重新 LoadLyricsAsync，偏移顯示要改用 GetLyricsOffset。
 public static class LyricsExtra
@@ -41,7 +46,13 @@ public static class LyricsExtra
     private static string OffsetFilePath =>
         Path.Combine(NativeDataDir, "lyrics-offsets.tsv");
 
+    /// <summary>舊版資料庫（逐首偏移 fallback 唯讀呢度，唔寫入）。</summary>
+    private static string LegacyDbPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "Music Player", "library.db");
+
     private const string SongPathMarkerPrefix = "[x-song-path:";
+    private const string OnlineCacheMarker = "[x-online-cache:1]";
     private const long MaxManualLyricsBytes = 2 * 1024 * 1024;
 
     // ---------- 編輯儲存 ----------
@@ -80,12 +91,90 @@ public static class LyricsExtra
             {
                 if (!File.Exists(path)) continue;
                 string raw = ReadTextFile(path);
-                if (ExtractSongPathMarker(raw) == track.Path)
+                // 線上快取都有路徑標記，唔當編輯版（清快取要刪得走）
+                if (ExtractSongPathMarker(raw) == track.Path
+                    && !HasOnlineCacheMarker(raw))
                     return NormalizeLyricsBody(raw);
             }
             catch { /* 讀唔到當冇 */ }
         }
         return null;
+    }
+
+    private static bool HasOnlineCacheMarker(string text)
+        => text.Contains(OnlineCacheMarker, StringComparison.Ordinal);
+
+    private static bool IsOnlineCacheFile(string path)
+    {
+        try
+        {
+            using var fs = File.OpenRead(path);
+            byte[] head = new byte[Math.Min(8192, fs.Length)];
+            int read = fs.Read(head, 0, head.Length);
+            return HasOnlineCacheMarker(DecodeTextBytes(head[..read]));
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// 讀中央資料夾歌詞（編輯版同線上快取都得）：雜湊名先、普通名後，
+    /// 檔名同寫入共用 PlainLyricsFileName。標記路徑唔符即係人哋首歌，
+    /// 跳過；無標記舊檔只認普通名（歌手 - 歌名），唔再用淨歌名檔，
+    /// 免同名唔同歌手套錯詞。
+    /// </summary>
+    public static string? TryReadCentralLyrics(Track track)
+    {
+        string hashed = Path.Combine(CentralLyricsDir, HashedLyricsFileName(track));
+        string plain = Path.Combine(CentralLyricsDir, PlainLyricsFileName(track));
+        foreach (string path in new[] { hashed, plain })
+        {
+            try
+            {
+                if (!File.Exists(path)) continue;
+                string raw = ReadTextFile(path);
+                string? marker = ExtractSongPathMarker(raw);
+                if (marker == track.Path)
+                    return NormalizeLyricsBody(raw);
+                if (marker == null && path == plain)
+                    return NormalizeLyricsBody(raw); // 舊版無標記快取/手放檔
+            }
+            catch { /* 讀唔到當冇 */ }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 線上歌詞寫入中央資料夾快取：普通名冇人用就用普通名；
+    /// 普通名俾另一首歌（標記唔符）或者無標記舊檔佔用就改雜湊名，
+    /// 唔覆寫人哋嘅詞、讀返嗰陣靠標記認返自己嗰份。已有編輯版
+    /// 就唔寫（編輯版優先，唔好俾線上版遮住）。
+    /// </summary>
+    public static void CacheOnlineLyrics(Track track, string text)
+    {
+        try
+        {
+            string body = NormalizeLyricsBody(text);
+            if (body.Length == 0) return;
+            if (TryReadEditedLyrics(track) != null) return;
+            Directory.CreateDirectory(CentralLyricsDir);
+            string hashed = Path.Combine(CentralLyricsDir, HashedLyricsFileName(track));
+            string plain = Path.Combine(CentralLyricsDir, PlainLyricsFileName(track));
+            string? dest = null;
+            if (File.Exists(hashed) && MarkerMatches(hashed, track.Path))
+                dest = hashed;
+            else if (!File.Exists(plain)
+                     || MarkerMatches(plain, track.Path))
+                dest = plain;
+            else if (!File.Exists(hashed))
+                dest = hashed; // 普通名俾人佔用，唔覆寫
+            if (dest == null) return;
+            string content = SongPathMarkerPrefix + track.Path + "]\n"
+                + OnlineCacheMarker + "\n" + body + "\n";
+            string tmp = dest + ".tmp";
+            File.WriteAllText(tmp, content, new UTF8Encoding(false));
+            File.Move(tmp, dest, overwrite: true);
+        }
+        catch { /* 快取失敗唔阻顯示 */ }
     }
 
     // 編輯檔候選：雜湊名（撞名時用）先，普通名後。
@@ -162,7 +251,8 @@ public static class LyricsExtra
     {
         string body = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n')
             .TrimStart('\uFEFF');
-        body = Regex.Replace(body, @"\[x-song-path:[^\]]*\]\n?", "");
+        body = Regex.Replace(body,
+            @"\[(x-song-path|x-online-cache):[^\]]*\]\n?", "");
         return body.Trim();
     }
 
@@ -300,7 +390,8 @@ public static class LyricsExtra
             {
                 long len;
                 try { len = new FileInfo(path).Length; } catch { continue; }
-                if (TryExtractMarkerFromFile(path) != null)
+                if (TryExtractMarkerFromFile(path) != null
+                    && !IsOnlineCacheFile(path))
                 {
                     editedCount++; editedBytes += len;
                 }
@@ -330,7 +421,8 @@ public static class LyricsExtra
                 foreach (string path in Directory.EnumerateFiles(
                              CentralLyricsDir, "*.lrc").ToList())
                 {
-                    if (TryExtractMarkerFromFile(path) != null) continue;
+                    if (TryExtractMarkerFromFile(path) != null
+                        && !IsOnlineCacheFile(path)) continue;
                     try
                     {
                         long len = new FileInfo(path).Length;
@@ -355,16 +447,16 @@ public static class LyricsExtra
     {
         int deleted = 0, failed = 0;
         long freed = 0;
+        // 唔再刪淨歌名檔：嗰個名可能係另一位歌手同名歌嘅快取，
+        // 無標記認唔到主人就唔好掂（無歌手嗰陣普通名本身就係歌名）。
         foreach (string path in EditedCandidatePaths(track)
-                     .Append(Path.Combine(CentralLyricsDir,
-                         SafeFileName(track.Title) + ".lrc"))
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             try
             {
                 if (!File.Exists(path)) continue;
                 string? marker = TryExtractMarkerFromFile(path);
-                bool isEdited = marker != null;
+                bool isEdited = marker != null && !IsOnlineCacheFile(path);
                 if (isEdited && marker != track.Path) continue; // 人哋首歌
                 if (isEdited && !includeEdited) continue;
                 long len = new FileInfo(path).Length;
@@ -392,13 +484,37 @@ public static class LyricsExtra
 
     // ---------- 逐首偏移儲存 ----------
     // 範圍 ±120 秒、0.5 秒步進（跟舊版）。存原生版自己 TSV，
-    // 一行一首「路徑<TAB>偏移秒數」；冇記錄就用返 DB 嘅 Track.LyricsOffset。
+    // 一行一首「路徑<TAB>偏移秒數」。
+    //
+    // 舊版遷移（fallback 次序）：
+    // 1) 原生 TSV 有記錄（包括明確存 0／重設）就用 TSV，用戶喺原生
+    //    改過偏移之後一律以原生為準，唔再睇舊版。
+    // 2) TSV 冇記錄，先唯讀舊版 %APPDATA%\Music Player\library.db
+    //    tracks.lyrics_offset（按 path 主鍵，CUE 分曲係「原檔#cue:曲號」，
+    //    同舊版存法一致）。唔淨靠載入時嘅 Track.LyricsOffset snapshot：
+    //    原生快照檔 library-extra.json 冇存偏移，merge／CUE 拆收／
+    //    重新加入重建出嚟嘅 Track 嗰欄係 null，淨靠 snapshot 會跌值；
+    //    直接讀舊 DB 亦跟到舊程式之後改嘅值（靠檔案時間戳失效重讀）。
+    // 3) 舊 DB 讀唔到／冇呢首歌，先用 Track.LyricsOffset snapshot，
+    //    再冇係 0。
+    //
+    // 正負號警告：兩版約定相反，遷移必須取負，唔可以原值照用——
+    // 舊版 +0.5 係歌詞延遲（同步用 relTime - offset，撳句跳去
+    // line.time + offset）；原生 +0.5 係歌詞提早（同步用
+    // relTime + offset，撳句跳去 line.time - offset）。所以舊版存
+    // +1.0（延遲 1 秒）喺原生顯示／生效係 -1.0，效果先至一樣；
+    // TSV 入面存嘅一律係原生約定，唔好將舊值原樣寫入 TSV。
 
     public const double MaxLyricsOffsetSecs = 120;
     public const double LyricsOffsetStepSecs = 0.5;
 
     private static readonly object _offsetLock = new();
     private static Dictionary<string, double>? _offsets;
+    // 舊 DB 偏移快取：path -> lyrics_offset（null = DB 有呢首歌但
+    // 冇偏移／已喺舊版重設，要同「DB 冇呢首歌」分開，唔好俾
+    // snapshot 舊值復活）。null 快取 = 舊 DB 讀唔到。
+    private static Dictionary<string, double?>? _legacyOffsets;
+    private static string? _legacyStamp;
 
     /// <summary>將偏移夾入 ±120 秒並四捨五入到 0.5 秒步進。</summary>
     public static double NormalizeLyricsOffset(double seconds)
@@ -406,21 +522,131 @@ public static class LyricsExtra
         if (double.IsNaN(seconds) || double.IsInfinity(seconds)) return 0;
         double stepped = Math.Round(seconds / LyricsOffsetStepSecs)
             * LyricsOffsetStepSecs;
+        if (stepped == 0) return 0; // 免 -0 顯示成「-0.0 秒」
         return Math.Clamp(stepped, -MaxLyricsOffsetSecs, MaxLyricsOffsetSecs);
     }
 
-    /// <summary>呢首歌目前生效嘅偏移：原生版存檔優先，冇先用 DB 舊值，再冇係 0。</summary>
+    /// <summary>呢首歌目前生效嘅偏移（原生約定：正數=歌詞提早）：
+    /// 原生 TSV 優先，冇先遷移舊 DB 值（取負換算），再冇用載入
+    /// snapshot（同樣取負），最後係 0。</summary>
     public static double GetLyricsOffset(Track track)
     {
         lock (_offsetLock)
         {
             if (LoadOffsetsLocked().TryGetValue(track.Path, out double saved))
                 return saved;
+            if (TryGetLegacyOffsetLocked(track.Path, out double legacy))
+                return NormalizeLyricsOffset(-legacy);
         }
-        return NormalizeLyricsOffset(track.LyricsOffset ?? 0);
+        return NormalizeLyricsOffset(-(track.LyricsOffset ?? 0));
     }
 
-    /// <summary>呢首歌有冇喺原生版存過偏移（唔計 DB 舊值）。</summary>
+    // 舊 DB 有呢首歌先回 true（值可以係 0 = 舊版冇偏移／已重設）。
+    private static bool TryGetLegacyOffsetLocked(string path, out double value)
+    {
+        value = 0;
+        RefreshLegacyOffsetsLocked();
+        if (_legacyOffsets == null) return false;
+        if (!_legacyOffsets.TryGetValue(path, out double? legacy))
+            return false;
+        value = legacy ?? 0;
+        return true;
+    }
+
+    // 舊 DB／WAL 檔案有變先重讀（GetLyricsOffset 同步歌詞嗰陣
+    // 每 100ms 叫一次，平時淨係 stat 兩個檔，唔開 DB）。
+    private static void RefreshLegacyOffsetsLocked()
+    {
+        string stamp = FileStamp(LegacyDbPath) + "|"
+            + FileStamp(LegacyDbPath + "-wal");
+        if (stamp == _legacyStamp) return;
+        _legacyStamp = stamp;
+        _legacyOffsets = null;
+        if (!File.Exists(LegacyDbPath)) return;
+        try
+        {
+            _legacyOffsets = ReadLegacyOffsets(LegacyDbPath, readOnly: true);
+        }
+        catch
+        {
+            // 同 MainWindow.LoadLibrary 同一方法：WAL 只讀失敗就複製
+            // 一份去暫存再讀，舊版原檔完全唔掂、唔會俾我哋鎖住。
+            try
+            {
+                string copyDir = Path.Combine(
+                    Path.GetTempPath(), "MusicPlayerNative");
+                Directory.CreateDirectory(copyDir);
+                string copyPath = Path.Combine(
+                    copyDir, "library-offsets-copy.db");
+                File.Copy(LegacyDbPath, copyPath, overwrite: true);
+                foreach (string suffix in new[] { "-wal", "-shm" })
+                {
+                    string side = LegacyDbPath + suffix;
+                    if (File.Exists(side))
+                        File.Copy(side, copyPath + suffix, overwrite: true);
+                    else if (File.Exists(copyPath + suffix))
+                        File.Delete(copyPath + suffix);
+                }
+                _legacyOffsets = ReadLegacyOffsets(copyPath, readOnly: false);
+            }
+            catch { _legacyOffsets = null; /* 讀唔到用 snapshot 後備 */ }
+        }
+    }
+
+    private static string FileStamp(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists
+                ? info.Length + ":" + info.LastWriteTimeUtc.Ticks
+                : "-";
+        }
+        catch { return "?"; }
+    }
+
+    private static Dictionary<string, double?> ReadLegacyOffsets(
+        string dbPath, bool readOnly)
+    {
+        var dict = new Dictionary<string, double?>(
+            StringComparer.OrdinalIgnoreCase);
+        var builder = new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Mode = readOnly ? SqliteOpenMode.ReadOnly
+                : SqliteOpenMode.ReadWrite,
+            Pooling = false,
+        };
+        using var conn = new SqliteConnection(builder.ToString());
+        conn.Open();
+        // 好舊嘅 DB 可能未有 lyrics_offset 欄（舊程式開過先加欄）：
+        // 冇欄即係冇存過偏移，當空表，唔好成個查詢失敗跌去後備。
+        bool hasColumn = false;
+        using (var pragma = conn.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA table_info(tracks)";
+            using var pr = pragma.ExecuteReader();
+            while (pr.Read())
+                if (!pr.IsDBNull(1) && string.Equals(pr.GetString(1),
+                        "lyrics_offset", StringComparison.OrdinalIgnoreCase))
+                    hasColumn = true;
+        }
+        if (!hasColumn) return dict;
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT path, lyrics_offset FROM tracks";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (reader.IsDBNull(0)) continue;
+            dict[reader.GetString(0)] = reader.IsDBNull(1)
+                ? null
+                : Convert.ToDouble(reader.GetValue(1),
+                    CultureInfo.InvariantCulture);
+        }
+        return dict;
+    }
+
+    /// <summary>呢首歌有冇喺原生版存過偏移（唔計舊 DB 遷移值）。</summary>
     public static bool HasSavedLyricsOffset(Track track)
     {
         lock (_offsetLock) return LoadOffsetsLocked().ContainsKey(track.Path);
@@ -428,7 +654,7 @@ public static class LyricsExtra
 
     /// <summary>
     /// 儲存逐首偏移（自動夾範圍／步進），回傳實際儲存值。
-    /// 存 0 係明確存 0（會蓋過 DB 舊值）；想還原用 DB 值用 ClearLyricsOffset。
+    /// 存 0 係明確存 0（會蓋過舊 DB 遷移值）；想還原用舊 DB 值用 ClearLyricsOffset。
     /// </summary>
     public static double SaveLyricsOffset(Track track, double seconds)
     {
@@ -445,7 +671,7 @@ public static class LyricsExtra
     public static double AdjustLyricsOffset(Track track, double deltaSeconds)
         => SaveLyricsOffset(track, GetLyricsOffset(track) + deltaSeconds);
 
-    /// <summary>刪走原生版存檔偏移，還原用 DB 舊值（冇就係 0）。</summary>
+    /// <summary>刪走原生版存檔偏移，還原用舊 DB 遷移值（冇就係 0）。</summary>
     public static void ClearLyricsOffset(Track track)
     {
         lock (_offsetLock)
@@ -507,7 +733,10 @@ public static class LyricsExtra
     {
         if (string.IsNullOrEmpty(text)) return text ?? "";
         foreach (char c in text)
-            if (c is >= '\u3040' and <= '\u30FF') return text; // 日文唔轉
+            // 平假名/片假名 + 半形假名（U+FF66–FF9F）：半形假名日文
+            // 舊版漏咗，漢字俾簡繁表誤轉
+            if (c is (>= '\u3040' and <= '\u30FF')
+                or (>= '\uFF66' and <= '\uFF9F')) return text; // 日文唔轉
         string result = text;
         foreach (var (from, to) in TraditionalPhrases)
             result = result.Replace(from, to, StringComparison.Ordinal);
@@ -650,10 +879,20 @@ public partial class MainWindow
     {
         if (next == null || AppSettings.Get("lyricsPreloadNext") == "0")
         {
+            // 舊預載仲跑緊要取消+升世代，唔係佢返嚟會填返入槽
+            _lyricsPreloadCts?.Cancel();
+            _lyricsPreloadGeneration++;
             LyricsExtra.ClearPreloadedLyrics();
             return;
         }
-        if (LyricsExtra.PreloadedTrackPath == next.Path) return; // 已預載好
+        if (LyricsExtra.PreloadedTrackPath == next.Path)
+        {
+            // 已預載好都唔可以直接 return：之前為另一首開嘅預載
+            // 可能仲跑緊，唔取消佢完成嗰陣會覆蓋呢首嘅預載槽。
+            _lyricsPreloadCts?.Cancel();
+            _lyricsPreloadGeneration++;
+            return;
+        }
         _lyricsPreloadCts?.Cancel();
         var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _lyricsPreloadCts = cts;

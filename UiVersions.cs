@@ -471,16 +471,15 @@ public partial class MainWindow
                 tt = new TranslateTransform();
                 item.RenderTransform = tt;
             }
-            if (animate && Math.Abs(tt.Y - shift) > 0.5)
+            if (animate && Motion.Enabled && Math.Abs(tt.Y - shift) > 0.5)
             {
-                tt.BeginAnimation(TranslateTransform.YProperty,
-                    new System.Windows.Media.Animation.DoubleAnimation(
-                        shift, TimeSpan.FromMilliseconds(240))
+                // 讓位滑動經 Motion：熄咗下面 else 即時落位，
+                // animSpeed 影響時長（落點邏輯本身唔郁）。
+                Motion.AnimateDouble(tt, TranslateTransform.YProperty,
+                    null, shift, 240,
+                    new System.Windows.Media.Animation.CubicEase
                     {
-                        EasingFunction = new System.Windows.Media.Animation.CubicEase
-                        {
-                            EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut,
-                        },
+                        EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut,
                     });
             }
             else
@@ -522,11 +521,14 @@ public partial class MainWindow
             }
         }
         ApplyDragShifts(animate: false);
-        // 插入線/幽靈平滑跟隨（舊版 transform .16s 過渡，唔跳格）
+        // 插入線/幽靈平滑跟隨（舊版 transform .16s 過渡，唔跳格）；
+        // 界面動畫熄咗 FrameLerp=1 即時貼住指標、入場 Progress
+        // 即刻 1（堆疊照顯示，唔係冇咗）；animSpeed 調跟隨速度。
         double lineTarget = DragLineTargetY();
         _dragLineShown = double.IsNaN(_dragLineShown)
             ? lineTarget
-            : _dragLineShown + (lineTarget - _dragLineShown) * 0.35;
+            : _dragLineShown + (lineTarget - _dragLineShown)
+                * Motion.FrameLerp(0.35);
         double gw = _dragAdorner.GhostWidth;
         var ghostTarget = new Point(
             Math.Clamp(_dragLastPos.X - _dragGrabOffset.X,
@@ -539,11 +541,14 @@ public partial class MainWindow
         }
         else
         {
+            double follow = Motion.FrameLerp(0.45);
             _dragGhostShown = new Point(
-                _dragGhostShown.X + (ghostTarget.X - _dragGhostShown.X) * 0.45,
-                _dragGhostShown.Y + (ghostTarget.Y - _dragGhostShown.Y) * 0.45);
+                _dragGhostShown.X + (ghostTarget.X - _dragGhostShown.X) * follow,
+                _dragGhostShown.Y + (ghostTarget.Y - _dragGhostShown.Y) * follow);
         }
-        _dragAdorner.Progress = Math.Min(1, _dragAdorner.Progress + 0.09);
+        _dragAdorner.Progress = Motion.Enabled
+            ? Math.Min(1, _dragAdorner.Progress + 0.09 * Motion.Speed)
+            : 1;
         _dragAdorner.LineY = _dragInside ? _dragLineShown : -100;
         _dragAdorner.LineDim = DragIsOriginalSlot();
         _dragAdorner.GhostPos = _dragGhostShown;
@@ -615,6 +620,10 @@ public partial class MainWindow
 
     private void TrackList_DragOver(object sender, DragEventArgs e)
     {
+        // 外部檔案拖放由視窗 Preview 統一處理（FileDrop.cs），呢度
+        // 唔好 set Effects=None 拒絕——舊版就係咁令拖檔去主清單
+        // （最大面積）冇反應。內部拖歌排序照舊行下面邏輯。
+        if (e.Data.GetDataPresent(DataFormats.FileDrop)) return;
         if (e.Data.GetData(typeof(List<Track>)) is List<Track> moving
             && moving.Count > 0)
         {
@@ -642,6 +651,7 @@ public partial class MainWindow
 
     private void TrackList_Drop(object sender, DragEventArgs e)
     {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop)) return;
         if (e.Data.GetData(typeof(List<Track>)) is not List<Track> moving
             || moving.Count == 0)
             return;
@@ -827,9 +837,16 @@ public partial class MainWindow
 
     private void VisualTimer_Tick(object? sender, EventArgs e)
     {
+        UpdateAudioTapEnabled();
         if (!_visualiserVisible || _uiVersion != 2)
         {
             _visualTimer?.Stop();
+            return;
+        }
+        // 主窗隱藏（迷你播放器）/最小化唔畫，唔好喺隱藏窗白燒 CPU
+        if (!IsVisible || WindowState == WindowState.Minimized)
+        {
+            _visualPresetAt = DateTime.Now;
             return;
         }
         bool playing = _output?.PlaybackState == NAudio.Wave.PlaybackState.Playing;

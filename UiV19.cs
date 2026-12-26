@@ -28,7 +28,12 @@ public partial class MainWindow
 
     private static double EaseOld(double t)
     {
-        t = Math.Clamp(t, 0, 1);
+        // 歌詞跟隨捲動（CoversLyrics.CenterLyricLine）用呢條曲線：
+        // 界面動畫熄咗第一幀就去到終點（即時置中）；animSpeed
+        // 經 t 倍率反映（快過 1 提早到、慢過 1 曲線拉長，
+        // 尾段由呼叫方 450ms 到時直接落終值）。
+        if (!Motion.Enabled) return 1;
+        t = Math.Clamp(t * Motion.Speed, 0, 1);
         // cubic-bezier(.32,.72,.24,1) 數值近似（easeOutQuart 形）
         return EaseTension(t);
     }
@@ -36,11 +41,19 @@ public partial class MainWindow
     private static void AnimateSpline(DependencyObject target,
         DependencyProperty prop, double from, double to, double ms)
     {
+        // 全螢幕開關/淡入滑入統一經 Motion：熄咗即寫終值。
+        if (!Motion.Enabled)
+        {
+            if (target is UIElement el0) el0.BeginAnimation(prop, null);
+            else if (target is Animatable a0) a0.BeginAnimation(prop, null);
+            target.SetValue(prop, to);
+            return;
+        }
         var anim = new DoubleAnimationUsingKeyFrames();
         anim.KeyFrames.Add(new SplineDoubleKeyFrame(from,
             KeyTime.FromTimeSpan(TimeSpan.Zero)));
         anim.KeyFrames.Add(new SplineDoubleKeyFrame(to,
-            KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)),
+            KeyTime.FromTimeSpan(Motion.Duration(ms)),
             OldEaseSpline));
         if (target is UIElement el) el.BeginAnimation(prop, anim);
         else if (target is Animatable a) a.BeginAnimation(prop, anim);
@@ -61,6 +74,26 @@ public partial class MainWindow
     // （側欄靠左、右面板靠右，收起即係滑出畫面嗰種感覺）。
     private readonly Dictionary<ColumnDefinition, int> _colAnimGen = new();
     private readonly Dictionary<ColumnDefinition, Action> _colAnimCleanup = new();
+    // 定寬裁剪用嘅展開全闊：動畫中途反向（收起一半再展開／
+    // 展開一半再收起）from 係半截闊，max(from,to) 唔係全闊，
+    // 用佢定寬會將面板內容擠到半截再裁剪（左欄食邊根源之一）。
+    // 記住上次定寬嘅全闊，反向嗰陣沿用，內容永遠全闊滑出入。
+    private readonly Dictionary<ColumnDefinition, double> _colFrozenFullWidth = new();
+
+    // 直接定欄寬（轉 UI／收起側欄唔動畫）前取消進行中動畫：
+    // 唔取消嘅話逐幀 handler 會覆寫返新闊度，定寬裁剪
+    // （child 固定 Width + ClipToBounds）亦會留低唔還原。
+    private void CancelColumnWidthAnimation(ColumnDefinition col)
+    {
+        _colAnimGen[col] = _colAnimGen.TryGetValue(col, out int g)
+            ? g + 1 : 1;
+        if (_colAnimCleanup.TryGetValue(col, out var cleanup))
+        {
+            _colAnimCleanup.Remove(col);
+            cleanup();
+        }
+        _colFrozenFullWidth.Remove(col);
+    }
 
     private static double EasePanelSlide(double t)
     {
@@ -74,16 +107,21 @@ public partial class MainWindow
         double ms = 320, Action? onDone = null,
         Border? panel = null, bool anchorRight = false)
     {
-        // 界面動畫開關/動畫速度（設定頁）
-        if (!AnimationsEnabled) ms = 0;
-        else ms /= AnimSpeedFactor;
-        // 上一個動畫未完就俾新嘅取代：先還原佢定寬嘅內容，
-        // 唔好留低固定 Width 令之後版面錯位。
+        // 界面動畫開關/動畫速度（設定頁，經 Motion 統一計）
+        ms = Motion.DurationMs(ms);
+        // 上一個動畫未完就俾新嘅取代：先記住佢定寬嘅全闊
+        // （反向嗰陣 from 係半截，唔記住會定錯寬擠壓內容），
+        // 再還原定寬內容，唔好留低固定 Width 令版面錯位。
+        double prevFullWidth = _colFrozenFullWidth.TryGetValue(
+            col, out double pf) ? pf : 0;
         if (_colAnimCleanup.TryGetValue(col, out var prevCleanup))
         {
             _colAnimCleanup.Remove(col);
             prevCleanup();
         }
+        // 先令舊 handler 失效，先至早退都唔會俾佢逐幀覆寫返
+        int gen = _colAnimGen.TryGetValue(col, out int g) ? g + 1 : 1;
+        _colAnimGen[col] = gen;
         double from = col.ActualWidth;
         if (!IsLoaded || ms <= 0 || Math.Abs(from - to) < 1)
         {
@@ -91,12 +129,10 @@ public partial class MainWindow
             onDone?.Invoke();
             return;
         }
-        int gen = _colAnimGen.TryGetValue(col, out int g) ? g + 1 : 1;
-        _colAnimGen[col] = gen;
 
         // 面板內容定寬：用展開嗰陣嘅闊度，動畫期間只裁剪唔重排。
         FrameworkElement? child = panel?.Child as FrameworkElement;
-        double fullWidth = Math.Max(from, to);
+        double fullWidth = Math.Max(Math.Max(from, to), prevFullWidth);
         bool frozeChild = false;
         if (panel != null && child != null && fullWidth > 0)
         {
@@ -111,10 +147,12 @@ public partial class MainWindow
                     : HorizontalAlignment.Left;
                 panel.ClipToBounds = true;
                 frozeChild = true;
+                _colFrozenFullWidth[col] = fullWidth;
             }
         }
         void Cleanup()
         {
+            _colFrozenFullWidth.Remove(col);
             if (!frozeChild || child == null || panel == null) return;
             frozeChild = false;
             child.Width = double.NaN;
@@ -181,8 +219,9 @@ public partial class MainWindow
 
     private void SmoothWheel_Handler(object sender, MouseWheelEventArgs e)
     {
-        // 平滑捲動開關熄咗就唔攔截，行原生滾輪。
-        if (!SmoothScrollEnabled) return;
+        // 平滑捲動開關熄咗、或者界面動畫熄咗，就唔攔截，
+        // 行原生滾輪即時捲（功能照用，唔係捲唔到）。
+        if (!SmoothScrollEnabled || !Motion.Enabled) return;
         if (sender is not DependencyObject root) return;
         var sv = FindScrollViewer(root);
         if (sv == null || sv.ScrollableHeight <= 0) return;
@@ -216,8 +255,9 @@ public partial class MainWindow
             }
             // 時間基準指數趨近（時間常數約 70ms）：幀率唔同
             // 手感都一樣；offset 對齊整數像素，文字唔逐幀
-            // 重新光柵化，唔再震下震下。
-            double step = diff * (1 - Math.Exp(-dt / 70.0));
+            // 重新光柵化，唔再震下震下。animSpeed 縮放時間常數。
+            double step = diff * (1 - Math.Exp(
+                -dt / (70.0 / Motion.Speed)));
             double next = Math.Round(cur + step);
             if (Math.Abs(next - cur) < 1)
                 next = cur + Math.Sign(diff);

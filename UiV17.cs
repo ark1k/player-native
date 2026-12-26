@@ -107,10 +107,11 @@ public partial class MainWindow
 
     private void ApplySidebarCollapsed(bool animate)
     {
-        SidebarToggleButton.ToolTip = _sidebarCollapsed
-            ? "展開左邊側欄" : "收起左邊側欄";
         if (!animate)
         {
+            // 直接定寬前取消進行中欄寬動畫，唔好俾佢逐幀覆寫返
+            // 同留低定寬裁剪（內容擠埋／食邊）。
+            CancelColumnWidthAnimation(SidebarColumn);
             SidebarColumn.Width = new GridLength(_sidebarCollapsed ? 0 : 232);
             SidebarPanel.Visibility = _sidebarCollapsed
                 ? Visibility.Collapsed : Visibility.Visible;
@@ -138,7 +139,6 @@ public partial class MainWindow
                 Width = 18,
                 Height = 18,
                 Margin = new Thickness(0, 0, 9, 0),
-                ToolTip = theme.Name,
                 Tag = theme,
                 Background = new SolidColorBrush(
                     (Color)ColorConverter.ConvertFromString(theme.Accent)),
@@ -196,7 +196,12 @@ public partial class MainWindow
         UpdateViewToggleButtons();
         UpdateNavSelection();
         RefreshPlayerAccent();
-        RefreshOverhaulBackground();
+        // 轉主題要重套外觀：材質/磨砂/自訂背景嘅半透明面板係
+        // 主題色快照，淨 RefreshOverhaulBackground 會留舊主題色
+        // 面板；ApplyAppearanceSettings 會跟新主題重計（連
+        // backdrop 深淺色同主色）。啟動早期未 ready 就淨刷背景。
+        if (_batch20Ready) ApplyAppearanceSettings();
+        else RefreshOverhaulBackground();
     }
 
     // ---------- 導覽 ----------
@@ -237,14 +242,9 @@ public partial class MainWindow
 
     private void UpdateNavSelection()
     {
-        void Mark(Button b, bool on)
-        {
-            // 跟資源引用唔存舊色快照：轉 UI/主題即刻跟新色，
-            // 唔會留 XP 淺藍底配淺色字睇唔到（用戶截圖 bug）
-            if (on) b.SetResourceReference(Button.BackgroundProperty, "SelectedBrush");
-            else b.Background = Brushes.Transparent;
-        }
-        Mark(NavAllButton, _navKind == "all");
+        // 全部歌曲／讚好／清單行選中底色統一由滑動指示塊顯示
+        // （SelectedBrush 資源引用，轉 UI/主題即刻跟新色，
+        // 唔存舊色快照）；行本身透明底。
         RefreshSidebarSelection();
     }
 

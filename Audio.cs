@@ -20,7 +20,6 @@ public static class AudioSettings
     {
         int v = AppSettings.Version;
         if (v == _cachedVersion) return;
-        _cachedVersion = v;
         _eqEnabled = AppSettings.Get("eqEnabled") == "1";
         _gapless = AppSettings.Get("gapless") == "1";
         _normalize = AppSettings.Get("normalize") == "1";
@@ -30,6 +29,7 @@ public static class AudioSettings
         for (int i = 0; i < gains.Length; i++)
             gains[i] = Math.Clamp(AppSettings.GetDouble($"eq{i}", 0), -12, 12);
         _eqGains = gains;
+        _cachedVersion = v; // 填完先標記，免背景讀到半新值
     }
 
     public static bool EqEnabled { get { EnsureFresh(); return _eqEnabled; } }
@@ -135,6 +135,8 @@ public static class AudioTap
 {
     public static readonly float[] Bands = new float[32];
     public static float Level;
+    // 頻譜/視覺效果冇顯示就直通，唔好每 buffer 白計 32 頻帶
+    public static volatile bool Enabled;
 }
 
 public sealed class TapSampleProvider : ISampleProvider
@@ -146,7 +148,7 @@ public sealed class TapSampleProvider : ISampleProvider
     public int Read(float[] buffer, int offset, int count)
     {
         int read = _source.Read(buffer, offset, count);
-        if (read <= 0) return read;
+        if (read <= 0 || !AudioTap.Enabled) return read;
         int channels = Math.Max(1, WaveFormat.Channels);
         double total = 0;
         for (int b = 0; b < AudioTap.Bands.Length; b++)

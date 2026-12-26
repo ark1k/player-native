@@ -6,6 +6,44 @@ using System.Windows.Media;
 
 namespace MusicPlayerNative;
 
+// 介面縮放（uiScale 0.8–1.4）：成個視窗內容 LayoutTransform。
+// 舊版淨係 FontSize=14*scale，有寫死 FontSize 嘅位（大部份）
+// 同所有控件大細都唔跟，縮放等於冇乜反應。而家 ScaleHost
+// （包住 AdornerDecorator+RootGrid）LayoutTransform：版面量度
+// 以視窗尺寸/scale 計，底欄/側欄/清單/設定/全螢幕/捲軸/虛擬化
+// 全部同一座標系跟住縮，拖動落點（GetPosition 本地座標）同
+// adorner 幽靈都唔錯位；唔用 RenderTransform（唔入版面會溢出）。
+public partial class MainWindow
+{
+    private double _uiScaleApplied = 1;
+
+    internal double UiScale => _uiScaleApplied;
+
+    internal void ApplyUiScale()
+    {
+        double scale = Math.Clamp(
+            AppSettings.GetDouble("uiScale", 1.0), 0.8, 1.4);
+        _uiScaleApplied = scale;
+        ScaleHost.LayoutTransform = Math.Abs(scale - 1) < 0.001
+            ? Transform.Identity
+            : new ScaleTransform(scale, scale);
+        // 最小尺寸跟縮：版面最小闊高維持 900x560，縮大唔會迫到
+        // 內容擠埋、縮細可以拉細啲窗。改 MinWidth 嗰陣如果視窗
+        // 細過新下限，WPF 會即刻撐大，唔使重開。
+        MinWidth = 900 * scale;
+        MinHeight = 560 * scale;
+        // 標題列拖動區跟縮：CaptionHeight 係未縮座標，唔跟嘅話
+        // 縮細嗰陣拖動區會伸落內容度擋撳、縮大就得上面一截拖得。
+        // ResizeBorderThickness 保持 6（物理握位，唔跟縮）。
+        var chrome = System.Windows.Shell.WindowChrome
+            .GetWindowChrome(this);
+        if (chrome != null) chrome.CaptionHeight = 40 * scale;
+        // 字體唔再另外乘 scale（LayoutTransform 已縮埋），
+        // 唔係會雙重縮放。
+        FontSize = 14;
+    }
+}
+
 // beta1.23 後台批次：長捲軸 thumb、封面圓角剪裁。
 //
 // 捲軸點解短：WPF Track 按 ViewportSize/(Maximum-Minimum+ViewportSize)
@@ -66,29 +104,42 @@ public static class RoundedCoverClip
 
     private static void OnImageLoaded(object sender, RoutedEventArgs e)
     {
-        if (sender is not Image img || img.Name == "FsBgImage") return;
+        if (sender is Image img) Refresh(img);
+    }
+
+    // 切 UI 版本改 CornerRadius 但封面大細唔變嗰陣（右欄封面
+    // ui_V1 6／XP 3，248px 唔變），SizeChanged 唔會觸發，clip
+    // 半徑會留舊值同 Border 唔一致；改半徑嗰邊要主動叫 Refresh。
+    // 大細係 0（收起咗）就淨係掛 SizeChanged，顯示返嗰陣重讀。
+    public static void Refresh(Image img)
+    {
+        if (img.Name == "FsBgImage") return; // 全螢幕模糊背景唔剪
         FrameworkElement? target = null;
-        double radius = 0;
+        Border? clipBorder = null;
         if (img.Parent is Border direct && direct.Child == img
             && direct.CornerRadius.TopLeft > 0)
         {
             target = img;
-            radius = direct.CornerRadius.TopLeft;
+            clipBorder = direct;
         }
         else if (img.Parent is Grid grid
                  && grid.Parent is Border outer && outer.Child == grid
                  && outer.CornerRadius.TopLeft > 0)
         {
-            // 四格拼貼：剪成個 Grid，入面每格唔逐格圓。
+            // 四格拼貼／封面+placeholder：剪成個 Grid，入面唔逐格圓。
             target = grid;
-            radius = outer.CornerRadius.TopLeft;
+            clipBorder = outer;
         }
-        if (target == null) return;
-        ApplyClip(target, radius);
+        if (target == null || clipBorder == null) return;
+        ApplyClip(target, clipBorder.CornerRadius.TopLeft);
         if (_hooked.Add(target))
         {
-            double r = radius;
-            target.SizeChanged += (_, _) => ApplyClip(target, r);
+            // 半徑唔好喺 Loaded 嗰陣寫死：底欄封面切 ui_V1(8)／XP(3)
+            // 會改 CornerRadius 又改大細，SizeChanged 嗰陣重讀而家
+            // 個半徑先跟得上，唔係 clip 同 Border 圓角唔一致。
+            Border border = clipBorder;
+            target.SizeChanged += (_, _) =>
+                ApplyClip(target, border.CornerRadius.TopLeft);
         }
     }
 

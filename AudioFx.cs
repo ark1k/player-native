@@ -18,8 +18,10 @@ namespace MusicPlayerNative;
 // 重要：原地 seek 重用同一條鏈時，必須呼叫 _fxFront.Reset(目標秒數) 同
 // _fxBack.Reset()，否則變速/WSOLA 緩衝入面嘅舊樣本會播出嚟（跳錯位）。
 // 變速後 reader.CurrentTime 係「已解碼位置」唔係「聽緊位置」，進度顯示
-// 用 _fxFront.SourcePositionSeconds（近似，含 WSOLA 延遲誤差約一個窗長），
-// 剩餘時間 =（總長 - 位置）/ EffectiveSpeed。
+// 用 _fxFront.SourcePositionSeconds：已轉換成輸出樣本嘅來源位置（音樂
+// 秒數，keepPitch/移調都已換算返，近似誤差約一個 WSOLA 窗長）。聽緊
+// 位置再扣輸出緩衝（DesiredLatency × EffectiveSpeed 嘅音樂秒數）；
+// 剩餘牆鐘時間 =（總長 - 聽緊位置）/ EffectiveSpeed。
 
 // 播放速度（resample 式）：線性時間軸重採樣，速度快音高跟住升、慢跟住跌
 // （黑膠式）。Catmull-Rom 三次插值，音質好過線性；但冇抗混疊低通，
@@ -35,6 +37,7 @@ public sealed class SpeedSampleProvider : ISampleProvider
     private bool _eof;
     private float _speed = 1f;
     private double _sourcePosTotal;   // 已消耗輸入幀（含 Reset 起點偏移）
+    private double _resetBaseFrames;  // Reset 時 _sourcePosTotal 嘅值
     private long _outputFrames;
 
     public SpeedSampleProvider(ISampleProvider source, double speed = 1.0)
@@ -52,9 +55,14 @@ public sealed class SpeedSampleProvider : ISampleProvider
         set => Volatile.Write(ref _speed, (float)Math.Clamp(value, 0.25, 4.0));
     }
 
-    // 聽緊嘅來源位置（秒，相對 Reset 起點）。進度條用呢個，唔好用 reader 位置。
+    // 已消耗輸入位置（秒，含 Reset 起點偏移）。
     public double SourcePositionSeconds =>
         Volatile.Read(ref _sourcePosTotal) / WaveFormat.SampleRate;
+    // Reset 之後消耗咗幾多輸入秒數（唔含起點偏移）：前置段換算
+    // 移調倍率嗰陣用，起點唔會俾倍率放大/縮細。
+    public double ConsumedSecondsSinceReset =>
+        (Volatile.Read(ref _sourcePosTotal)
+            - Volatile.Read(ref _resetBaseFrames)) / WaveFormat.SampleRate;
     public long OutputFrames => Interlocked.Read(ref _outputFrames);
 
     // seek / 切歌重用同一條鏈時呼叫，清走緩衝舊樣本。
@@ -64,13 +72,27 @@ public sealed class SpeedSampleProvider : ISampleProvider
         _pos = 0;
         _eof = false;
         _outputFrames = 0;
-        Volatile.Write(ref _sourcePosTotal, sourceStartSecs * WaveFormat.SampleRate);
+        double baseFrames = sourceStartSecs * WaveFormat.SampleRate;
+        Volatile.Write(ref _resetBaseFrames, baseFrames);
+        Volatile.Write(ref _sourcePosTotal, baseFrames);
     }
 
     public int Read(float[] buffer, int offset, int count)
     {
+        // 速度=1 且緩衝未用過：直通解碼器，唔逐幀插值。
+        // 改過速度返 1 嗰陣緩衝有舊樣本，照舊路行到 Reset 先直通。
+        if (Speed == 1.0 && _inFrames == 0)
+        {
+            int direct = _source.Read(buffer, offset, count);
+            int frames = direct / _channels;
+            _outputFrames += frames;
+            Volatile.Write(ref _sourcePosTotal,
+                Volatile.Read(ref _sourcePosTotal) + frames);
+            return direct;
+        }
         int framesWanted = count / _channels;
         int produced = 0;
+        double stepTotal = 0;
         while (produced < framesWanted)
         {
             // 三次插值要 pos-1 .. pos+2 四幀
@@ -93,11 +115,13 @@ public sealed class SpeedSampleProvider : ISampleProvider
             produced++;
             double step = Speed;
             _pos += step;
-            Volatile.Write(ref _sourcePosTotal,
-                Volatile.Read(ref _sourcePosTotal) + step);
+            stepTotal += step;
             _outputFrames++;
             if (_pos > 8192) Shift();
         }
+        if (stepTotal != 0)
+            Volatile.Write(ref _sourcePosTotal,
+                Volatile.Read(ref _sourcePosTotal) + stepTotal);
         return produced * _channels;
     }
 
@@ -164,6 +188,7 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
     private long _inputFramesTotal;
     private long _generatedFrames;    // 已入隊輸出幀
     private float _tempo = 1f;
+    private double _startOffsetSecs;  // Reset 起點（檔案絕對秒數）
 
     public TimeStretchSampleProvider(ISampleProvider source, double tempo = 1.0)
     {
@@ -189,11 +214,15 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
         set => Volatile.Write(ref _tempo, (float)Math.Clamp(value, 0.5, 2.0));
     }
 
-    // 近似來源位置（秒）：分析位置行前聽緊位置約一個窗長。
-    public double SourcePositionSeconds =>
-        Math.Max(0, _droppedFrames + _analysisPos - _window) / WaveFormat.SampleRate;
+    // 近似來源位置（秒，含 Reset 起點）：已生成輸出對應嘅來源位置。
+    // 直通（未啟用 WSOLA）就係已讀入幀數；啟用後分析位置行前
+    // 已生成位置約一個窗長，扣返。
+    public double SourcePositionSeconds => _startOffsetSecs + (!_engaged
+        ? Interlocked.Read(ref _inputFramesTotal) / (double)WaveFormat.SampleRate
+        : Math.Max(0, _droppedFrames + _analysisPos - _window)
+            / WaveFormat.SampleRate);
 
-    public void Reset()
+    public void Reset(double startOffsetSecs = 0)
     {
         _inFrames = 0;
         _analysisPos = 0;
@@ -206,6 +235,7 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
         _engaged = false;
         _inputFramesTotal = 0;
         _generatedFrames = 0;
+        _startOffsetSecs = Math.Max(0, startOffsetSecs);
         Array.Clear(_ola);
     }
 
@@ -219,7 +249,13 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
             _generatedFrames += direct / _channels;
             return direct;
         }
-        _engaged = true;
+        if (!_engaged)
+        {
+            // 中途由直通轉 WSOLA：輸入緩衝由而家嘅來源位置開始，
+            // 之前直通已播嘅幀數要計入 dropped，位置先唔會跳返起點。
+            _droppedFrames = _inputFramesTotal;
+            _engaged = true;
+        }
         while (_outCount < framesWanted && !_finished)
             GenerateStep();
         int frames = Math.Min(framesWanted, _outCount);
@@ -236,11 +272,15 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
 
     private void GenerateStep()
     {
-        // EOF 後總輸出唔超過 輸入/Tempo，播完即 finished（回傳 0 俾上層切歌）
-        if (_eof)
+        // EOF 且分析位置行過最後一幀輸入即 finished（回傳 0 俾上層
+        // 切歌）。唔可以用「總輸出 = 總輸入/Tempo」判尾：中途改速
+        // （尤其直通播咗一段先啟用 WSOLA、或者慢速）嗰陣總量公式
+        // 會提早截尾或者生成一大段靜音尾唔肯停。分析位置跟實際
+        // 消耗行，改速都啱。
+        if (_eof && _droppedFrames + _analysisPos >= _inputFramesTotal)
         {
-            long target = (long)Math.Ceiling(_inputFramesTotal / Tempo);
-            if (_generatedFrames >= target) { _finished = true; return; }
+            _finished = true;
+            return;
         }
         FillUntil((int)Math.Ceiling(_analysisPos) + _search + _window);
         int chosen;
@@ -273,13 +313,9 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
             for (int c = 0; c < _channels; c++)
                 _ola[o + c] += _in[s + c] * w;
         }
-        // 推出頭 _hop 幀入輸出隊，OLA 左移
+        // 推出頭 _hop 幀入輸出隊，OLA 左移。尾段照推成個 hop
+        // （OLA 尾巴補零淡出），停唔停由上面分析位置判尾決定。
         int emit = _hop;
-        if (_eof)
-        {
-            long target = (long)Math.Ceiling(_inputFramesTotal / Tempo);
-            emit = (int)Math.Min(_hop, Math.Max(0, target - _generatedFrames));
-        }
         Enqueue(_ola, emit);
         _generatedFrames += emit;
         Array.Copy(_ola, _hop * _channels, _ola, 0,
@@ -1332,6 +1368,7 @@ public sealed class AudioFxFrontEnd : ISampleProvider
     private int _mode = (int)SpeedMode.Resample;
     private double _audibleEndSecs = double.PositiveInfinity;
     private bool _skipTrailingEnabled;
+    private double _resetStartSecs;
 
     public AudioFxFrontEnd(ISampleProvider source)
     {
@@ -1389,8 +1426,18 @@ public sealed class AudioFxFrontEnd : ISampleProvider
         }
     }
 
-    // 聽緊嘅來源位置（秒，近似）：進度條/歌詞同步用呢個，唔好用 reader 位置。
-    public double SourcePositionSeconds => _resample.SourcePositionSeconds;
+    // 已生成輸出對應嘅來源位置（音樂秒數，含 Reset 起點，近似）：
+    // 進度/結尾判定用呢個，唔好用 reader 位置（解碼行前太多）。
+    // KeepPitch：WSOLA 分析位置本身就係來源位置，移調喺後面
+    // resample 唔影響。Resample：resample 消耗嘅係 WSOLA 輸出幀
+    // （已按移調倍率伸縮），除返倍率先係來源秒數；舊版直接用
+    // resample 位置，keepPitch 嗰陣行嘅係牆鐘速度、移調嗰陣
+    // 仲要乘錯倍率，結尾判定全錯。
+    public double SourcePositionSeconds => Mode == SpeedMode.KeepPitch
+        ? _stretch.SourcePositionSeconds
+        : _resetStartSecs
+            + _resample.ConsumedSecondsSinceReset
+                / Math.Pow(2, PitchSemitones / 12.0);
     public int LatencyFrames => _stretch.LatencyFrames;
 
     private void UpdateFx()
@@ -1411,8 +1458,9 @@ public sealed class AudioFxFrontEnd : ISampleProvider
     // 原地 seek / 重播同一條鏈時呼叫（目標位置秒數）。
     public void Reset(double sourceStartSecs = 0)
     {
+        _resetStartSecs = Math.Max(0, sourceStartSecs);
         _trailing.Reset(sourceStartSecs);
-        _stretch.Reset();
+        _stretch.Reset(sourceStartSecs);
         _resample.Reset(sourceStartSecs);
     }
 

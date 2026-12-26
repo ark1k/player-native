@@ -16,8 +16,19 @@ public sealed class DiscordPresence : IDisposable
     private const string DefaultAssetKey = "frutiger_aero_icon";
 
     private readonly object _lock = new();
+    // 管道 IO 專用鎖：背景線程揸住做 Connect/讀寫（最長幾秒），
+    // UI 線程 Update/Clear 只掂 _lock，唔再俾 Discord 慢反堵凍結。
+    private readonly object _pipeLock = new();
     private NamedPipeClientStream? _pipe;
     private string _lastKey = "";
+    // 時間軸去重：seek/變速唔改 key 其餘部分，舊版俾去重擋住唔
+    // 重送，Discord 時間軸停喺舊位置。記低上次送出嘅時間錨點
+    // （now - pos/rate，正常播放不變）同倍率，錨點郁超過 2 秒
+    // 或倍率變咗就當要重送。
+    private long _lastTimelineAnchor;
+    private double _lastRate = 1.0;
+    private string _lastTriedClientId = "";
+    private int _connectRetryAttempt;
     // 診斷：連接狀態同失敗原因，設定頁顯示
     public string State { get; private set; } = "未連接";
     public string LastError { get; private set; } = "";
@@ -25,6 +36,34 @@ public sealed class DiscordPresence : IDisposable
     // 封面診斷：來源/上載圖床/HTTP 狀態/驗證/Discord 回應，設定頁顯示
     public string CoverDiag { get; private set; } = "未試";
     private int _generation;
+    private bool _disposed; // 跟 _generation 一齊喺 _lock 下面改
+    // 送出串行佇列：Update/Clear 喺呼叫線程即刻入隊定序，背景逐個
+    // 執行，執行嗰陣再核對 generation。舊版各自 Task.Run，快速切歌/
+    // 暫停嗰陣舊活動可以遲過新活動/清除先寫入管道，畫面停舊歌；
+    // 之後同 key 又俾去重擋住唔重送，永遠唔修正。
+    private readonly object _sendChainLock = new();
+    private System.Threading.Tasks.Task _sendChain =
+        System.Threading.Tasks.Task.CompletedTask;
+
+    private System.Threading.Tasks.Task<string?> EnqueueSend(
+        int generation, Func<string?> send)
+    {
+        lock (_sendChainLock)
+        {
+            var task = _sendChain.ContinueWith(_ =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || generation != _generation)
+                        return (string?)null; // 已被新活動/清除取代
+                }
+                try { return send(); }
+                catch (Exception ex) { return ex.Message; }
+            }, System.Threading.Tasks.TaskScheduler.Default);
+            _sendChain = task;
+            return task;
+        }
+    }
     private readonly Dictionary<string, (string Url, DateTime Expires)> _coverCache = new();
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
 
@@ -46,6 +85,10 @@ public sealed class DiscordPresence : IDisposable
     private static string? FallbackImage(DiscordDetailsSettings details)
     {
         string asset = details.AssetKey.Trim();
+        // 填 none = 明確唔要預設圖；舊版清空 Asset Key 一律送
+        // 預設圖，用戶冇辦法熄走佢。
+        if (asset.Equals("none", StringComparison.OrdinalIgnoreCase))
+            return null;
         if (asset.Length > 0 && !asset.Any(char.IsWhiteSpace)) return asset;
         return EffectiveClientId(details) == BuiltinClientId
             ? DefaultAssetKey : null;
@@ -53,7 +96,8 @@ public sealed class DiscordPresence : IDisposable
 
     public void Update(Track? track, bool paused, double posSecs, double durSecs,
         bool enabled, bool showWhenPaused, bool uploadCover,
-        Func<Track, (byte[]? Jpeg, string Diag)> coverJpegProvider)
+        Func<Track, (byte[]? Jpeg, string Diag)> coverJpegProvider,
+        Func<(double Pos, double Dur, bool Paused)>? liveState = null)
     {
         if (!enabled || track == null || (paused && !showWhenPaused))
         {
@@ -68,32 +112,64 @@ public sealed class DiscordPresence : IDisposable
         string? fallbackImage = FallbackImage(details);
         var (line1, line2, line3) = details.BuildLines(track, paused);
         string key = string.Join("|", track.Path, paused, uploadCover,
-            details.HideDetails, details.ShowTime,
+            details.HideDetails, details.ShowTime, details.ShowCover,
+            details.StatusText.Trim(),
             line1 ?? "", line2 ?? "", line3 ?? "",
             fallbackImage ?? "", details.Badge.Trim(),
             details.AppName.Trim(),
             // 指紋用自訂 ID 原文（留空=內置），唔將內置 ID 寫入任何字串
             details.ClientId.Trim());
+        double rate = Math.Clamp(
+            AppSettings.GetDouble("playSpeed", 1.0), 0.25, 4.0);
+        long anchor = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            - (long)(Math.Clamp(posSecs, 0, Math.Max(durSecs, 0)) / rate);
         int generation;
         lock (_lock)
         {
-            if (key == _lastKey && _pipe?.IsConnected == true
+            if (_disposed) return;
+            bool timelineSame = paused || !details.ShowTime
+                || (Math.Abs(anchor - _lastTimelineAnchor) <= 2
+                    && Math.Abs(rate - _lastRate) < 0.001);
+            if (key == _lastKey && timelineSame
+                && _pipe?.IsConnected == true
                 && _connectedClientId == clientId) return;
             _lastKey = key;
+            _lastTimelineAnchor = anchor;
+            _lastRate = rate;
             generation = ++_generation;
         }
+        // 即刻入串行佇列定序（唔等背景線程排程），執行時核對
+        // generation：已被切歌/暫停取代就唔送，唔會覆蓋新活動。
+        var initialSend = EnqueueSend(generation, () =>
+            SendActivity(track, paused, posSecs, durSecs,
+                details.ShowCover && !details.HideDetails ? fallbackImage : null,
+                details, clientId, generation));
         _ = System.Threading.Tasks.Task.Run(async () =>
         {
             // 即刻送活動（預設圖），唔好等封面上傳；上載好再更新封面。
-            // 世代守衛：已切歌/清除就唔好用舊歌封面覆蓋新活動。
-            string? err = SendActivity(track, paused, posSecs, durSecs,
-                fallbackImage, details, clientId);
-            if (err != null) CoverDiag = $"預設圖活動被拒：{err}";
-            if (!uploadCover)
+            string? err = await initialSend;
+            lock (_lock) { if (generation != _generation) return; }
+            if (err != null && err.Contains("未連接"))
             {
-                CoverDiag = fallbackImage == null
-                    ? "封面上載已關閉，自訂 ID 未填 Asset Key，只顯示文字"
-                    : "封面上載已關閉，只顯示預設圖";
+                // Discord 未開/啱啱開：排程重試，唔使等用戶切歌先
+                // 再試（舊版 backoff 期間乜都唔做）。重試用
+                // liveState 攞最新位置，唔用舊 pos 計時間軸。
+                ScheduleConnectRetry(track, enabled, showWhenPaused,
+                    uploadCover, coverJpegProvider, liveState,
+                    generation, key);
+                return;
+            }
+            if (err == null) _connectRetryAttempt = 0;
+            if (err != null) CoverDiag = $"預設圖活動被拒：{err}";
+            if (!uploadCover || !details.ShowCover || details.HideDetails)
+            {
+                CoverDiag = details.HideDetails
+                    ? "隱藏詳細信息，只顯示正在播放音樂"
+                    : !details.ShowCover
+                        ? "專輯封面已關閉，只顯示文字"
+                        : fallbackImage == null
+                            ? "封面上載已關閉，自訂 ID 未填 Asset Key，只顯示文字"
+                            : "封面上載已關閉，只顯示預設圖";
                 return;
             }
             for (int attempt = 0; attempt < 3; attempt++)
@@ -106,8 +182,9 @@ public sealed class DiscordPresence : IDisposable
                 string? url = await GetCoverUrlAsync(track, coverJpegProvider);
                 lock (_lock) { if (generation != _generation) return; }
                 if (string.IsNullOrEmpty(url)) continue;
-                err = SendActivity(track, paused, posSecs, durSecs,
-                    url, details, clientId);
+                err = await EnqueueSend(generation, () =>
+                    SendActivity(track, paused, posSecs, durSecs,
+                        url, details, clientId, generation));
                 if (err == null)
                 {
                     CoverDiag += "；Discord 已接受封面活動";
@@ -117,39 +194,83 @@ public sealed class DiscordPresence : IDisposable
                 // 可能係更新限速：等一陣用同一連結再送一次
                 await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(3));
                 lock (_lock) { if (generation != _generation) return; }
-                err = SendActivity(track, paused, posSecs, durSecs,
-                    url, details, clientId);
+                err = await EnqueueSend(generation, () =>
+                    SendActivity(track, paused, posSecs, durSecs,
+                        url, details, clientId, generation));
                 if (err == null)
                 {
                     CoverDiag += "；重送已接受";
                     return;
                 }
                 CoverDiag += $"；重送仍被拒：{err}，改送預設圖";
-                SendActivity(track, paused, posSecs, durSecs,
-                    fallbackImage, details, clientId);
+                await EnqueueSend(generation, () =>
+                    SendActivity(track, paused, posSecs, durSecs,
+                        fallbackImage, details, clientId, generation));
                 return;
             }
+        });
+    }
+
+    // 封面釘選/清除後強制重送：去重 key 冇包封面內容，唔清 key
+    // 下一次 Update 會俾去重擋住，Discord 繼續顯示舊封面。
+    public void ForceResend()
+    {
+        lock (_lock) { _lastKey = ""; _lastTimelineAnchor = 0; }
+    }
+
+    private void ScheduleConnectRetry(Track track, bool enabled,
+        bool showWhenPaused, bool uploadCover,
+        Func<Track, (byte[]? Jpeg, string Diag)> coverJpegProvider,
+        Func<(double Pos, double Dur, bool Paused)>? liveState,
+        int generation, string key)
+    {
+        if (++_connectRetryAttempt > 15) return; // 約 5 分鐘後放棄，等下次操作
+        var delay = _nextConnectTry - DateTime.UtcNow
+            + TimeSpan.FromSeconds(1);
+        if (delay < TimeSpan.FromSeconds(3)) delay = TimeSpan.FromSeconds(3);
+        if (delay > TimeSpan.FromSeconds(25)) delay = TimeSpan.FromSeconds(25);
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            await System.Threading.Tasks.Task.Delay(delay);
+            lock (_lock)
+            {
+                // 期間切歌/清除/改設定就唔好用舊參數重送
+                if (_disposed || generation != _generation
+                    || _lastKey != key) return;
+            }
+            var (pos, dur, paused) = liveState?.Invoke() ?? (0, 0, false);
+            Update(track, paused, pos, dur, enabled, showWhenPaused,
+                uploadCover, coverJpegProvider, liveState);
         });
     }
 
     public void Clear()
     {
         string clientId;
+        int generation;
+        bool shouldSend;
         lock (_lock)
         {
-            if (_lastKey == "" && _pipe?.IsConnected != true) return;
+            // 無論送唔送清除幀都要升 generation：舊版 _lastKey 空+
+            // 未連接就直接 return，封面上載中嘅舊活動 generation
+            // 冇失效，上載完會喺暫停之後將舊歌送返出嚟。
+            shouldSend = !_disposed
+                && (_lastKey != "" || _pipe?.IsConnected == true);
             _lastKey = "";
-            _generation++;
+            generation = ++_generation;
             clientId = _connectedClientId.Length > 0
                 ? _connectedClientId
                 : EffectiveClientId(DiscordDetailsSettings.Load());
         }
-        _ = System.Threading.Tasks.Task.Run(() => SendFrame(1, new
+        if (!shouldSend) return;
+        // 同 Update 一條串行佇列定序：清除唔會俾遲到嘅舊活動覆蓋，
+        // 之後嘅新活動亦唔會俾呢幀清走（generation 已被取代就跳過）。
+        _ = EnqueueSend(generation, () => SendFrame(1, new
         {
             cmd = "SET_ACTIVITY",
             args = new { pid = Environment.ProcessId, activity = (object?)null },
             nonce = Guid.NewGuid().ToString(),
-        }, clientId));
+        }, clientId, generation));
     }
 
     private async System.Threading.Tasks.Task<string?> GetCoverUrlAsync(
@@ -320,56 +441,102 @@ public sealed class DiscordPresence : IDisposable
 
     private string? SendActivity(Track track, bool paused, double pos,
         double dur, string? image, DiscordDetailsSettings details,
-        string clientId)
+        string clientId, int generation)
     {
-        // 三行文字跟用戶模板（BuildLines）；HideDetails 開咗三行都唔送，
-        // 淨係留封面/時間。舊版寫死歌名/歌手/專輯，設定頁改咩都冇用。
+        // 逐級退讓：Discord 拒絕某欄（name/status_display_type/
+        // small_image/large_image）唔好成張卡停喺舊歌，剝走嗰欄再送，
+        // 其餘設定照送。未連接就唔好逐級重試燒管道。
+        string? err = null;
+        for (int strip = 0; strip <= 4; strip++)
+        {
+            var activity = BuildActivity(track, paused, pos, dur, image,
+                details, strip);
+            err = SendFrame(1, new
+            {
+                cmd = "SET_ACTIVITY",
+                args = new { pid = Environment.ProcessId, activity },
+                nonce = Guid.NewGuid().ToString(),
+            }, clientId, generation);
+            if (err == null) return null;
+            if (err.Contains("未連接") || err.Contains("已變更")) return err;
+        }
+        return err;
+    }
+
+    private static Dictionary<string, object?> BuildActivity(
+        Track track, bool paused, double pos, double dur, string? image,
+        DiscordDetailsSettings details, int strip)
+    {
         var (line1, line2, line3) = details.BuildLines(track, paused);
-        var activity = new Dictionary<string, object?> { ["type"] = 2 };
-        if (line1 != null) activity["details"] = line1;
-        if (line2 != null) activity["state"] = line2;
-        if (details.ShowTime && !paused && dur > 1)
+        string statusKind = details.StatusText.Trim().ToLowerInvariant();
+        // status_display_type：0=name 1=state 2=details（Discord 官方）。
+        // 狀態揀第3行嗰陣 Discord 冇 large_text 選項，將第3行放
+        // state、第2行放 large_text，會員名單先顯示到第3行。
+        string? state = line2;
+        string? largeText = line3;
+        int statusType = statusKind switch
         {
-            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            long start = now - (long)Math.Clamp(pos, 0, dur);
-            activity["timestamps"] = new { start, end = start + (long)dur };
-        }
-        var assets = new Dictionary<string, object?>();
-        if (!string.IsNullOrEmpty(image)) assets["large_image"] = image;
-        if (line3 != null) assets["large_text"] = line3;
-        // 徽章（跟舊版 none/app/playing）：藝術品右下小圖。
-        // app=程式圖標 asset、playing=播放中圖標 asset；填其他
-        // 無空格文字當自訂 asset key。AppName 冇 activity 欄位
-        // （程式名 Discord 後台定死），用作徽章懸停文字。
-        string badge = details.Badge.Trim();
-        string? smallImage = badge.ToLowerInvariant() switch
-        {
-            "" or "none" => null,
-            "app" => FallbackImage(details),
-            "playing" => "playing",
-            _ => badge.Any(char.IsWhiteSpace) ? null : badge,
+            "app" => 0,
+            "line2" => 1,
+            "line3" => 1,
+            _ => 2,
         };
-        if (!string.IsNullOrEmpty(smallImage))
+        if (statusKind == "line3" && !details.HideDetails)
         {
-            assets["small_image"] = smallImage;
-            string smallText = details.AppName.Trim();
-            if (smallText.Length > 0)
-                assets["small_text"] = Truncate(smallText);
+            state = line3;
+            largeText = line2;
         }
-        if (assets.Count > 0) activity["assets"] = assets;
-        return SendFrame(1, new
+        var activity = new Dictionary<string, object?> { ["type"] = 2 };
+        string appName = details.AppName.Trim();
+        if (strip < 1 && appName.Length > 0)
+            activity["name"] = Truncate(appName);
+        if (strip < 1)
+            activity["status_display_type"] = statusType;
+        if (line1 != null) activity["details"] = line1;
+        if (state != null) activity["state"] = state;
+        if (details.ShowTime && !details.HideDetails && !paused && dur > 1
+            && strip < 4)
         {
-            cmd = "SET_ACTIVITY",
-            args = new { pid = Environment.ProcessId, activity },
-            nonce = Guid.NewGuid().ToString(),
-        }, clientId);
+            double rate = Math.Clamp(
+                AppSettings.GetDouble("playSpeed", 1.0), 0.25, 4.0);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            double clampedPos = Math.Clamp(pos, 0, dur);
+            long start = now - (long)(clampedPos / rate);
+            long end = now + (long)Math.Ceiling((dur - clampedPos) / rate);
+            if (end > start)
+                activity["timestamps"] = new { start, end };
+        }
+        if (!details.HideDetails && strip < 4)
+        {
+            var assets = new Dictionary<string, object?>();
+            if (details.ShowCover && !string.IsNullOrEmpty(image)
+                && strip < 3)
+                assets["large_image"] = image;
+            if (largeText != null) assets["large_text"] = largeText;
+            string badge = details.Badge.Trim();
+            string? smallImage = badge.ToLowerInvariant() switch
+            {
+                "" or "none" => null,
+                "app" => FallbackImage(details),
+                "playing" => "playing",
+                _ => badge.Any(char.IsWhiteSpace) ? null : badge,
+            };
+            if (!string.IsNullOrEmpty(smallImage) && strip < 2)
+            {
+                assets["small_image"] = smallImage;
+                string smallText = appName.Length > 0 ? appName : "Music Player";
+                assets["small_text"] = Truncate(smallText);
+            }
+            if (assets.Count > 0) activity["assets"] = assets;
+        }
+        return activity;
     }
 
     private DateTime _nextConnectTry = DateTime.MinValue;
 
     private bool EnsureConnected(string clientId)
     {
-        lock (_lock)
+        lock (_pipeLock)
         {
             if (_pipe?.IsConnected == true
                 && _connectedClientId == clientId)
@@ -384,8 +551,14 @@ public sealed class DiscordPresence : IDisposable
                 _nextConnectTry = DateTime.MinValue;
                 State = "重新連接中（Client ID 已變更）";
             }
-            // Discord 冇開嗰陣逐個 pipe 試要 3 秒；失敗後 60 秒先再試，
-            // 唔好每次切歌/暫停都喺背景燒 3 秒。
+            // 改啱 Client ID 要即刻重試：舊 ID 失敗留低嘅 backoff
+            // 唔應該擋住新 ID（舊版要等足 60 秒）。
+            if (clientId != _lastTriedClientId)
+                _nextConnectTry = DateTime.MinValue;
+            _lastTriedClientId = clientId;
+            // Discord 冇開嗰陣逐個 pipe 試要 3 秒；失敗後 20 秒先再試
+            // （排程重試會喺到期後自動再嚟），唔好每次切歌都燒 3 秒，
+            // 後開 Discord 亦唔使等成分鐘。
             if (DateTime.UtcNow < _nextConnectTry) return false;
             for (int i = 0; i < 10; i++)
             {
@@ -407,7 +580,7 @@ public sealed class DiscordPresence : IDisposable
                         try { _pipe.Dispose(); } catch { }
                         _pipe = null;
                         _connectedClientId = "";
-                        _nextConnectTry = DateTime.UtcNow.AddSeconds(60);
+                        _nextConnectTry = DateTime.UtcNow.AddSeconds(20);
                         State = "連接失敗（檢查自訂 Client ID）";
                         return false;
                     }
@@ -424,20 +597,21 @@ public sealed class DiscordPresence : IDisposable
                     _connectedClientId = "";
                 }
             }
-            _nextConnectTry = DateTime.UtcNow.AddSeconds(60);
+            _nextConnectTry = DateTime.UtcNow.AddSeconds(20);
             State = "連接失敗（Discord 未開？）";
             return false;
         }
     }
 
     // 回傳 null = Discord 接受；否則回傳拒絕原因（診斷用）。
-    private string? SendFrame(int opcode, object payload, string clientId)
+    private string? SendFrame(int opcode, object payload, string clientId,
+        int generation)
     {
         try
         {
             if (!EnsureConnected(clientId)) return "Discord 未連接";
             string? response;
-            lock (_lock)
+            lock (_pipeLock)
             {
                 // 等鎖期間可能已因 ID 變更重連：舊活動唔好寫入新管道。
                 if (_connectedClientId != clientId)
@@ -452,12 +626,17 @@ public sealed class DiscordPresence : IDisposable
         {
             LastError = ex.Message;
             State = "已斷開";
-            lock (_lock)
+            lock (_pipeLock)
             {
                 try { _pipe?.Dispose(); } catch { }
                 _pipe = null;
                 _connectedClientId = "";
-                _lastKey = "";
+            }
+            // 淨係清返自己嗰代嘅去重 key：送出期間已切歌嘅話，
+            // 唔好清走新歌 key 令佢之後俾誤判/重送。
+            lock (_lock)
+            {
+                if (generation == _generation) _lastKey = "";
             }
             return ex.Message;
         }
@@ -521,7 +700,13 @@ public sealed class DiscordPresence : IDisposable
         while (read < count)
         {
             var task = _pipe!.ReadAsync(buffer, read, count - read);
-            if (!task.Wait(TimeSpan.FromSeconds(2))) return false;
+            // 逾時唔可以當冇回應繼續用同一管道：遲到嘅回應會俾
+            // 下一次讀當成新回應，串流錯位之後全部讀錯。拋例外
+            // 令呼叫方斷開重連，管道連同未完成讀取一齊 dispose。
+            _ = task.ContinueWith(t => _ = t.Exception,
+                System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+            if (!task.Wait(TimeSpan.FromSeconds(2)))
+                throw new TimeoutException("Discord 回應逾時，斷開重連");
             int n = task.Result;
             if (n == 0) throw new IOException("pipe closed");
             read += n;
@@ -531,11 +716,42 @@ public sealed class DiscordPresence : IDisposable
 
     public void Dispose()
     {
-        try { Clear(); } catch { }
+        string clientId;
+        int generation;
+        bool wasConnected;
         lock (_lock)
+        {
+            if (_disposed) return;
+            // 先失效所有排隊中/上載中嘅舊活動，唔好 Dispose 之後
+            // 佇列仲送出甚至重新連接管道。
+            _disposed = true;
+            _lastKey = "";
+            generation = ++_generation;
+            wasConnected = _pipe?.IsConnected == true;
+            clientId = _connectedClientId;
+        }
+        try
+        {
+            // 同步送清除幀（經 _pipeLock 同進行中送出串行），
+            // 唔好入佇列等程式閂咗先送。
+            if (wasConnected && clientId.Length > 0)
+                SendFrame(1, new
+                {
+                    cmd = "SET_ACTIVITY",
+                    args = new
+                    {
+                        pid = Environment.ProcessId,
+                        activity = (object?)null,
+                    },
+                    nonce = Guid.NewGuid().ToString(),
+                }, clientId, generation);
+        }
+        catch { }
+        lock (_pipeLock)
         {
             try { _pipe?.Dispose(); } catch { }
             _pipe = null;
+            _connectedClientId = "";
         }
     }
 }

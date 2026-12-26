@@ -29,7 +29,14 @@ public partial class MainWindow
                 .GetWindowChrome(this);
             if (chrome != null)
                 chrome.CornerRadius = new CornerRadius(max ? 0 : 12);
-            double r = max ? 0 : 12;
+            // RootGrid 喺 ScaleHost LayoutTransform 入面：ActualWidth
+            // 係未縮版面尺寸，Clip 半徑同最大化 margin 都係本地
+            // 座標，要除返 uiScale 先等於視覺 12px 圓角/7px 補償，
+            // 唔係縮大嗰陣圓角過圓、最大化邊位俾 resize 框食咗。
+            double scale = Math.Max(0.1, UiScale);
+            double r = max ? 0 : 12 / scale;
+            RootGrid.Margin = max
+                ? new Thickness(7 / scale) : new Thickness(0);
             RootGrid.Clip = new RectangleGeometry(
                 new Rect(0, 0, RootGrid.ActualWidth,
                     RootGrid.ActualHeight), r, r);
@@ -40,8 +47,6 @@ public partial class MainWindow
                 ? Visibility.Collapsed : Visibility.Visible;
             RestoreIcon.Visibility = WindowState == WindowState.Maximized
                 ? Visibility.Visible : Visibility.Collapsed;
-            RootGrid.Margin = WindowState == WindowState.Maximized
-                ? new Thickness(7) : new Thickness(0);
             ApplyWindowCorners();
         };
         RootGrid.SizeChanged += (_, _) => ApplyWindowCorners();
@@ -148,13 +153,23 @@ public partial class MainWindow
             AnimateSpline(FullscreenPanel, OpacityProperty, 0, 1, 360);
             if (_fsPane == "queue") RefreshQueuePanel(scrollToCurrent: true);
         }
+        else if (!Motion.Enabled)
+        {
+            // 界面動畫熄咗：即時收起，唔留半透明覆蓋層擋住下面。
+            FullscreenShift.BeginAnimation(
+                TranslateTransform.YProperty, null);
+            FullscreenShift.Y = 0;
+            FullscreenPanel.BeginAnimation(OpacityProperty, null);
+            FullscreenPanel.Opacity = 1;
+            FullscreenPanel.Visibility = Visibility.Collapsed;
+        }
         else
         {
             var slide = new DoubleAnimationUsingKeyFrames();
             slide.KeyFrames.Add(new SplineDoubleKeyFrame(0,
                 KeyTime.FromTimeSpan(TimeSpan.Zero)));
             slide.KeyFrames.Add(new SplineDoubleKeyFrame(36,
-                KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(300)),
+                KeyTime.FromTimeSpan(Motion.Duration(300)),
                 OldEaseSpline));
             slide.Completed += (_, _) =>
             {
@@ -247,12 +262,21 @@ public partial class MainWindow
     private static void FadeSlideIn(FrameworkElement el, double fromY = 8,
         double ms = 300, double fromX = 0, double fromOpacity = 0.25)
     {
-        if (!AnimationsEnabled)
+        // 開關/速度統一喺 AnimateSpline 入面經 Motion 計，
+        // 呢度唔再自己除一次（雙重除會快過設定倍率）。
+        if (!Motion.Enabled)
         {
+            el.BeginAnimation(OpacityProperty, null);
             el.Opacity = 1;
+            if (el.RenderTransform is TranslateTransform done)
+            {
+                done.BeginAnimation(TranslateTransform.XProperty, null);
+                done.BeginAnimation(TranslateTransform.YProperty, null);
+                done.X = 0;
+                done.Y = 0;
+            }
             return;
         }
-        ms /= AnimSpeedFactor;
         // 封面旋轉緊嗰陣 RenderTransform 係 TransformGroup，
         // 唔好俾淡入換走（轉到一半停低）；淨淡入透明度。
         if (el.RenderTransform is TransformGroup)

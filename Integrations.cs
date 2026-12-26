@@ -16,6 +16,7 @@ public partial class MainWindow
     private int _smtcTick;
     private DateTime _lastMediaKeyAt = DateTime.MinValue;
     private string _lastMediaKeyAction = "";
+    private string _lastMediaKeySource = "";
     private string? _smtcCoverPath;
     private string? _smtcCoverTrackPath;
     private DateTime _smtcInitRetryAt = DateTime.MinValue;
@@ -86,15 +87,17 @@ public partial class MainWindow
 
     private void HandleMediaKey(string action, string source)
     {
-        // 去重：同一吓鍵可能 SMTC＋WM_APPCOMMAND 兩邊都到，
-        // 400ms 內同類動作只做一次，唔係暫停完即刻播返。
+        // 去重：同一吓鍵可能 SMTC＋WM_APPCOMMAND＋hook 幾邊都到，
+        // 400ms 內唔同來源嘅同類動作只做一次，唔係暫停完即刻播返。
+        // 同一來源連撳（連續下一首）係真操作，唔好俾去重食咗。
         string group = action is "play" or "pause" or "playpause" or "stop"
             ? "playpause" : action;
         var now = DateTime.Now;
-        if (group == _lastMediaKeyAction
+        if (group == _lastMediaKeyAction && source != _lastMediaKeySource
             && (now - _lastMediaKeyAt).TotalMilliseconds < 400)
             return;
         _lastMediaKeyAction = group;
+        _lastMediaKeySource = source;
         _lastMediaKeyAt = now;
 
         string label = action switch
@@ -146,8 +149,12 @@ public partial class MainWindow
             DiscordUploadCover,
             // 封面解碼喺 Discord 背景線程直接做，唔好 Invoke 返 UI
             // 線程同步解 512 圖（舊版每次切歌凍結介面來源之一）
-            track => GetCoverJpeg512WithDiag(track));
+            track => GetCoverJpeg512WithDiag(track),
+            // 連接重試嗰陣攞最新位置/狀態，唔用舊 pos 計時間軸
+            () => (CurrentRelSecs(), CurrentRelDuration(),
+                _output?.PlaybackState != PlaybackState.Playing));
         _mini?.SyncFromMain();
+        RefreshDiscordPreview();
     }
 
     // SMTC 縮圖要檔案路徑：釘選/DB 封面存在就用，否則背景將封面
@@ -182,7 +189,9 @@ public partial class MainWindow
                         System.Security.Cryptography.SHA256.HashData(
                             System.Text.Encoding.UTF8.GetBytes(track.Path)))[..16] + ".jpg";
                     path = Path.Combine(dir, name);
-                    if (!File.Exists(path)) File.WriteAllBytes(path, jpeg);
+                    // 永遠覆寫：封面來源換咗內容（釘選/清除）同名檔
+                    // 唔覆寫就會一直顯示舊圖
+                    File.WriteAllBytes(path, jpeg);
                 }
             }
             catch { path = null; }

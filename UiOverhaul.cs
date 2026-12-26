@@ -27,9 +27,11 @@ public partial class MainWindow
     private bool _scrollbarMotionHooked;
 
     // ---------- 左欄行（統一格線） ----------
+    // dropTargetId：拖檔落呢行嘅目標（"liked" 或清單 Id），放
+    // DataContext 俾 FileDrop.cs 讀；Tag 保留名稱俾選中底色用。
     private Button MakeSidebarRow(FrameworkElement icon, string name,
         string count, bool selected, Action onClick,
-        out TextBlock countText)
+        string dropTargetId, out TextBlock countText)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition
@@ -71,13 +73,14 @@ public partial class MainWindow
             Margin = new Thickness(0, 0, 0, 2),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Tag = name,
-            ToolTip = name,
+            DataContext = dropTargetId,
+            AllowDrop = true,
         };
-        if (selected)
-            btn.SetResourceReference(
-                Button.BackgroundProperty, "SelectedBrush");
-        else
-            btn.Background = Brushes.Transparent;
+        // 選中底色由滑動指示塊負責（SidebarIndicator.cs），
+        // 行本身永遠透明，唔再逐行即時換底色；selected 參數
+        // 保留俾呼叫方表意，實際對位睇 _navKind/_navTitle。
+        _ = selected;
+        btn.Background = Brushes.Transparent;
         btn.Click += (_, _) => onClick();
         return btn;
     }
@@ -137,21 +140,20 @@ public partial class MainWindow
         return icon;
     }
 
-    // 切換導覽後只更新左欄選中底色，唔重砌成個清單
+    // 切換導覽後滑動指示塊去新選中行，唔重砌成個清單；
+    // 清單重砌／捲動／轉 UI 後亦經呢度即時對返位（見
+    // SidebarIndicator.cs 對位規則）。行底色保持透明。
     private void RefreshSidebarSelection()
     {
         foreach (var child in PlaylistPanel.Children)
         {
-            if (child is not Button btn || btn.Tag is not string name)
-                continue;
-            bool on = _navKind is "playlist" or "liked"
-                && _navTitle == name;
-            if (on)
-                btn.SetResourceReference(
-                    Button.BackgroundProperty, "SelectedBrush");
-            else
+            if (child is Button btn
+                && btn.Background != Brushes.Transparent)
                 btn.Background = Brushes.Transparent;
         }
+        if (NavAllButton.Background != Brushes.Transparent)
+            NavAllButton.Background = Brushes.Transparent;
+        UpdateSidebarIndicator(allowAnimate: true);
     }
 
     // ---------- 頂部 chip（v1，照舊版 lib-actions） ----------
@@ -207,9 +209,22 @@ public partial class MainWindow
             || Appearance.TryParseColor(AppSettings.Get("bgColor"), out _);
     }
 
+    // 窗口材質係咪真係顯示緊：ui_V1 + 揀咗材質 + 系統支援 +
+    // 冇自訂背景（自訂背景圖片/純色優先於材質，見設定標籤）。
+    // 漸變光暈層係不透明底，材質開住仲顯示就成幅遮住 backdrop，
+    // 係之前「揀咗 mica 都透唔出」嘅主因之一。
+    internal bool MaterialEffective =>
+        _uiVersion == 1
+        && !HasCustomBackground()
+        && Appearance.ParseMaterial(
+            AppSettings.Get("windowMaterial")) != WindowMaterial.None
+        && Appearance.IsMaterialSupported(Appearance.ParseMaterial(
+            AppSettings.Get("windowMaterial")));
+
     private void RefreshOverhaulBackground()
     {
-        bool show = _uiVersion == 1 && !HasCustomBackground();
+        bool show = _uiVersion == 1 && !HasCustomBackground()
+            && !MaterialEffective;
         if (!show)
         {
             _bgDriftStoryboard?.Stop(this);
@@ -340,7 +355,7 @@ public partial class MainWindow
     private void StartOrStopBgDrift()
     {
         bool animated = AppSettings.Get("animatedBg") != "0"
-            && AppSettings.Get("animations") != "0";
+            && Motion.Enabled;
         if (!animated || _bgGlowA == null || _bgGlowB == null)
         {
             _bgDriftStoryboard?.Stop(this);
@@ -354,6 +369,9 @@ public partial class MainWindow
             AddDrift(_bgDriftStoryboard, _bgGlowB,
                 dx: -30, dy: -20, scale: 1.08, seconds: 32);
         }
+        // storyboard 快取重用：animSpeed 改咗靠 SpeedRatio 即時跟，
+        // 唔使重砌（舊版改速度對漂移完全冇反應）。
+        _bgDriftStoryboard.SpeedRatio = Motion.Speed;
         _bgDriftStoryboard.Begin(this, isControllable: true);
     }
 
@@ -442,12 +460,12 @@ public partial class MainWindow
     {
         var bar = FindVerticalScrollBar(viewer);
         if (bar == null || !bar.IsEnabled) return;
-        bar.BeginAnimation(UIElement.OpacityProperty,
-            new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms))
-            {
-                EasingFunction = new CubicEase
-                    { EasingMode = EasingMode.EaseOut },
-            });
+        // 捲軸淡入/淡出經 Motion：熄咗即時顯示/隱藏（捲軸照用），
+        // animSpeed 影響淡化時長。變粗/變幼喺 XAML storyboard，
+        // 經 MotionSpeedRatio 資源同一開關/倍率。
+        Motion.AnimateDouble(bar, UIElement.OpacityProperty,
+            null, to, ms,
+            new CubicEase { EasingMode = EasingMode.EaseOut });
     }
 
     private static ScrollBar? FindVerticalScrollBar(DependencyObject root)
@@ -468,20 +486,20 @@ public partial class MainWindow
     // 內容卡淡入＋輕微上移（唔突出），分類掣即刻換色標示。
     private void AnimateSettingsCategory(Border panel)
     {
-        if (AppSettings.Get("animations") == "0") return;
+        if (!Motion.Enabled)
+        {
+            // 即時顯示：清走可能進行中嘅淡入/位移，唔留半透明。
+            panel.BeginAnimation(UIElement.OpacityProperty, null);
+            panel.Opacity = 1;
+            panel.RenderTransform = null;
+            return;
+        }
         var shift = new TranslateTransform(0, 10);
         panel.RenderTransform = shift;
-        panel.BeginAnimation(UIElement.OpacityProperty,
-            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200))
-            {
-                EasingFunction = new CubicEase
-                    { EasingMode = EasingMode.EaseOut },
-            });
-        shift.BeginAnimation(TranslateTransform.YProperty,
-            new DoubleAnimation(10, 0, TimeSpan.FromMilliseconds(240))
-            {
-                EasingFunction = new CubicEase
-                    { EasingMode = EasingMode.EaseOut },
-            });
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        Motion.AnimateDouble(panel, UIElement.OpacityProperty,
+            0, 1, 200, ease);
+        Motion.AnimateDouble(shift, TranslateTransform.YProperty,
+            10, 0, 240, ease);
     }
 }

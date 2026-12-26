@@ -95,25 +95,66 @@ public partial class MainWindow
 
     // 釘選/清除釘選後：記憶體快取、負快取、縮圖檔、512 快取
     // 全部失效，唔係縮圖檔命中會一直返舊圖（釘咗冇反應主因）。
+    // 同專輯組員之前可能借用咗呢首嘅封面（縮圖檔寫咗舊圖入自己
+    // 個 thumb），淨清自己嗰首唔夠：成組一齊失效重載；目前歌
+    // 喺組入面就連大封面/主色/SMTC 檔/Discord 一齊強制更新，
+    // 唔係三處繼續顯示舊圖（Discord 去重 key 冇變會擋重送）。
     internal void InvalidateCoverCaches(Track t)
     {
+        string? gk = CoverGroupKey(t);
+        var members = new List<Track> { t };
+        if (gk != null)
+        {
+            try
+            {
+                foreach (var other in _all)
+                    if (other != t && CoverGroupKey(other) == gk)
+                        members.Add(other);
+            }
+            catch { /* _all 改緊就淨清自己，組員下次載入再對 */ }
+        }
+        foreach (var m in members)
+        {
+            lock (_coverCache) _coverCache.Remove(m.Path);
+            lock (_cover512Cache) _cover512Cache.Remove(m.Path);
+            ClearCoverNegative(m);
+            m.CoverThumb = null;
+            try
+            {
+                string thumbPath = Path.Combine(ThumbDir,
+                    Convert.ToHexString(SHA256.HashData(
+                        Encoding.UTF8.GetBytes(m.Path)))[..24] + ".jpg");
+                if (File.Exists(thumbPath)) File.Delete(thumbPath);
+                // SMTC 快取檔同名 hash：刪走免 Prepare 見檔存在唔覆寫
+                string smtcPath = Path.Combine(NativeDataDir, "smtc-covers",
+                    Convert.ToHexString(SHA256.HashData(
+                        Encoding.UTF8.GetBytes(m.Path)))[..16] + ".jpg");
+                if (File.Exists(smtcPath)) File.Delete(smtcPath);
+            }
+            catch { /* 刪唔到下次載入會驗證重建 */ }
+        }
         lock (_coverCache)
         {
-            _coverCache.Remove(t.Path);
-            string? gk = CoverGroupKey(t);
-            if (gk != null) _groupCoverCache.Remove(gk);
+            if (gk != null)
+            {
+                _groupCoverCache.Remove(gk);
+                _groupCoverMissing.Remove(gk);
+            }
         }
-        lock (_cover512Cache) _cover512Cache.Remove(t.Path);
-        ClearCoverNegative(t);
-        t.CoverThumb = null;
-        try
+        // 組員縮圖即刻重載（清單行/清單拼貼唔使等捲動先更新）
+        foreach (var m in members.Take(80))
+            if (!m.IsMissing) _ = EnsureCoverAsync(m);
+        if (_current != null && members.Contains(_current))
         {
-            string thumbPath = Path.Combine(ThumbDir,
-                Convert.ToHexString(SHA256.HashData(
-                    Encoding.UTF8.GetBytes(t.Path)))[..24] + ".jpg");
-            if (File.Exists(thumbPath)) File.Delete(thumbPath);
+            _largeCoverTrack = null;
+            _ = LoadLargeCoverAsync(_current);
+            NowCoverImage.Source = _current.CoverThumb;
+            RefreshPlayerAccent();
+            _smtcCoverPath = null;
+            _smtcCoverTrackPath = null;
+            _discord.ForceResend();
+            UpdateIntegrations(trackChanged: true);
         }
-        catch { /* 刪唔到下次載入會驗證重建 */ }
     }
 
     public int CoverLoadingCount
@@ -134,6 +175,34 @@ public partial class MainWindow
 
     private static readonly Dictionary<string, string?> _groupKeyCache = new();
     private Dictionary<string, List<Track>>? _coverGroups;
+    // 分組索引失效印：庫增刪（數量變）/重新整理（Track 物件換晒）
+    // 就清組 + 負快取。舊版 _coverGroups 建一次永不失效，新加
+    // 同專輯歌唔入 donor、負快取擋住成組，封面一直空白。
+    private (int Count, Track? First, Track? Last)? _coverGroupsStamp;
+
+    private void EnsureCoverGroupsCurrent()
+    {
+        (int, Track?, Track?) stamp;
+        try
+        {
+            stamp = (_all.Count,
+                _all.Count > 0 ? _all[0] : null,
+                _all.Count > 0 ? _all[^1] : null);
+        }
+        catch { return; }
+        if (_coverGroupsStamp == stamp) return;
+        bool first = _coverGroupsStamp == null;
+        _coverGroupsStamp = stamp;
+        _coverGroups = null;
+        if (first) return; // 首次未建組，唔使清負快取
+        lock (_coverCache)
+        {
+            _coverMissing.Clear();
+            _groupCoverMissing.Clear();
+        }
+        lock (_groupKeyCache) _groupKeyCache.Clear();
+        lock (_folderImagesCache) _folderImagesCache.Clear();
+    }
 
     private static string? CoverGroupKey(Track t)
     {
@@ -157,7 +226,9 @@ public partial class MainWindow
 
     private List<Track> CoverDonors(string groupKey, Track exclude)
     {
-        // 同專輯分組索引建一次重用，唔好每次全庫掃描
+        EnsureCoverGroupsCurrent();
+        // 同專輯分組索引建一次重用，唔好每次全庫掃描；庫有增刪/
+        // 刷新就由 EnsureCoverGroupsCurrent 清走重建。
         if (_coverGroups == null)
         {
             _coverGroups = new Dictionary<string, List<Track>>();
@@ -218,6 +289,7 @@ public partial class MainWindow
         int generation = -1)
     {
         if (track.CoverThumb != null || track.IsMissing) return;
+        EnsureCoverGroupsCurrent(); // 庫增刪後負快取先清，唔好擋新歌封面
         lock (_coverCache)
         {
             if (_coverMissing.Contains(track.Path)) return;
@@ -292,6 +364,24 @@ public partial class MainWindow
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..24] + ".jpg");
         // 快取縮圖要驗證：檔案存在唔代表解到，解唔到就刪走重新搵來源，
         // 舊版一見檔案存在就唔再試其他來源，爛快取會永久空白。
+        if (File.Exists(thumbPath))
+        {
+            // 來源換咗內容（換內嵌封面/folder 圖/釘選檔）而 thumb
+            // 舊過來源：刪走重建，唔好一直顯示舊圖。
+            try
+            {
+                var thumbTime = File.GetLastWriteTimeUtc(thumbPath);
+                bool sourceNewer = new[]
+                    { track.PinnedCover, track.CoverPath, track.RealPath }
+                    .Concat(FolderImageCandidates(track.RealPath))
+                    .Any(src => !string.IsNullOrEmpty(src)
+                        && File.Exists(src)
+                        && File.GetLastWriteTimeUtc(src)
+                            > thumbTime.AddSeconds(1));
+                if (sourceNewer) File.Delete(thumbPath);
+            }
+            catch { }
+        }
         if (File.Exists(thumbPath))
         {
             try
@@ -529,6 +619,11 @@ public partial class MainWindow
     // Discord 封面上載用：中心裁正方形縮 512 JPEG（跟舊版）。
     // 逐個來源試，解唔到試下一個；同專輯 donor 都試。
     private static readonly Dictionary<string, byte[]?> _cover512Cache = new();
+    // single-flight：SMTC 同 Discord 切歌同時要同一張 512，
+    // 舊版兩個都 cache miss 各開 STA 線程重解；而家共用一個 Task。
+    private static readonly Dictionary<string,
+        System.Threading.Tasks.Task<(byte[]? Jpeg, string Diag)>>
+        _cover512InFlight = new();
 
     private byte[]? GetCoverJpeg512(Track track)
         => GetCoverJpeg512WithDiag(track).Jpeg;
@@ -536,25 +631,40 @@ public partial class MainWindow
     // Discord 用：連來源診斷一齊回，失敗原因入設定診斷，唔再靜默空白。
     private (byte[]? Jpeg, string Diag) GetCoverJpeg512WithDiag(Track track)
     {
+        System.Threading.Tasks.Task<(byte[]? Jpeg, string Diag)> task;
         lock (_cover512Cache)
         {
             if (_cover512Cache.TryGetValue(track.Path, out var hit) && hit != null)
                 return (hit, "封面來源：512 快取");
-        }
-        // WPF DrawingVisual/RenderTargetBitmap 有線程親和性：背景
-        // threadpool 線程直接做可能靜默拋例外，封面永遠上載唔到。
-        // 專用 STA 線程做，唔阻塞 UI 都唔會出事。
-        (byte[]? result, string diag) = RunOnSta(() => GetCoverJpeg512Core(track));
-        if (result != null)
-        {
-            lock (_cover512Cache)
+            if (!_cover512InFlight.TryGetValue(track.Path, out task!))
             {
-                if (_cover512Cache.Count > 100) _cover512Cache.Clear();
-                _cover512Cache[track.Path] = result;
+                // WPF DrawingVisual/RenderTargetBitmap 有線程親和性：
+                // 專用 STA 線程做，唔阻塞 UI 都唔會出事。
+                task = System.Threading.Tasks.Task.Run(() =>
+                {
+                    (byte[]? result, string diag) =
+                        RunOnSta(() => GetCoverJpeg512Core(track));
+                    lock (_cover512Cache)
+                    {
+                        if (result != null)
+                        {
+                            // 逐出最舊一部分，唔好成個快取清晒集體重解
+                            if (_cover512Cache.Count > 100)
+                                foreach (string k in _cover512Cache.Keys
+                                    .Take(25).ToList())
+                                    _cover512Cache.Remove(k);
+                            _cover512Cache[track.Path] = result;
+                        }
+                        _cover512InFlight.Remove(track.Path);
+                    }
+                    // 失敗唔入快取：第一次拎唔到唔好永遠冇封面
+                    return (result, diag);
+                });
+                _cover512InFlight[track.Path] = task;
             }
         }
-        // 失敗唔入快取：舊版 null 都快取，第一次拎唔到就永遠冇封面
-        return (result, diag);
+        // 呼叫方全部係背景線程（Discord/SMTC），等共用結果唔堵 UI
+        return task.GetAwaiter().GetResult();
     }
 
     private static T RunOnSta<T>(Func<T> func)
@@ -678,6 +788,9 @@ public partial class MainWindow
     // 次序跟舊版：中央歌詞資料夾 > 同名 .lrc/.txt > DB 快取（編輯過）> 內嵌。
 
     private List<LyricLine> _lyricLines = new();
+    // _lyricLines 屬於邊首歌：切歌載入期間清單仲係上一首，
+    // XP 歌詞條要核對先用亮起行，唔好顯示上一首行。
+    private string? _lyricLinesTrackPath;
     private bool _lyricsVisible;
     private int _activeLyricIndex = -1;
     private readonly Dictionary<ListBox, int> _lyricScrollGen = new();
@@ -706,6 +819,10 @@ public partial class MainWindow
 
     private Track? _lyricsPendingTrack;
     private string? _currentLyricsRaw; // 未轉繁原文，編輯/匯出用
+    // 原文屬於邊首歌：面板收起切歌只記 pending、唔清原文，
+    // 編輯/匯出前要核對路徑，唔係會攞上一首詞覆寫目前首。
+    private string? _currentLyricsRawPath;
+    private int _lyricsLoadGen; // 清除歌詞後令未返嘅載入失效
 
     private async System.Threading.Tasks.Task LoadLyricsAsync(Track track)
     {
@@ -717,6 +834,7 @@ public partial class MainWindow
             return;
         }
         _lyricsPendingTrack = null;
+        int loadGen = ++_lyricsLoadGen;
         _activeLyricIndex = -1;
         RefreshLyricsOffsetLabel();
         string? localText;
@@ -725,7 +843,7 @@ public partial class MainWindow
         else
             localText = await System.Threading.Tasks.Task.Run(
                 () => ReadLyricsText(track));
-        if (_current != track) return; // 已切歌
+        if (_current != track || loadGen != _lyricsLoadGen) return; // 已切歌
         string? text = localText;
         if (string.IsNullOrWhiteSpace(text)
             && AppSettings.Get("onlineLyrics") != "0")
@@ -734,13 +852,14 @@ public partial class MainWindow
             // 搜尋期間顯示狀態，搵到快取去中央歌詞資料夾，下次本地讀。
             _lyricLines = new List<LyricLine>
                 { new() { Text = "線上搜尋歌詞中…" } };
+            _lyricLinesTrackPath = null;
             LyricsList.ItemsSource = _lyricLines;
             FsLyricsList.ItemsSource = _lyricLines;
             try
             {
                 var (online, source, _) =
                     await OnlineLyrics.SearchWithDiagnosticsAsync(track);
-                if (_current != track) return;
+                if (_current != track || loadGen != _lyricsLoadGen) return;
                 if (!string.IsNullOrWhiteSpace(online))
                 {
                     text = online;
@@ -753,14 +872,19 @@ public partial class MainWindow
             }
             catch { /* 線上失敗照顯示找不到 */ }
         }
-        if (_current != track) return;
+        if (_current != track || loadGen != _lyricsLoadGen) return;
         _currentLyricsRaw = text;
-        var parsed = ParseLyrics(text);
+        _currentLyricsRawPath = track.Path;
+        // 解析+簡繁轉換背景做，唔喺 UI 線程逐行 Replace 幾千次
+        var parsed = await System.Threading.Tasks.Task.Run(
+            () => ParseLyrics(text));
+        if (_current != track || loadGen != _lyricsLoadGen) return;
         if (parsed.Count == 0)
             parsed.Add(new LyricLine { Text = "找不到歌詞" });
         // 一次過換清單（虛擬化 ListBox），唔逐行 Add 觸發通知；
         // 舊版 ItemsControl 非虛擬化，成首歌詞行全部實體化排版。
         _lyricLines = parsed;
+        _lyricLinesTrackPath = track.Path;
         ApplyLyricsFontSize();
         LyricsList.ItemsSource = _lyricLines;
             FsLyricsList.ItemsSource = _lyricLines;
@@ -769,51 +893,21 @@ public partial class MainWindow
         UpdateFormatPill();
     }
 
+    // 線上快取寫入同讀取共用 LyricsExtra 檔名/標記規則：
+    // 舊版呢度用 Safe 清洗名寫、ReadLyricsText 用原名讀，歌名有
+    // 特殊字元就寫咗讀唔返；撞名/同名唔同歌手又會套錯詞。
     private static void CacheOnlineLyrics(Track track, string text)
-    {
-        try
-        {
-            string central = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "Music Player", "lyrics");
-            Directory.CreateDirectory(central);
-            string Safe(string v) => string.Concat(v.Select(c =>
-                Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim();
-            string name = string.IsNullOrWhiteSpace(track.Artist)
-                ? $"{Safe(track.Title)}.lrc"
-                : $"{Safe(track.Artist)} - {Safe(track.Title)}.lrc";
-            string path = Path.Combine(central, name);
-            if (!File.Exists(path)) File.WriteAllText(path, text);
-        }
-        catch { /* 快取失敗唔阻顯示 */ }
-    }
+        => LyricsExtra.CacheOnlineLyrics(track, text);
 
     private static string? ReadLyricsText(Track track)
     {
         // 0. 編輯/手動載入版（標記路徑相符，優先過一切）
         string? edited = LyricsExtra.TryReadEditedLyrics(track);
         if (!string.IsNullOrWhiteSpace(edited)) return edited;
-        // 1. 中央歌詞資料夾
-        try
-        {
-            string central = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "Music Player", "lyrics");
-            if (Directory.Exists(central))
-            {
-                string[] candidates =
-                {
-                    $"{track.Artist} - {track.Title}.lrc",
-                    $"{track.Title}.lrc",
-                };
-                foreach (string name in candidates)
-                {
-                    string p = Path.Combine(central, name);
-                    if (File.Exists(p)) return StripSongPathMarker(File.ReadAllText(p));
-                }
-            }
-        }
-        catch { }
+        // 1. 中央歌詞資料夾（檔名/標記核對喺 LyricsExtra，
+        // 唔再用淨歌名檔套落唔同歌手同名歌）
+        string? central = LyricsExtra.TryReadCentralLyrics(track);
+        if (!string.IsNullOrWhiteSpace(central)) return central;
         // 2. 同名 .lrc/.txt（CUE 分曲唔用整檔同名檔，免成張專輯歌詞套落分曲）
         if (track.CueStartSecs == null)
         {
@@ -845,25 +939,37 @@ public partial class MainWindow
     }
 
     private static string StripSongPathMarker(string text)
-        => Regex.Replace(text, @"\[x-song-path:[^\]]*\]\r?\n?", "");
+        => Regex.Replace(text,
+            @"\[(x-song-path|x-online-cache):[^\]]*\]\r?\n?", "");
 
     private static List<LyricLine> ParseLyrics(string? text)
     {
         var lines = new List<LyricLine>();
         if (string.IsNullOrWhiteSpace(text)) return lines;
-        // 支援無換行 inline LRC：[00:01]第一句[00:05]第二句
-        var matches = Regex.Matches(text, @"\[(\d+):(\d+(?:\.\d+)?)\]");
-        if (matches.Count >= 2)
+        // [offset:±毫秒] 整體偏移（跟舊版：正數歌詞提早，即時間減 offset）
+        var offM = Regex.Match(text, @"\[offset:\s*([+-]?\d+)\s*\]",
+            RegexOptions.IgnoreCase);
+        double offsetSecs = offM.Success
+            ? int.Parse(offM.Groups[1].Value) / 1000.0 : 0;
+        // 逐字標籤 <mm:ss.xx> 同殘留 [..] 標籤唔顯示（跟舊版剝走）
+        string Clean(string content) => Regex.Replace(
+            Regex.Replace(content, @"<\d+:\d+(?:[.:]\d+)?>", ""),
+            @"\[[^\]]*\]", "").Trim();
+        // 支援無換行 inline LRC：[00:01]第一句[00:05]第二句；
+        // 單一時間戳都係同步歌詞（舊版要 >=2 先當同步，單戳原樣顯示）
+        var matches = Regex.Matches(text, @"\[(\d+):(\d+(?:[.:]\d+)?)\]");
+        if (matches.Count >= 1)
         {
             for (int i = 0; i < matches.Count; i++)
             {
                 var m = matches[i];
                 double t = int.Parse(m.Groups[1].Value) * 60
-                         + double.Parse(m.Groups[2].Value,
-                               System.Globalization.CultureInfo.InvariantCulture);
+                         + double.Parse(m.Groups[2].Value.Replace(':', '.'),
+                               System.Globalization.CultureInfo.InvariantCulture)
+                         - offsetSecs;
                 int start = m.Index + m.Length;
                 int end = i + 1 < matches.Count ? matches[i + 1].Index : text.Length;
-                string content = text[start..end].Trim();
+                string content = Clean(text[start..end]);
                 // 同一句多個時間戳 [00:01][00:05]同一句：中間冇字嗰啲跳過，
                 // 內容會喺最後一個時間戳出現；為咗重複段都高亮，空內容沿用下一段
                 if (content.Length == 0)
@@ -872,19 +978,25 @@ public partial class MainWindow
                     {
                         int s2 = matches[j].Index + matches[j].Length;
                         int e2 = j + 1 < matches.Count ? matches[j + 1].Index : text.Length;
-                        content = text[s2..e2].Trim();
+                        content = Clean(text[s2..e2]);
                         if (content.Length > 0) break;
                     }
                 }
                 if (content.Length > 0)
-                    lines.Add(new LyricLine { TimeSecs = t, Text = LyricsExtra.ToTraditionalIfEnabled(content) });
+                    lines.Add(new LyricLine
+                    {
+                        TimeSecs = Math.Max(0, t),
+                        Text = LyricsExtra.ToTraditionalIfEnabled(content),
+                    });
             }
-            return lines.OrderBy(l => l.TimeSecs).ToList();
+            if (lines.Count > 0)
+                return lines.OrderBy(l => l.TimeSecs).ToList();
+            // 有時間戳但冇內容：跌落純文字處理（標籤行會俾下面濾走）
         }
         foreach (string raw in text.Split('\n'))
         {
-            string line = raw.Trim();
-            if (line.Length > 0 && !Regex.IsMatch(line, @"^\[(ti|ar|al|by|offset):"))
+            string line = Clean(raw.Trim());
+            if (line.Length > 0)
                 lines.Add(new LyricLine { Text = LyricsExtra.ToTraditionalIfEnabled(line) });
         }
         return lines;
@@ -917,32 +1029,65 @@ public partial class MainWindow
             if (!jumped) PlayLyricGlow(idx);
             // 跟隨捲動開關（預設開）：熄咗唔自動捲，用戶自己捲；
             // 高亮照跟。舊版冇消費端，熄咗照捲。
-            if (LyricsFollowSetting)
+            // force（開返右欄/seek/載入完成）即刻對位，唔等下一行；
+            // 跟隨捲動熄咗都一樣，開面板要見到當前行。
+            if (force || LyricsFollowSetting)
             {
-                if (_lyricsVisible) CenterLyricLine(LyricsList, idx);
-                if (_fullscreen) CenterLyricLine(FsLyricsList, idx);
+                if (_lyricsVisible)
+                    CenterLyricLine(LyricsList, idx, instant: force);
+                if (_fullscreen)
+                    CenterLyricLine(FsLyricsList, idx, instant: force);
             }
         }
     }
 
-    private void CenterLyricLine(ListBox list, int idx)
+    private void CenterLyricLine(ListBox list, int idx,
+        bool instant = false, int attempt = 0)
     {
         var sv = FindScrollViewer(list);
-        if (sv == null) return;
-        // 行未實體化（跳好遠）先 ScrollIntoView；平時唔預跳，
-        // 直接由目前 offset 平滑捲去置中，唔閃跳。
-        if (list.ItemContainerGenerator.ContainerFromIndex(idx)
+        // 開返右欄嗰陣欄寬仲動畫緊、行未實體化、viewport 係 0：
+        // 舊版 ScrollIntoView 完就走，之後 idx 冇變唔再捲，
+        // 要等唱到下一行先對位。而家重試到版面就緒即刻置中。
+        if (sv == null || sv.ViewportHeight <= 0
+            || list.ItemContainerGenerator.ContainerFromIndex(idx)
                 is not FrameworkElement el)
         {
-            list.ScrollIntoView(_lyricLines[idx]);
+            if (idx >= 0 && idx < _lyricLines.Count)
+                list.ScrollIntoView(_lyricLines[idx]);
+            if (instant && attempt < 16)
+            {
+                _ = System.Threading.Tasks.Task.Delay(40).ContinueWith(
+                    _ => Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (idx == _activeLyricIndex)
+                            CenterLyricLine(list, idx,
+                                instant: true, attempt: attempt + 1);
+                    })));
+            }
             return;
         }
         double y = el.TranslatePoint(new Point(0, 0), sv).Y
                  + sv.VerticalOffset
                  - sv.ViewportHeight / 2 + el.ActualHeight / 2;
-        double target = Math.Max(0, y);
+        double target = Math.Round(Math.Max(0, y));
         double from = sv.VerticalOffset;
+        if (instant)
+        {
+            // 即刻對位，唔行 450ms 平滑捲動
+            if (Math.Abs(target - from) >= 1)
+                sv.ScrollToVerticalOffset(target);
+            return;
+        }
         if (Math.Abs(target - from) < 2) return;
+        // 時長經 Motion：animSpeed<1 拉長到 450/Speed，曲線行足
+        // 全程。舊版固定 450ms 完、EaseOld 內部再乘 Speed，
+        // Speed=0.5 嗰陣曲線只行到一半就跳去終值（尾段跳）。
+        double durationMs = Motion.DurationMs(450);
+        if (durationMs <= 0)
+        {
+            sv.ScrollToVerticalOffset(target);
+            return;
+        }
         // 逐清單世代守衛：右面板同全螢幕互唔取消
         int gen = _lyricScrollGen.TryGetValue(list, out int g) ? g + 1 : 1;
         _lyricScrollGen[list] = gen;
@@ -955,14 +1100,15 @@ public partial class MainWindow
                 CompositionTarget.Rendering -= handler;
                 return;
             }
-            double t = (DateTime.UtcNow - start).TotalMilliseconds / 450;
+            double t = (DateTime.UtcNow - start).TotalMilliseconds / durationMs;
             if (t >= 1)
             {
                 CompositionTarget.Rendering -= handler;
                 sv.ScrollToVerticalOffset(target);
                 return;
             }
-            sv.ScrollToVerticalOffset(from + (target - from) * EaseOld(t));
+            sv.ScrollToVerticalOffset(Math.Round(
+                from + (target - from) * EaseTension(Math.Clamp(t, 0, 1))));
         };
         CompositionTarget.Rendering += handler;
     }

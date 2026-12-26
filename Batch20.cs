@@ -26,9 +26,7 @@ public partial class MainWindow
         RestylePlaylistNav();
         TrackList.ContextMenu = BuildTrackContextMenu();
         AlbumList.ContextMenu = BuildTrackContextMenu();
-        AllowDrop = true;
-        DragOver += Batch20_DragOver;
-        Drop += Batch20_Drop;
+        InitFileDrop(); // 外部檔案拖放統一處理（FileDrop.cs）
         _batch20Ready = true;
     }
 
@@ -165,21 +163,9 @@ public partial class MainWindow
         return t;
     }
 
-    // ---------- 拖放檔案/資料夾落點插入 ----------
-    private void Batch20_DragOver(object sender, DragEventArgs e)
-    {
-        if (e.Data.GetDataPresent(DataFormats.FileDrop))
-        { e.Effects = DragDropEffects.Copy; e.Handled = true; }
-    }
-
-    private async void Batch20_Drop(object sender, DragEventArgs e)
-    {
-        if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths) return;
-        var pos = e.GetPosition(TrackList);
-        Track? target = FindTrackFromSource(TrackList.InputHitTest(pos) as DependencyObject);
-        int insertAt = target != null ? _all.IndexOf(target) : _all.Count;
-        await AddPathsToLibraryAsync(paths, insertAt);
-    }
+    // 拖放檔案/資料夾：已搬去 FileDrop.cs 統一喺視窗 Preview 階段
+    // 處理（舊版 window DragOver/Drop 俾 TrackList 嘅 DragOver 拒絕，
+    // 拖去主清單冇反應）。
 
     // ---------- 設定分類 UI ----------
     private CheckBox SettingCheck(string key, string label, bool def = false)
@@ -206,7 +192,6 @@ public partial class MainWindow
             Width = size, Height = size, Padding = new Thickness(0),
             Margin = new Thickness(0, 0, 8, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            ToolTip = "回復預設值",
         };
         b.SetResourceReference(Button.BackgroundProperty, "InputBrush");
         b.SetResourceReference(Button.ForegroundProperty, "SubBrush");
@@ -291,6 +276,51 @@ public partial class MainWindow
         return panel;
     }
 
+    // 下拉選擇設定：固定選項唔好用自由文字框（打錯字就靜默無效，
+    // 窗口材質之前就係咁）。存檔值係 options 嘅 Value，顯示 Text；
+    // 舊存檔值對唔上任何選項（例如打錯字）就揀返第一項顯示，
+    // 用戶一揀即寫返正確值。SelectionChanged 經 AppSettings.Changed
+    // watcher 即時套用，唔使重開。
+    private StackPanel SettingCombo(string key, string label,
+        (string Value, string Text)[] options, string? note = null)
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
+        var caption = new TextBlock
+        {
+            Text = label, FontSize = 13.5, Margin = new Thickness(0, 0, 0, 6),
+        };
+        caption.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
+        panel.Children.Add(caption);
+        var box = new ComboBox { FontSize = 13.5, MinHeight = 38 };
+        foreach (var (value, text) in options)
+            box.Items.Add(new ComboBoxItem { Content = text, Tag = value });
+        string current = (AppSettings.Get(key) ?? "").Trim()
+            .ToLowerInvariant();
+        int selected = Array.FindIndex(options,
+            o => o.Value == current);
+        box.SelectedIndex = selected >= 0 ? selected : 0;
+        box.SelectionChanged += (_, _) =>
+        {
+            if (box.SelectedItem is ComboBoxItem item
+                && item.Tag is string value)
+                AppSettings.Set(key, value);
+        };
+        panel.Children.Add(box);
+        if (!string.IsNullOrEmpty(note))
+        {
+            var hint = new TextBlock
+            {
+                Text = note, FontSize = 12,
+                Margin = new Thickness(0, 6, 0, 0),
+                TextWrapping = TextWrapping.Wrap,
+            };
+            hint.SetResourceReference(
+                TextBlock.ForegroundProperty, "MutedBrush");
+            panel.Children.Add(hint);
+        }
+        return panel;
+    }
+
     private Button SettingButton(string label, Action act)
     {
         var b = new Button
@@ -306,6 +336,43 @@ public partial class MainWindow
         b.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
         b.Click += (_, _) => act();
         return b;
+    }
+
+    // 程式圖標選擇（預設 default／自訂）：生效嗰個主色底標示。
+    private Button? _defaultAppIconButton;
+    private Button? _customAppIconButton;
+
+    private void RefreshAppIconChoice()
+    {
+        string path = (AppSettings.Get("appIcon")
+            ?? AppSettings.Get("customIcon")
+            ?? AppSettings.Get("iconPath") ?? "").Trim();
+        bool custom = path.Length > 0;
+        void Style(Button? b, bool active)
+        {
+            if (b == null) return;
+            b.SetResourceReference(Button.BackgroundProperty,
+                active ? "AccentBrush" : "InputBrush");
+            b.SetResourceReference(Button.ForegroundProperty,
+                active ? "OnAccentBrush" : "TextBrush");
+            b.SetResourceReference(Button.BorderBrushProperty,
+                active ? "AccentBrush" : "BorderBrush");
+            b.FontWeight = active
+                ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+        Style(_defaultAppIconButton, !custom);
+        Style(_customAppIconButton, custom);
+    }
+
+    private void UseDefaultAppIcon()
+    {
+        // 三個 key 一齊清，舊版相容 key 唔會令自訂圖標翻生。
+        AppSettings.Set("appIcon", "");
+        AppSettings.Set("customIcon", "");
+        AppSettings.Set("iconPath", "");
+        ApplyAppearanceSettings(); // 視窗＋捷徑即時還原預設
+        RefreshAppIconChoice();
+        StatusText.Text = "程式圖標已還原預設（桌面同開始捷徑即時更新）";
     }
 
     // 設定分類：頂部橫排膠囊，撳邊個只顯示邊個卡（照預覽）。
@@ -350,6 +417,7 @@ public partial class MainWindow
         SettingsScrollViewer.ScrollToTop();
         var activePanel = panels.FirstOrDefault(p => p.Key == cat).Panel;
         if (activePanel != null) AnimateSettingsCategory(activePanel);
+        if (cat == "discord") RefreshDiscordPreview();
     }
 
     private void StyleSettingCombos(DependencyObject root)
@@ -448,18 +516,37 @@ public partial class MainWindow
         var cacheSize = new TextBlock
         {
             FontSize = 12.5, Margin = new Thickness(0, 8, 0, 0),
-            Text = $"歌詞快取大小：{LyricsCacheSizeText()}",
+            Text = "歌詞快取大小：計算中…",
         };
         cacheSize.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
         lyrics.Children.Add(cacheSize);
+        _lyricsCacheSizeText = cacheSize;
+        RefreshLyricsCacheSizeAsync(); // 背景掃，唔卡啟動/轉 UI
 
         // 外觀（主題掣＋介面版本喺 XAML 卡入面，喺呢啲之前）
         var bgRow = new WrapPanel();
         bgRow.Children.Add(SettingButton("自訂背景圖片（ui_V1）…", PickBackgroundImage));
         bgRow.Children.Add(SettingButton("清除背景圖片", () =>
         { AppSettings.Set("bgImage", ""); ApplyAppearanceSettings(); }));
-        bgRow.Children.Add(SettingButton("自訂程式圖標…", PickAppIcon));
         appearance.Children.Add(bgRow);
+        // 程式圖標二揀一：預設（default）／自訂，邊個生效緊
+        // 用主色底標示；揀預設即時還原視窗＋桌面/開始捷徑。
+        var iconRow = new WrapPanel();
+        var iconLabel = new TextBlock
+        {
+            Text = "程式圖標", FontSize = 13.5,
+            Margin = new Thickness(0, 12, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        iconLabel.SetResourceReference(
+            TextBlock.ForegroundProperty, "TextBrush");
+        iconRow.Children.Add(iconLabel);
+        _defaultAppIconButton = SettingButton("預設圖標", UseDefaultAppIcon);
+        _customAppIconButton = SettingButton("自訂圖標…", PickAppIcon);
+        iconRow.Children.Add(_defaultAppIconButton);
+        iconRow.Children.Add(_customAppIconButton);
+        appearance.Children.Add(iconRow);
+        RefreshAppIconChoice();
         appearance.Children.Add(SettingText("bgColor", "背景純色（ui_V1，#RRGGBB，留空跟主題）"));
         appearance.Children.Add(SettingSlider("bgDarkness", "背景暗度（自訂背景圖片）", 0, 100, 40, "%"));
         appearance.Children.Add(SettingSlider("bgBlur", "背景模糊（自訂背景圖片）", 0, 60, 24, "px"));
@@ -471,7 +558,20 @@ public partial class MainWindow
         appearance.Children.Add(SettingCheck("coverRotate", "封面旋轉"));
         appearance.Children.Add(SettingCheck("searchCentered", "搜尋欄置中"));
         appearance.Children.Add(SettingText("uiFont", "字體（留空跟預設，ui_V2 不變）", "", ApplyFontFamily));
-        appearance.Children.Add(SettingText("windowMaterial", "窗口材質（none／mica／acrylic）", "none"));
+        appearance.Children.Add(SettingCombo("windowMaterial",
+            "窗口材質（ui_V1）",
+            new[]
+            {
+                ("none", "無（跟主題背景）"),
+                ("mica", "Mica（Windows 11）"),
+                ("mica-alt", "Mica Alt（Windows 11）"),
+                ("acrylic", "Acrylic"),
+            },
+            note: "優先次序：自訂背景圖片／純色優先於窗口材質；"
+                + "有自訂背景時材質暫時不顯示，清除背景即自動顯示。"
+                + "磨砂玻璃只影響面板透明度，可與材質同時開。"
+                + "Mica 需要 Windows 11，Acrylic 需要 Windows 10 1803 或以上，"
+                + "不支援時自動還原主題背景。ui_V2 保留 XP 外觀，不顯示材質。"));
 
         // 音訊（輸出裝置/無縫/正常化/淡入淡出/EQ 滑桿喺 XAML 卡入面）
         audio.Children.Add(SettingSlider("reverbMix", "混響", 0, 100, 0, "%"));
@@ -484,24 +584,16 @@ public partial class MainWindow
         }
         audio.Children.Add(eqRow);
 
-        // Discord 細節（Rich Presence 三開關喺 XAML 卡入面）
-        discord.Children.Add(SettingText("discordStatusText", "狀態文本"));
-        discord.Children.Add(SettingText("discordLine1", "第一行內容（{title}／{artist}／{album}）", "{title}"));
-        discord.Children.Add(SettingText("discordLine2", "第二行內容", "{artist}"));
-        discord.Children.Add(SettingText("discordLine3", "第三行內容", "{album}"));
-        discord.Children.Add(SettingText("discordAppName", "應用程式名稱"));
-        discord.Children.Add(SettingCheck("discordHideDetails", "隱藏詳細信息"));
-        discord.Children.Add(SettingCheck("discordShowTime", "顯示時間", def: true));
-        discord.Children.Add(SettingText("discordClientId", "自訂 Client ID（留空用內置）"));
-        discord.Children.Add(SettingText("discordAssetKey", "圖片 Asset Key"));
-        discord.Children.Add(SettingText("discordBadge",
-            "徽章（none／app／playing，或 Asset Key）", "none"));
+        // Discord 細節照舊版（預覽/狀態/三行/徽章/時間/ID/Key），
+        // 連接狀態/連接掣/複製狀態唔要。
+        BuildDiscordSettings(discord);
 
         // 效能
-        performance.Children.Add(SettingCheck("animations", "界面動畫", def: true));
+        performance.Children.Add(SettingCheck("animations",
+            "界面動畫（頻譜與視覺效果不受影響）", def: true));
         performance.Children.Add(SettingSlider("animSpeed", "動畫速度", 0.5, 2.0, 1.0, "×"));
         performance.Children.Add(SettingCheck("smoothScroll", "平滑捲動", def: true));
-        performance.Children.Add(SettingSlider("uiScale", "介面字體縮放", 0.8, 1.4, 1.0, "×"));
+        performance.Children.Add(SettingSlider("uiScale", "介面縮放（全介面，含迷你播放器）", 0.8, 1.4, 1.0, "×"));
 
         // 診斷卡內容全喺 XAML（PerfDiagText＋重置掣），冇動態項。
 

@@ -188,7 +188,7 @@ public static class OnlineLyrics
             return false;
         }
         ctx.Log($"{step}「{trackName}」{(artistName.Length > 0 ? " / " + artistName : "")}{(durationGate ? "（時長把關±5s）" : "")}：{results.Count} 個候選");
-        return ApplyBest(ctx, results, durationGate);
+        return ApplyBest(ctx, results, durationGate, trackName);
     }
 
     private static List<LrclibResult> ParseLrclibResults(string json)
@@ -220,9 +220,11 @@ public static class OnlineLyrics
             ? v.GetString() ?? "" : "";
 
     // 揀到最佳候選之後嘅處置：即用 / 延後做後備 / 繼續搵更好版本。
-    private static bool ApplyBest(SearchContext ctx, List<LrclibResult> results, bool durationGate)
+    private static bool ApplyBest(SearchContext ctx, List<LrclibResult> results,
+        bool durationGate, string queryTitle)
     {
-        var best = PickBestLyricResult(ctx, results, durationGate, out bool ambiguous);
+        var best = PickBestLyricResult(ctx, results, durationGate,
+            queryTitle, out bool ambiguous);
         if (ambiguous) ctx.AmbiguousTitle = true;
         if (best == null)
         {
@@ -240,8 +242,8 @@ public static class OnlineLyrics
         // 搵到歌手對得上嘅先用，冇先用返呢個後備。
         if (best.PoorMatch && !best.FullRomaji)
         {
-            if (best.SyncedLyrics.Length > 0) ctx.DeferSynced(best.SyncedLyrics, "LRCLIB 在線歌詞", best.DurationDiff);
-            else ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞");
+            if (best.SyncedLyrics.Length > 0) ctx.DeferSynced(best.SyncedLyrics, "LRCLIB 在線歌詞", best.DurationDiff, best.Score);
+            else ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞", best.Score);
             ctx.Log("  → 配對欠佳，延後做後備，繼續搵");
             return false;
         }
@@ -249,7 +251,7 @@ public static class OnlineLyrics
         {
             if (best.FullRomaji)
             {
-                ctx.DeferRomaji(best.SyncedLyrics, "LRCLIB 在線歌詞");
+                ctx.DeferRomaji(best.SyncedLyrics, "LRCLIB 在線歌詞", best.Score);
                 ctx.Log("  → 完整拼音版，延後做最後後備，繼續搵原文版");
                 return false;
             }
@@ -257,15 +259,15 @@ public static class OnlineLyrics
                 || (best.Coverage is double cov && cov < 0.7);
             if (badVersion)
             {
-                ctx.DeferSynced(best.SyncedLyrics, "LRCLIB 在線歌詞", best.DurationDiff);
-                if (best.PlainLyrics.Length > 0) ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞");
+                ctx.DeferSynced(best.SyncedLyrics, "LRCLIB 在線歌詞", best.DurationDiff, best.Score);
+                if (best.PlainLyrics.Length > 0) ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞", best.Score);
                 ctx.Log("  → 同步版版本可疑（時長差>18s 或覆蓋<70%），延後做後備，繼續搵");
                 return false;
             }
             return ctx.Accept(best.SyncedLyrics, "LRCLIB 在線歌詞");
         }
         // 純文字唔即停：延後，行晒條鏈搵同步版。
-        ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞");
+        ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞", best.Score);
         ctx.Log("  → 純文字，延後做後備，繼續搵同步版");
         return false;
     }
@@ -306,7 +308,7 @@ public static class OnlineLyrics
         bool synced = ParseLrcTimes(text).Count >= 2;
         if (synced && IsFullRomajiLyrics(ctx, text))
         {
-            ctx.DeferRomaji(text, "lrc.cx 在線歌詞");
+            ctx.DeferRomaji(text, "lrc.cx 在線歌詞", 10);
             ctx.Log("lrc.cx：完整拼音版，延後做最後後備，去 lyrics.ovh");
             return false;
         }
@@ -316,7 +318,7 @@ public static class OnlineLyrics
             return ctx.Accept(text, "lrc.cx 在線歌詞");
         }
         // 純文字延後：繼續行完條鏈，最後冇同步版先用返。
-        ctx.DeferPlain(text, "lrc.cx 在線歌詞");
+        ctx.DeferPlain(text, "lrc.cx 在線歌詞", 10);
         ctx.Log("lrc.cx：純文字，延後做後備，去 lyrics.ovh");
         return false;
     }
@@ -340,7 +342,7 @@ public static class OnlineLyrics
                 ? GetJsonString(doc.RootElement, "lyrics") : "";
             if (lyrics.Length > 0 && !LyricLanguageMismatch(ctx, lyrics))
             {
-                ctx.DeferPlain(lyrics, "lyrics.ovh 在線歌詞（純文字）");
+                ctx.DeferPlain(lyrics, "lyrics.ovh 在線歌詞（純文字）", 0);
                 ctx.Log($"lyrics.ovh「{qTitle}」/「{qArtist}」：純文字入後備池");
             }
             else
@@ -399,9 +401,11 @@ public static class OnlineLyrics
         public string? AcceptedText { get; private set; }
         public string AcceptedSource { get; private set; } = "";
 
-        private (string Text, string Source, double? Dd)? _deferredSynced;
-        private (string Text, string Source)? _deferredPlain;
-        private (string Text, string Source)? _deferredRomaji;
+        // 延後後備按質素（候選分數）升級，唔係先到先得：早期步
+        // 嘅配對欠佳/錯版本後備，唔好擋住之後步搵到嘅精確版。
+        private (string Text, string Source, double? Dd, double Quality)? _deferredSynced;
+        private (string Text, string Source, double Quality)? _deferredPlain;
+        private (string Text, string Source, double Quality)? _deferredRomaji;
         private readonly List<string> _log = new();
 
         public void Log(string line) => _log.Add(line);
@@ -423,26 +427,33 @@ public static class OnlineLyrics
             return true;
         }
 
-        public void DeferPlain(string text, string source)
+        public void DeferPlain(string text, string source, double quality = 0)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             // 純文字完整拼音版同同步拼音版一樣排最後。
-            if (IsFullRomajiLyrics(this, text)) { DeferRomaji(text, source); return; }
-            _deferredPlain ??= (text, source);
+            if (IsFullRomajiLyrics(this, text)) { DeferRomaji(text, source, quality); return; }
+            if (_deferredPlain == null || quality > _deferredPlain.Value.Quality)
+                _deferredPlain = (text, source, quality);
         }
 
-        public void DeferSynced(string text, string source, double? dd)
+        public void DeferSynced(string text, string source, double? dd,
+            double quality = 0)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             if (_deferredSynced == null
-                || (dd != null && (_deferredSynced.Value.Dd == null || dd < _deferredSynced.Value.Dd)))
-                _deferredSynced = (text, source, dd);
+                || quality > _deferredSynced.Value.Quality
+                || (quality == _deferredSynced.Value.Quality
+                    && dd != null
+                    && (_deferredSynced.Value.Dd == null
+                        || dd < _deferredSynced.Value.Dd)))
+                _deferredSynced = (text, source, dd, quality);
         }
 
-        public void DeferRomaji(string text, string source)
+        public void DeferRomaji(string text, string source, double quality = 0)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
-            _deferredRomaji ??= (text, source);
+            if (_deferredRomaji == null || quality > _deferredRomaji.Value.Quality)
+                _deferredRomaji = (text, source, quality);
         }
 
         public void FinishWithDeferred()
@@ -475,7 +486,8 @@ public static class OnlineLyrics
     // ---------- 候選揀選（歌手/專輯/歌名/時長/語言一齊評分，唔淨靠歌名） ----------
 
     private static LrclibResult? PickBestLyricResult(
-        SearchContext ctx, List<LrclibResult> results, bool durationGate, out bool ambiguousTitle)
+        SearchContext ctx, List<LrclibResult> results, bool durationGate,
+        string queryTitle, out bool ambiguousTitle)
     {
         string title = ctx.Title, artist = ctx.Artist;
         double duration = ctx.Duration;
@@ -495,7 +507,10 @@ public static class OnlineLyrics
         foreach (var x in results)
         {
             if (x.Instrumental || (x.SyncedLyrics.Length == 0 && x.PlainLyrics.Length == 0)) continue;
-            if (TitleMatchState(ctx, title, x.TrackName) == "mismatch") continue;
+            // 查詢歌名（拼音/清潔/剝括號版）都要入配對：候選名對上
+            // 查詢版但對唔上原歌名嗰陣，舊版一律 mismatch 拒絕，
+            // 拼音步等於白查。
+            if (TitleMatchState(ctx, queryTitle, x.TrackName) == "mismatch") continue;
             if (durationGate && duration > 0 && x.Duration > 0 && Math.Abs(x.Duration - duration) > 5) continue;
             string an = NormMatchName(x.ArtistName);
             if (an.Length > 0) distinctArtists.Add(an);
@@ -517,7 +532,7 @@ public static class OnlineLyrics
 
             string artistState = NameMatchState(artist, x.ArtistName);
             string albumState = AlbumMatchState(ctx.Track.Album, x.AlbumName);
-            string titleState = TitleMatchState(ctx, title, x.TrackName);
+            string titleState = TitleMatchState(ctx, queryTitle, x.TrackName);
             double? ddEarly = duration > 0 && x.Duration > 0 ? Math.Abs(x.Duration - duration) : null;
             if (titleState == "mismatch" && artistState != "match") continue;
             if (artistState == "mismatch")

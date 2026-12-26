@@ -131,26 +131,32 @@ public partial class MainWindow
             BlurRadius = radius,
             ShadowDepth = 0,
             Opacity = 1,
-            RenderingBias = RenderingBias.Quality,
+            RenderingBias = RenderingBias.Performance,
         };
         tb.Foreground = new SolidColorBrush(spec.Color);
         tb.Effect = effect;
         // 預覽行淡完還原靜態光暈（舊版預覽唔會變到冇光）；
         // 歌詞行淡完歸零，唔常駐。
         tb.Opacity = settle ? alpha : 0;
+        // 淡出時長經 Motion：熄咗界面動畫唔閃光暈（預覽保留靜態），
+        // animSpeed 跟倍率。舊版固定 spec.Seconds 唔理設定。
+        double fadeMs = Motion.DurationMs(spec.Seconds * 1000);
+        if (fadeMs <= 0)
+        {
+            tb.Opacity = settle ? alpha : 0;
+            if (!settle) tb.Effect = null;
+            return;
+        }
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         var fade = new DoubleAnimation(alpha, 0,
-            new Duration(TimeSpan.FromSeconds(spec.Seconds)))
+            new Duration(TimeSpan.FromMilliseconds(fadeMs)))
         {
             EasingFunction = ease,
             FillBehavior = FillBehavior.Stop,
         };
-        var shrink = new DoubleAnimation(radius, 0,
-            new Duration(TimeSpan.FromSeconds(spec.Seconds)))
-        {
-            EasingFunction = ease,
-            FillBehavior = FillBehavior.Stop,
-        };
+        // 只動畫 Opacity、BlurRadius 固定：舊版連半徑一齊動畫，
+        // 連續約 2 秒逐幀重新 blur 光柵化，每唱一行 burst 一次。
+        // 視覺幾乎一樣（光暈淡出），唔再逐幀重 blur。
         fade.Completed += (_, _) =>
         {
             if (settle)
@@ -165,7 +171,6 @@ public partial class MainWindow
             }
         };
         tb.BeginAnimation(UIElement.OpacityProperty, fade);
-        effect.BeginAnimation(DropShadowEffect.BlurRadiusProperty, shrink);
     }
 
     private static T? FindNamed<T>(DependencyObject root, string name)

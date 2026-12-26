@@ -114,6 +114,12 @@ public sealed record ScanOptions
 {
     /// <summary>CUE 拆分總開關（熄咗成個檔一首，拖入 .cue 只加原檔）。</summary>
     public bool CueEnabled { get; init; } = true;
+    /// <summary>Refresh 用：舊整檔自動拆分曲。熄咗嗰陣 Refresh 只更新
+    /// 整檔標籤唔拆，已有分曲照更新邊界/收合。</summary>
+    public bool CueAutoSplitOld { get; init; } = true;
+    /// <summary>Refresh 完成存唔存 library.json。MainWindow 自己存
+    /// library-extra.json 嗰陣熄咗，唔好多寫一份冇人讀嘅檔。</summary>
+    public bool SaveStore { get; init; } = true;
     public bool Recursive { get; init; } = true;
     /// <summary>資料夾遞迴深度上限，免誤掃成個磁碟機。</summary>
     public int MaxDepth { get; init; } = 8;
@@ -697,7 +703,8 @@ public static class LibraryMgmt
     }
 
     private static string StripSongPathMarker(string text)
-        => Regex.Replace(text, @"\[x-song-path:[^\]]*\]\r?\n?", "");
+        => Regex.Replace(text,
+            @"\[(x-song-path|x-online-cache):[^\]]*\]\r?\n?", "");
 
     // 內嵌 CUE：FLAC/Vorbis/Opus 嘅 CUESHEET 欄、ID3 TXXX 描述
     // CUESHEET、MP4 ©cue。內容要有 TRACK 先算數，免同名普通文字欄誤觸發。
@@ -838,6 +845,12 @@ public static class LibraryMgmt
         text = text.TrimStart('\uFEFF');
         var sections = new List<CueSectionBuilder>();
         string? albumTitle = null, albumPerformer = null;
+        // 目前分曲只認最後一段 FILE 入面嘅 TRACK：FILE 之後、TRACK
+        // 之前嘅 TITLE/PERFORMER 係專輯資料，唔可以寫入上一段
+        // 最後一首歌（段界要分清楚）。
+        CueTrackBuilder? CurrentTrack() =>
+            sections.Count > 0 && sections[^1].Tracks.Count > 0
+                ? sections[^1].Tracks[^1] : null;
         foreach (string raw in text.Split('\n'))
         {
             string line = raw.Trim();
@@ -912,7 +925,7 @@ public static class LibraryMgmt
                 case "TITLE":
                 {
                     string v = CueUnquote(rest);
-                    var track = sections.LastOrDefault()?.Tracks.LastOrDefault();
+                    var track = CurrentTrack();
                     if (track != null) track.Title = v;
                     else if (sections.Count > 0)
                     {
@@ -925,7 +938,7 @@ public static class LibraryMgmt
                 case "PERFORMER":
                 {
                     string v = CueUnquote(rest);
-                    var track = sections.LastOrDefault()?.Tracks.LastOrDefault();
+                    var track = CurrentTrack();
                     if (track != null) track.Performer = v;
                     else if (sections.Count > 0)
                     {
@@ -951,7 +964,7 @@ public static class LibraryMgmt
                         // 每段一條就係已分好檔案，唔拆。
                         sections[^1].Index01Count++;
                     }
-                    var track = sections.LastOrDefault()?.Tracks.LastOrDefault();
+                    var track = CurrentTrack();
                     if (track != null && secs.HasValue)
                     {
                         if (idx == 0) track.PregapSecs = secs;
@@ -965,7 +978,7 @@ public static class LibraryMgmt
                 }
                 case "PREGAP":
                 {
-                    var track = sections.LastOrDefault()?.Tracks.LastOrDefault();
+                    var track = CurrentTrack();
                     string first = rest.Split(new[] { ' ', '\t' },
                         StringSplitOptions.RemoveEmptyEntries)
                         .FirstOrDefault() ?? "";
@@ -1007,7 +1020,13 @@ public static class LibraryMgmt
     public static bool IsCueSectionSplittable(CueSectionInfo section)
     {
         var included = CueIncludedTracks(section);
-        return included.Count >= 2
+        // INDEX 01 要嚴格遞增：唔遞增（寫錯/亂序）拆出嚟時長同
+        // 邊界全部錯，唔確定就唔拆，成個檔一首。
+        bool increasing = true;
+        for (int i = 1; i < included.Count; i++)
+            if (included[i].StartSecs <= included[i - 1].StartSecs)
+                increasing = false;
+        return included.Count >= 2 && increasing
                && included.Select(t => t.No).Distinct().Count() == included.Count;
     }
 
@@ -1020,6 +1039,10 @@ public static class LibraryMgmt
     {
         double total = baseTrack.DurationSecs;
         var included = CueIncludedTracks(section);
+        // 防禦：starts 唔遞增唔展開（時長會變成去到檔尾嘅假長度）
+        for (int i = 1; i < included.Count; i++)
+            if (included[i].StartSecs <= included[i - 1].StartSecs)
+                return new List<LibTrack> { baseTrack };
         var result = new List<LibTrack>();
         for (int i = 0; i < included.Count; i++)
         {
@@ -1320,6 +1343,10 @@ public static class LibraryMgmt
         Reindex();
         // 取代成個檔嗰陣，後續分曲要順住插喺原位後面，唔好散去庫尾。
         var nextInsertByReal = new Dictionary<string, int>(StringComparer.Ordinal);
+        // 整檔俾分曲取代：釘選搬去全部分曲，清單/讚好整檔引用
+        // 最後展開做分曲，唔好淨係第一首有封面、引用變幽靈。
+        var replacedWholeByReal = new Dictionary<string, (string Path, string? Pinned)>(
+            StringComparer.Ordinal);
         foreach (var track in scanned)
         {
             string key = NormalizePathKey(track.Path);
@@ -1342,6 +1369,7 @@ public static class LibraryMgmt
                 data.Tracks[wholeIdx] = sub;
                 added.Add(sub);
                 replaced++;
+                replacedWholeByReal[realKey] = (whole.Path, whole.PinnedCover);
                 nextInsertByReal[realKey] = wholeIdx + 1;
                 Reindex();
                 continue;
@@ -1351,18 +1379,38 @@ public static class LibraryMgmt
                 skipped++; // 已有分曲，成個檔唔再加入
                 continue;
             }
+            var toAdd = track;
+            if (track.IsCueTrack
+                && replacedWholeByReal.TryGetValue(realKey, out var replacedWhole)
+                && string.IsNullOrEmpty(track.PinnedCover)
+                && !string.IsNullOrEmpty(replacedWhole.Pinned))
+                toAdd = track with { PinnedCover = replacedWhole.Pinned };
             if (track.IsCueTrack
                 && nextInsertByReal.TryGetValue(realKey, out int insertAt))
             {
-                data.Tracks.Insert(Math.Min(insertAt, data.Tracks.Count), track);
+                data.Tracks.Insert(Math.Min(insertAt, data.Tracks.Count), toAdd);
                 nextInsertByReal[realKey] = insertAt + 1;
             }
             else
             {
-                data.Tracks.Add(track);
+                data.Tracks.Add(toAdd);
             }
-            added.Add(track);
+            added.Add(toAdd);
             Reindex();
+        }
+        if (replacedWholeByReal.Count > 0)
+        {
+            var remap = new Dictionary<string, List<string>>(
+                StringComparer.Ordinal);
+            foreach (var (realKey, whole) in replacedWholeByReal)
+            {
+                var subs = data.Tracks
+                    .Where(t => t.IsCueTrack && RealKeyOf(t.Path) == realKey)
+                    .Select(t => t.Path).ToList();
+                if (subs.Count > 0)
+                    remap[NormalizePathKey(whole.Path)] = subs;
+            }
+            ApplyRemap(data, remap);
         }
         return (added, skipped, replaced);
     }
@@ -1491,7 +1539,13 @@ public static class LibraryMgmt
                 continue;
             }
 
-            var read = ReadAudioFile(realPath, options, cache);
+            // 舊整檔唔自動拆嗰陣讀整檔標籤就夠，唔好展開成分曲
+            var groupOptions = options.CueEnabled
+                && !options.CueAutoSplitOld
+                && !group.Any(t => t.IsCueTrack)
+                ? options with { CueEnabled = false }
+                : options;
+            var read = ReadAudioFile(realPath, groupOptions, cache);
             if (!read.TagReadOk)
             {
                 // 檔案喺度但標籤讀唔到：保留舊資料，淨係清走 missing。
@@ -1574,7 +1628,7 @@ public static class LibraryMgmt
         data.Tracks.Clear();
         data.Tracks.AddRange(newTracks);
         ApplyRemap(data, remap);
-        Save(data);
+        if (options.SaveStore) Save(data);
         return new RefreshResult(
             new List<LibTrack>(newTracks), updated, missing,
             addedCount, removedCount);

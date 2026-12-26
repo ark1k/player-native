@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 
@@ -47,41 +48,43 @@ public enum WindowMaterial
 }
 
 // ---------- Discord 細節自訂設定模型 ----------
-// key 跟設定頁對齊。Discord.cs 送出時 Load 呢個模型：BuildLines 砌
-// details/state/large_text、ClientId 非空用自訂（改咗重連）、
-// AssetKey 做預設圖、HideDetails 三行唔送。AppName/Badge 冇
-// Discord activity 對應欄位（程式名後台定死），淨係存設定唔送出。
+// key 跟設定頁對齊，照舊版：狀態文本揀會員名單第一行、
+// 三行各揀歌名/歌手/專輯/無、AppName 送 activity.name、
+// Badge 送 small_image、HideDetails 只顯示「正在播放音樂」、
+// ClientId 非空用自訂（改咗重連）、AssetKey 做預設圖。
 public sealed class DiscordDetailsSettings
 {
     public bool Enabled { get; set; } = true;          // discordEnabled（預設開）
     public bool ShowWhenPaused { get; set; }            // discordShowPaused（預設關）
     public bool UploadCover { get; set; } = true;       // discordUploadCover（預設開）
-    public string StatusText { get; set; } = "";        // discordStatusText
-    public string Line1 { get; set; } = "{title}";     // discordLine1 → details
-    public string Line2 { get; set; } = "{artist}";    // discordLine2 → state
-    public string Line3 { get; set; } = "{album}";     // discordLine3 → large_text
-    public string AppName { get; set; } = "";           // discordAppName（模型保留，見下）
+    public string StatusText { get; set; } = "line1";   // discordStatusText: line1/line2/line3/app
+    public string Line1 { get; set; } = "title";       // discordLine1 → details
+    public string Line2 { get; set; } = "artist";      // discordLine2 → state
+    public string Line3 { get; set; } = "album";       // discordLine3 → large_text
+    public string AppName { get; set; } = "Music Player"; // discordAppName → activity.name
     public bool HideDetails { get; set; }               // discordHideDetails
     public bool ShowTime { get; set; } = true;          // discordShowTime（預設開）
     public string ClientId { get; set; } = "";          // discordClientId（留空用內置）
     public string AssetKey { get; set; } = "";          // discordAssetKey（留空用預設圖）
-    public string Badge { get; set; } = "";             // discordBadge（模型保留，見下）
+    public string Badge { get; set; } = "none";         // discordBadge: none/app/playing/自訂key
+    public bool ShowCover { get; set; } = true;        // discordShowCover（專輯封面，預設開）
 
     public static DiscordDetailsSettings Load() => new()
     {
         Enabled = AppSettings.Get("discordEnabled") != "0",
         ShowWhenPaused = AppSettings.Get("discordShowPaused") == "1",
         UploadCover = AppSettings.Get("discordUploadCover") != "0",
-        StatusText = AppSettings.Get("discordStatusText") ?? "",
-        Line1 = AppSettings.Get("discordLine1") ?? "{title}",
-        Line2 = AppSettings.Get("discordLine2") ?? "{artist}",
-        Line3 = AppSettings.Get("discordLine3") ?? "{album}",
-        AppName = AppSettings.Get("discordAppName") ?? "",
+        StatusText = AppSettings.Get("discordStatusText") ?? "line1",
+        Line1 = AppSettings.Get("discordLine1") ?? "title",
+        Line2 = AppSettings.Get("discordLine2") ?? "artist",
+        Line3 = AppSettings.Get("discordLine3") ?? "album",
+        AppName = AppSettings.Get("discordAppName") ?? "Music Player",
         HideDetails = AppSettings.Get("discordHideDetails") == "1",
         ShowTime = AppSettings.Get("discordShowTime") != "0",
         ClientId = AppSettings.Get("discordClientId") ?? "",
         AssetKey = AppSettings.Get("discordAssetKey") ?? "",
-        Badge = AppSettings.Get("discordBadge") ?? "",
+        Badge = AppSettings.Get("discordBadge") ?? "none",
+        ShowCover = AppSettings.Get("discordShowCover") != "0",
     };
 
     public void Save()
@@ -99,6 +102,7 @@ public sealed class DiscordDetailsSettings
         AppSettings.Set("discordClientId", ClientId.Trim());
         AppSettings.Set("discordAssetKey", AssetKey.Trim());
         AppSettings.Set("discordBadge", Badge.Trim());
+        AppSettings.Set("discordShowCover", ShowCover ? "1" : "0");
     }
 
     // 模板代入：{title} {artist} {album} {status}（播放中/已暫停）。
@@ -110,25 +114,57 @@ public sealed class DiscordDetailsSettings
             .Replace("{title}", track.Title)
             .Replace("{artist}", track.Artist)
             .Replace("{album}", track.Album)
-            // {status}：用戶填咗狀態文本就用佢，冇填用播放狀態。
-            .Replace("{status}", StatusText.Trim().Length > 0
-                ? StatusText.Trim()
-                : paused ? "已暫停" : "播放中")
+            .Replace("{status}", paused ? "已暫停" : "播放中")
             .Trim();
         if (text.Length == 0) return null;
         return text.Length <= 128 ? text : text[..127] + "…";
     }
 
-    // 砌 Discord activity 三行文字。HideDetails 開咗就三行都唔送
-    // （淨係留封面/時間）。AppName/Badge/StatusText Discord activity
-    // 冇對應欄位（程式名係 Discord 後台定死），模型存住但唔會送出。
+    // 舊版專輯名尾技術後綴（[48-24]/(FLAC) 等）唔顯示喺卡片。
+    public static string CleanAlbum(string? name)
+    {
+        string outText = (name ?? "").Trim();
+        var tech = new System.Text.RegularExpressions.Regex(
+            @"^([\d\s\-_/.:xX]+|.*(khz|bit|flac|wav|mp3|aac|alac|dsd|hi-?res|lossless).*)$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        for (int i = 0; i < 3; i++)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(outText,
+                @"^(.*?)\s*[\[\(【]([^\[\]\(\)【】]{1,40})[\]\)】]\s*$");
+            if (!m.Success || m.Groups[1].Value.Trim().Length == 0
+                || !tech.IsMatch(m.Groups[2].Value.Trim())) break;
+            outText = m.Groups[1].Value.Trim();
+        }
+        return outText;
+    }
+
+    private string? FieldLine(string? value, Track track, bool paused)
+    {
+        string v = (value ?? "").Trim();
+        string? text = v switch
+        {
+            "title" => track.Title,
+            "artist" => track.Artist.Length > 0 ? track.Artist : "未知歌手",
+            "album" => CleanAlbum(track.Album),
+            "none" or "" => null,
+            // 舊原生版自訂模板（{title} 等）照樣代入送出。
+            _ => FormatLine(v, track, paused),
+        };
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        text = text.Trim();
+        return text.Length <= 128 ? text : text[..127] + "…";
+    }
+
+    // 砌 Discord activity 三行。HideDetails 照舊版：details 只顯示
+    // 「正在播放音樂」，state/large_text/封面/時間全部唔送。
     public (string? Details, string? State, string? LargeText) BuildLines(
         Track? track, bool paused)
     {
-        if (HideDetails || track == null) return (null, null, null);
-        return (FormatLine(Line1, track, paused),
-                FormatLine(Line2, track, paused),
-                FormatLine(Line3, track, paused));
+        if (track == null) return (null, null, null);
+        if (HideDetails) return ("正在播放音樂", null, null);
+        return (FieldLine(Line1, track, paused),
+                FieldLine(Line2, track, paused),
+                FieldLine(Line3, track, paused));
     }
 
     // 設定合理性檢查，回傳問題清單（空 = 冇問題），俾設定頁顯示。
@@ -142,9 +178,9 @@ public sealed class DiscordDetailsSettings
         if (asset.Length > 0 && asset.Any(char.IsWhiteSpace))
             problems.Add("圖片 Asset Key 唔應該有空格。");
         if (!HideDetails
-            && string.IsNullOrWhiteSpace(Line1)
-            && string.IsNullOrWhiteSpace(Line2)
-            && string.IsNullOrWhiteSpace(Line3))
+            && Line1.Trim() is "" or "none"
+            && Line2.Trim() is "" or "none"
+            && Line3.Trim() is "" or "none")
             problems.Add("三行內容都係空，Discord 只會顯示封面。");
         return problems;
     }
@@ -428,6 +464,19 @@ public static class Appearance
     // ---------- 背景 ----------
     private static string _bgCacheKey = "";
     private static BitmapImage? _bgCache;
+    private static readonly object _bgCacheLock = new();
+
+    public static bool IsBackgroundImageCached(AppearanceSettings settings)
+    {
+        string path = settings.BackgroundImagePath.Trim();
+        if (path.Length == 0 || !File.Exists(path)) return true;
+        try
+        {
+            string key = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
+            lock (_bgCacheLock) return _bgCache != null && _bgCacheKey == key;
+        }
+        catch { return true; }
+    }
 
     // 載入背景圖（凍結、解碼寬上限 2560 慳記憶體、按路徑+修改時間快取）。
     // 讀唔到回 null 並寫 LastError。
@@ -442,7 +491,14 @@ public static class Appearance
         try
         {
             string key = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
-            if (_bgCache != null && _bgCacheKey == key) return _bgCache;
+            lock (_bgCacheLock)
+            {
+                if (_bgCache != null && _bgCacheKey == key) return _bgCache;
+            }
+            // UI 線程唔同步解大圖（啟動/改外觀 lag 來源）：回 null，
+            // 呼叫方背景解完再套用。背景線程先真解碼入快取。
+            if (Application.Current?.Dispatcher.CheckAccess() == true)
+                return null;
             var bmp = new BitmapImage();
             bmp.BeginInit();
             bmp.UriSource = new Uri(path, UriKind.Absolute);
@@ -450,8 +506,11 @@ public static class Appearance
             bmp.CacheOption = BitmapCacheOption.OnLoad;
             bmp.EndInit();
             bmp.Freeze();
-            _bgCache = bmp;
-            _bgCacheKey = key;
+            lock (_bgCacheLock)
+            {
+                _bgCache = bmp;
+                _bgCacheKey = key;
+            }
             LastError = "";
             return bmp;
         }
@@ -464,8 +523,11 @@ public static class Appearance
 
     public static void ClearBackgroundImageCache()
     {
-        _bgCache = null;
-        _bgCacheKey = "";
+        lock (_bgCacheLock)
+        {
+            _bgCache = null;
+            _bgCacheKey = "";
+        }
     }
 
     // 簡單版背景 brush（俾 window.Background 直接用）。
@@ -527,15 +589,46 @@ public static class Appearance
             if (img != null)
             {
                 double blur = settings.BackgroundBlur;
+                bool animated = AppSettings.Get("animatedBg") != "0"
+                    && Motion.Enabled;
                 var image = new Image
                 {
                     Source = img,
                     Stretch = ToStretch(settings.Fit),
-                    // 模糊會令邊緣變淡，放大少少遮住淡邊。
-                    Margin = blur > 0
-                        ? new Thickness(-blur * 1.2)
-                        : new Thickness(0),
+                    // 模糊會令邊緣變淡，放大少少遮住淡邊；動態背景
+                    // 慢速推近/平移都要預留邊，唔好露出底色。
+                    Margin = new Thickness(
+                        -(blur * 1.2 + (animated ? 28 : 0))),
+                    RenderTransformOrigin = new Point(0.5, 0.5),
                 };
+                if (animated)
+                {
+                    // 舊版動態背景：背景圖慢慢推近加輕微平移，來回唔跳。
+                    // 設定「動態背景」可開關；只郁 transform，唔重排。
+                    var scale = new ScaleTransform(1.04, 1.04);
+                    var move = new TranslateTransform(-10, -6);
+                    image.RenderTransform = new TransformGroup
+                    { Children = new TransformCollection { scale, move } };
+                    var ease = new SineEase
+                    { EasingMode = EasingMode.EaseInOut };
+                    double secs = 34 / Motion.Speed;
+                    void Drift(DependencyProperty prop, double from, double to,
+                        DependencyObject target)
+                    {
+                        var a = new DoubleAnimation(from, to,
+                            TimeSpan.FromSeconds(secs))
+                        {
+                            AutoReverse = true,
+                            RepeatBehavior = RepeatBehavior.Forever,
+                            EasingFunction = ease,
+                        };
+                        target.BeginAnimation(prop, a);
+                    }
+                    Drift(ScaleTransform.ScaleXProperty, 1.04, 1.12, scale);
+                    Drift(ScaleTransform.ScaleYProperty, 1.04, 1.12, scale);
+                    Drift(TranslateTransform.XProperty, -10, 10, move);
+                    Drift(TranslateTransform.YProperty, -6, 8, move);
+                }
                 if (blur > 0)
                 {
                     image.Effect = new BlurEffect
@@ -910,15 +1003,33 @@ public static class Appearance
         public int SizeOfData;
     }
 
+    // 最近一次 ApplyWindowMaterial 係咪真係啟用咗 backdrop
+    // （唔支援/失敗/關閉都係 false）。面板半透明同背景層透明
+    // 要跟呢個，唔好淨睇設定值——Win10 揀 Mica 唔支援嗰陣
+    // 如果照樣全透明，透出嚟嘅唔係材質而係穿窿黑底。
+    public static bool MaterialActive { get; private set; }
+
     // 套窗口材質。視窗未建立 hwnd 會延到 SourceInitialized 先套，
     // 嗰陣都回 true。唔支援嘅材質（例如 Win10 揀 Mica）回 false
     // 並寫 LastError，唔會改壞視窗。材質開咗會將 window.Background
     // 設透明（唔係 WPF 不透明底色會遮晒 backdrop）；關返嗰陣如果
     // 背景仲係透明就還原跟主題 BaseBrush。
-    // 注意：有不透明背景層/面板遮住嘅部分一樣透唔到材質。
+    // 關鍵根源：WindowChrome GlassFrameThickness=0 嗰陣 DWM
+    // backdrop 唔會入到 client area，backdrop type 設咗都透唔出；
+    // 要 -1（成個視窗 extend frame）先真透。關材質還原 0。
+    // 注意：有不透明背景層/面板遮住嘅部分一樣透唔到材質，
+    // 嗰部分由呼叫方（Batch20Actions/UiOverhaul）處理。
     public static bool ApplyWindowMaterial(
         Window window, WindowMaterial material, bool darkMode)
     {
+        bool wantBackdrop = material != WindowMaterial.None
+            && IsMaterialSupported(material);
+        var chrome = System.Windows.Shell.WindowChrome
+            .GetWindowChrome(window);
+        if (chrome != null)
+            chrome.GlassFrameThickness = wantBackdrop
+                ? new Thickness(-1) : new Thickness(0);
+
         IntPtr hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == IntPtr.Zero)
         {
@@ -941,6 +1052,7 @@ public static class Appearance
             if (material == WindowMaterial.None)
             {
                 ok = ClearBackdrop(hwnd);
+                MaterialActive = false;
                 if (window.Background == Brushes.Transparent)
                     window.SetResourceReference(
                         Window.BackgroundProperty, "BaseBrush");
@@ -951,6 +1063,12 @@ public static class Appearance
                     ? "Acrylic 需要 Windows 10 1803 或以上。"
                     : "Mica 需要 Windows 11。";
                 ClearBackdrop(hwnd);
+                MaterialActive = false;
+                // fallback 還原主題底：之前開過材質留低嘅透明底
+                // 唔清走就會穿窿，唔係透材質。
+                if (window.Background == Brushes.Transparent)
+                    window.SetResourceReference(
+                        Window.BackgroundProperty, "BaseBrush");
                 return false;
             }
             else if (WindowsBuild >= 22621)
@@ -984,16 +1102,22 @@ public static class Appearance
             if (ok && material != WindowMaterial.None)
             {
                 window.Background = Brushes.Transparent;
+                MaterialActive = true;
                 LastError = "";
             }
             else if (!ok)
             {
+                MaterialActive = false;
                 LastError = "窗口材質套用失敗（DWM 拒絕）。";
+                if (window.Background == Brushes.Transparent)
+                    window.SetResourceReference(
+                        Window.BackgroundProperty, "BaseBrush");
             }
             return ok;
         }
         catch (Exception ex)
         {
+            MaterialActive = false;
             LastError = $"窗口材質套用失敗：{ex.Message}";
             return false;
         }
@@ -1053,7 +1177,8 @@ public static class Appearance
 
     // ---------- 自訂圖標 ----------
     // 載入圖標圖（.ico 揀最大嗰格，其他格式解碼寬上限 256）。
-    // 俾 window.Icon 同系統匣 IconSource 共用。讀唔到回 null。
+    // 俾 window.Icon 用；系統匣小圖示唔跟自訂圖標，保留自繪原樣。
+    // 讀唔到回 null。
     public static ImageSource? LoadIconSource(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
@@ -1097,19 +1222,24 @@ public static class Appearance
         }
     }
 
-    // 套自訂圖標去視窗（標題列/工作列/Alt-Tab）。路徑留空 = 清除，
-    // 還原程式預設圖標。exe 檔案本身嘅圖標執行時改唔到。
+    // 套自訂圖標去視窗（標題列/工作列/Alt-Tab），同時即時更新
+    // 桌面同開始選單捷徑圖示（ShortcutIcon 改 .lnk 本身，唔使
+    // 重開檔案總管；系統匣小圖示唔改）。路徑留空 = 清除，視窗
+    // 同捷徑一齊還原程式預設圖標。exe 本身圖標執行時改唔到，
+    // 所以捷徑係指去 AppData 生成嘅 .ico。
     // 載入失敗回 false 並保留現有圖標，唔會清走。
     public static bool ApplyCustomIcon(Window window, string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
             window.Icon = null;
+            ShortcutIcon.ApplyToShortcuts(null);
             return true;
         }
         ImageSource? icon = LoadIconSource(path);
         if (icon == null) return false;
         window.Icon = icon;
+        ShortcutIcon.ApplyToShortcuts(path);
         return true;
     }
 }

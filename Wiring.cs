@@ -29,18 +29,19 @@ public partial class MainWindow
         FsLyricsList.ContextMenu = BuildLyricsContextMenu();
         PlaylistPanel.ContextMenu = BuildPlaylistAreaContextMenu();
         HookSeekHover(SeekBar);
-        HookSeekHover(FsSeekBar);
         UpdateMuteIcon();
         ApplyLyricsFontSize();
         ApplyAppearanceExtras();
     }
 
-    // ---------- 音訊鏈（正常/背景/crossfade 三條路共用同一條） ----------
+    // ---------- 音訊鏈（正常/背景/預載/crossfade 共用同一條） ----------
     // 舊版斷點：StartPlaybackAsync（平時撳歌/seek 行嗰條）砌鏈嗰陣
     // 冇 AudioFx 前後段，變速/移調/略過靜音/混響/防削波淨係
     // crossfade 同步路先有；SeekTo 原地重 Init 仲淨係包 EQ，
     // seek 完混響/limiter 即刻冇咗。而家一條 BuildAudioChain，
-    // 鏈頭存 _chainHead，seek 重 Init 用返成條。
+    // 鏈頭存 _chainHead，seek 重 Init 用返成條。無縫預載 deck
+    // （GaplessPreload.cs）喺背景用同一函數砌鏈，換入嗰陣再
+    // ApplyAudioFxSettings 重套最新設定。
     private AudioFxFrontEnd? _fxFront;
     private AudioFxBackEnd? _fxBack;
     private ISampleProvider? _chainHead;
@@ -75,30 +76,42 @@ public partial class MainWindow
         return (new TapSampleProvider(back), front, norm, eq, back);
     }
 
+    // 目前實際播放速度（音樂秒數/牆鐘秒數）：結尾/crossfade 判定
+    // 全部用呢個換算，唔好直接用設定值猜（keepPitch 有夾範圍）。
+    private double EffectivePlaySpeed => _fxFront?.EffectiveSpeed
+        ?? Math.Clamp(AppSettings.GetDouble("playSpeed", 1.0), 0.5, 2.0);
+
     // 設定頁改音效即時套用到播緊嗰條鏈，唔使切歌。
     private void ApplyLiveAudioFx()
+        => ApplyAudioFxSettings(_fxFront, _fxBack, _current);
+
+    // 將最新音效設定套到指定一條鏈：播緊嗰條即時生效；預載 deck
+    // 砌好之後用戶可能改過速度/移調/混響，換入嗰陣用呢個重套，
+    // 唔好播返預載嗰刻嘅舊設定（已預填嗰 0.3 秒除外）。
+    private void ApplyAudioFxSettings(AudioFxFrontEnd? front,
+        AudioFxBackEnd? back, Track? scanTrack)
     {
-        if (_fxFront != null)
+        if (front != null)
         {
-            _fxFront.Speed = Math.Clamp(
+            front.Speed = Math.Clamp(
                 AppSettings.GetDouble("playSpeed", 1.0), 0.5, 2.0);
-            _fxFront.Mode = AppSettings.Get("keepPitch") == "0"
+            front.Mode = AppSettings.Get("keepPitch") == "0"
                 ? SpeedMode.Resample : SpeedMode.KeepPitch;
-            _fxFront.PitchSemitones = Math.Clamp(
+            front.PitchSemitones = Math.Clamp(
                 AppSettings.GetDouble("pitchSemitones", 0), -12, 12);
             bool skip = AppSettings.Get("skipSilence") == "1";
-            bool wasSkip = _fxFront.SkipTrailingSilenceEnabled;
-            _fxFront.SkipTrailingSilenceEnabled = skip;
-            if (skip && !wasSkip && _current != null)
-                ScheduleTrailingSilenceScan(_current, _fxFront);
+            bool wasSkip = front.SkipTrailingSilenceEnabled;
+            front.SkipTrailingSilenceEnabled = skip;
+            if (skip && !wasSkip && scanTrack != null)
+                ScheduleTrailingSilenceScan(scanTrack, front);
         }
-        if (_fxBack != null)
+        if (back != null)
         {
             double reverb = Math.Clamp(
                 AppSettings.GetDouble("reverbMix", 0), 0, 100);
-            _fxBack.ReverbWet = reverb / 100.0;
-            _fxBack.ReverbEnabled = reverb > 0;
-            _fxBack.LimiterEnabled =
+            back.ReverbWet = reverb / 100.0;
+            back.ReverbEnabled = reverb > 0;
+            back.LimiterEnabled =
                 AppSettings.Get("preventClipping") != "0";
         }
     }
@@ -230,6 +243,28 @@ public partial class MainWindow
     private void LyricsOffsetPlus_Click(object sender, RoutedEventArgs e)
         => AdjustCurrentLyricsOffset(0.5);
 
+    private void LyricsOffsetReset_Click(object sender, RoutedEventArgs e)
+        => ResetCurrentLyricsOffset();
+
+    // 照舊版「清除歌詞」：只清目前顯示，唔刪歌詞檔／快取／編輯版；
+    // 之後撳重新搜尋會再載入。generation 令清除前未返嘅載入唔好
+    // 將歌詞塞返出嚟。
+    private void LyricsClearButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_current == null) { StatusText.Text = "未播放歌曲"; return; }
+        _lyricsLoadGen++;
+        _currentLyricsRaw = null;
+        _currentLyricsRawPath = null;
+        _activeLyricIndex = -1;
+        _lyricLines = new List<LyricLine>
+            { new() { Text = "找不到歌詞" } };
+        ApplyLyricsFontSize();
+        LyricsList.ItemsSource = _lyricLines;
+        FsLyricsList.ItemsSource = _lyricLines;
+        UpdateFormatPill();
+        StatusText.Text = "歌詞已清除";
+    }
+
     // 重新搜尋要先清呢首嘅線上快取先真係上網搵（舊版設定掣淨係
     // LoadLyricsAsync，快取命中即返，撳極都係舊詞）。編輯版保留：
     // 有編輯版嗰陣讀取次序第一位仍然係佢，狀態列講明。
@@ -251,12 +286,14 @@ public partial class MainWindow
 
     private void ApplyLyricsFontSize()
     {
+        // 設定只讀一次，唔好逐行入鎖+解析四次
+        double size = LyricsFontSizeSetting;
         foreach (var line in _lyricLines)
         {
-            line.FontSize = LyricsFontSizeSetting;
-            line.LineHeight = LyricsFontSizeSetting * 1.75;
-            line.FsFontSize = LyricsFontSizeSetting * 1.45;
-            line.FsLineHeight = LyricsFontSizeSetting * 1.45 * 1.75;
+            line.FontSize = size;
+            line.LineHeight = size * 1.75;
+            line.FsFontSize = size * 1.45;
+            line.FsLineHeight = size * 1.45 * 1.75;
         }
     }
 
@@ -327,32 +364,63 @@ public partial class MainWindow
             await AddPathsToPlaylistAsync(id, new[] { dlg.FolderName });
     }
 
-    // 加入清單同時入音樂庫（跟舊版），清單內唔重複。
-    private async System.Threading.Tasks.Task AddPathsToPlaylistAsync(
-        string id, string[] paths)
+    // 入庫之後邊啲歌屬於今次俾嘅路徑：新入庫嘅歌 + 本來已喺庫、
+    // 路徑啱啱揀中（檔案本身、資料夾入面、或者同名 .cue 嘅分曲）
+    // 嘅歌。beforePaths 係入庫前 _all 嘅路徑集——唔可以用序號判
+    // 新歌，AddPathsToLibraryAsync 之後 ApplySavedSortMode 會重排
+    // _all，序號尾段唔再係新歌，會加錯歌入清單/讚好。
+    private List<Track> TracksMatchingPaths(
+        string[] paths, HashSet<string> beforePaths)
     {
-        int before = _all.Count;
-        await AddPathsToLibraryAsync(paths);
-        int i = _playlists.FindIndex(p => p.Id == id);
-        if (i < 0) return;
-        // 新入庫嘅歌 + 本來已喺庫、路徑啱啱揀中（檔案或資料夾入面）
-        // 嘅歌都入清單。
         var wanted = new HashSet<string>(
             paths.Where(File.Exists), StringComparer.OrdinalIgnoreCase);
+        // 拖 .cue 而分曲已喺庫：分曲 Path 係音訊檔#cue:N，同 .cue
+        // 檔路徑對唔上；用同資料夾同名（stem）對照返成組分曲。
+        var cueStems = new HashSet<string>(
+            wanted.Where(LibraryMgmt.IsCuePath).Select(p =>
+                Path.Combine(Path.GetDirectoryName(p) ?? "",
+                    Path.GetFileNameWithoutExtension(p))),
+            StringComparer.OrdinalIgnoreCase);
         var folders = paths.Where(Directory.Exists)
             .Select(f => Path.GetFullPath(f).TrimEnd(
                 Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar)
             .ToList();
-        int added = 0;
-        for (int idx = 0; idx < _all.Count; idx++)
+        var result = new List<Track>();
+        foreach (var t in _all)
         {
-            var t = _all[idx];
-            bool isNew = idx >= before;
-            if (!isNew && !wanted.Contains(t.RealPath)
+            bool isNew = !beforePaths.Contains(t.Path);
+            if (!isNew
                 && !wanted.Contains(t.Path)
+                && !wanted.Contains(t.RealPath)
                 && !folders.Any(f => t.RealPath.StartsWith(
-                    f, StringComparison.OrdinalIgnoreCase)))
+                    f, StringComparison.OrdinalIgnoreCase))
+                && !(cueStems.Count > 0
+                    && t.Path.Contains("#cue:")
+                    && cueStems.Contains(Path.Combine(
+                        Path.GetDirectoryName(t.RealPath) ?? "",
+                        Path.GetFileNameWithoutExtension(t.RealPath)))))
                 continue;
+            result.Add(t);
+        }
+        return result;
+    }
+
+    private HashSet<string> LibraryPathSnapshot() => new(
+        _all.Select(t => t.Path), StringComparer.OrdinalIgnoreCase);
+
+    // 加入清單同時入音樂庫（跟舊版），清單內唔重複。
+    private async System.Threading.Tasks.Task AddPathsToPlaylistAsync(
+        string id, string[] paths)
+    {
+        var beforePaths = LibraryPathSnapshot();
+        await AddPathsToLibraryAsync(paths);
+        int i = _playlists.FindIndex(p => p.Id == id);
+        if (i < 0) return;
+        var tracks = TracksMatchingPaths(paths, beforePaths);
+        if (tracks.Count == 0) return; // 保留入庫嗰邊嘅狀態提示
+        int added = 0;
+        foreach (var t in tracks)
+        {
             if (!_playlists[i].Paths.Contains(t.Path,
                     StringComparer.OrdinalIgnoreCase))
             {
@@ -367,8 +435,46 @@ public partial class MainWindow
             _navOrder = new List<string>(_playlists[i].Paths);
             ApplyFilter();
         }
-        ReportSaveResult(ok,
-            $"已加入 {added} 首到「{_playlists[i].Name}」");
+        ReportSaveResult(ok, added > 0
+            ? $"已加入 {added} 首到「{_playlists[i].Name}」"
+            : $"已在「{_playlists[i].Name}」入面，冇重複加入");
+    }
+
+    // 加入讚好同時入音樂庫，已經讚好嘅唔重複、唔會俾 Toggle 反轉
+    // 取消。讚好記錄跟 ToggleLiked 同一套（_likedAdded/_likedRemoved/
+    // _likedOrder + SaveLikedFiles），重開跟到。
+    private async System.Threading.Tasks.Task AddPathsToLikedAsync(
+        string[] paths)
+    {
+        var beforePaths = LibraryPathSnapshot();
+        await AddPathsToLibraryAsync(paths);
+        var tracks = TracksMatchingPaths(paths, beforePaths);
+        if (tracks.Count == 0) return; // 保留入庫嗰邊嘅狀態提示
+        int added = 0;
+        foreach (var t in tracks)
+        {
+            bool wasLiked = t.IsLiked
+                && _likedOrder.Contains(
+                    t.Path, StringComparer.OrdinalIgnoreCase);
+            t.IsLiked = true;
+            _likedRemoved.Remove(t.Path);
+            _likedAdded.Add(t.Path);
+            if (!_likedOrder.Contains(
+                    t.Path, StringComparer.OrdinalIgnoreCase))
+                _likedOrder.Add(t.Path);
+            if (!wasLiked) added++;
+        }
+        SaveLikedFiles();
+        BuildPlaylistNav(); // 讚好行數量 + _likedCountText 一齊更新
+        UpdateNowHeart();
+        if (_navKind == "liked")
+        {
+            _navOrder = new List<string>(_likedOrder);
+            ApplyFilter();
+        }
+        StatusText.Text = added > 0
+            ? $"已加入 {added} 首到「讚好過的歌曲」"
+            : "已在「讚好過的歌曲」入面，冇重複加入";
     }
 
     // 自訂清單封面：複製去自己資料夾，路徑存設定 plCover:<id>；
@@ -477,15 +583,45 @@ public partial class MainWindow
     // ---------- 外觀/效能開關消費端 ----------
     // uiFont / searchCentered / frostedGlass / spectrum / coverRotate /
     // animations / animSpeed / smoothScroll 之前全部淨存 key。
+    private bool _searchLayoutHooked;
+
+    // 搜尋欄版面：置中 440 置中；熄置中貼左、闊度上限 520
+    // 跟欄寬收窄。父 Grid 大細變（拉窗/側欄收展）即時重夾，
+    // 唔使等重開或者切頁先還原。
+    private void UpdateSearchBorderLayout()
+    {
+        if (!_searchLayoutHooked
+            && SearchBorder.Parent is Grid searchRow)
+        {
+            _searchLayoutHooked = true;
+            searchRow.SizeChanged += (_, _) => UpdateSearchBorderLayout();
+        }
+        bool centered = AppSettings.Get("searchCentered") == "1";
+        double colWidth = SearchBorder.Parent is Grid row
+            && row.ColumnDefinitions.Count > 0
+            ? row.ColumnDefinitions[0].ActualWidth
+            : 0;
+        // Margin 右 12 留返同排序框距離；欄寬未量到（啟動首幀）
+        // 就用上限值，SizeChanged 之後會再夾一次。
+        double available = colWidth > 0
+            ? Math.Max(0, colWidth - 12)
+            : double.PositiveInfinity;
+        SearchBorder.HorizontalAlignment = centered
+            ? HorizontalAlignment.Center
+            : HorizontalAlignment.Left;
+        SearchBorder.Width = Math.Min(centered ? 440 : 520, available);
+    }
+
     private void ApplyAppearanceExtras()
     {
         // 字體統一行 ApplyFontFamily（ui_V2 強制 Tahoma、清空還原
         // Segoe UI Variable）；呢度再寫一次會蓋走佢，ui_V2 都跟住變。
-        // 搜尋欄置中：搜尋框收窄置中，熄返拉滿。
-        bool centered = AppSettings.Get("searchCentered") == "1";
-        SearchBorder.HorizontalAlignment = centered
-            ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
-        SearchBorder.Width = centered ? 440 : double.NaN;
+        // 搜尋欄置中：置中收窄，熄返即刻貼左還原。
+        // 唔可以用 Stretch + MaxWidth 還原：WPF 喺可用闊度大過
+        // MaxWidth 嗰陣會將 Stretch 當 Center 排，熄咗置中都
+        // 留喺中間（用戶回報開完關唔返貼左根源）。改明確 Left
+        // 對齊，闊度跟欄寬夾返上限 520，窄窗唔溢出。
+        UpdateSearchBorderLayout();
         // 頻譜：右面板封面下細頻譜，開先畫（timer 喺下面）。
         bool spectrum = AppSettings.Get("spectrum") == "1";
         SpectrumCanvas.Visibility = spectrum
@@ -495,11 +631,10 @@ public partial class MainWindow
         UpdateCoverRotation();
     }
 
-    internal static bool AnimationsEnabled =>
-        AppSettings.Get("animations") != "0";
+    // 舊入口保留俾既有呼叫方（AlbumDrag 等），實際統一行 Motion。
+    internal static bool AnimationsEnabled => Motion.Enabled;
 
-    internal static double AnimSpeedFactor =>
-        Math.Clamp(AppSettings.GetDouble("animSpeed", 1.0), 0.5, 2.0);
+    internal static double AnimSpeedFactor => Motion.Speed;
 
     internal static bool SmoothScrollEnabled =>
         AppSettings.Get("smoothScroll") != "0";
@@ -509,6 +644,17 @@ public partial class MainWindow
 
     // 頻譜：32 頻帶柱，AudioTap 供應；面板收起/暫停唔畫。
     private System.Windows.Threading.DispatcherTimer? _spectrumTimer;
+    private readonly List<System.Windows.Shapes.Rectangle> _spectrumBars = new();
+
+    // 頻譜或視覺效果顯示緊先開音訊抽頭；收起/暫停/視窗隱藏即直通
+    private void UpdateAudioTapEnabled()
+    {
+        AudioTap.Enabled = IsPlayingState && IsVisible
+            && WindowState != WindowState.Minimized
+            && ((SpectrumCanvas.Visibility == Visibility.Visible
+                    && NowPanel.Visibility == Visibility.Visible)
+                || _visualiserVisible);
+    }
 
     private void StartSpectrumTimer()
     {
@@ -523,28 +669,42 @@ public partial class MainWindow
 
     private void SpectrumTimer_Tick(object? sender, EventArgs e)
     {
+        UpdateAudioTapEnabled();
         if (SpectrumCanvas.Visibility != Visibility.Visible
-            || NowPanel.Visibility != Visibility.Visible || !IsPlayingState)
+            || NowPanel.Visibility != Visibility.Visible || !IsPlayingState
+            || !IsVisible || WindowState == WindowState.Minimized)
             return;
         double w = SpectrumCanvas.ActualWidth;
         double h = SpectrumCanvas.ActualHeight;
         if (w < 40 || h < 10) return;
-        SpectrumCanvas.Children.Clear();
+        // 元素池重用：舊版每 50ms 清晒重建 32 個 Rectangle，
+        // 每秒 640 個新元素製造 GC burst 拖音訊。
         var brush = (Brush)FindResource("AccentBrush");
         int bars = AudioTap.Bands.Length;
         double barW = w / bars;
+        if (_spectrumBars.Count != bars
+            || SpectrumCanvas.Children.Count != bars)
+        {
+            SpectrumCanvas.Children.Clear();
+            _spectrumBars.Clear();
+            for (int i = 0; i < bars; i++)
+            {
+                var r = new System.Windows.Shapes.Rectangle
+                    { Fill = brush, Opacity = 0.85 };
+                _spectrumBars.Add(r);
+                SpectrumCanvas.Children.Add(r);
+            }
+        }
         for (int i = 0; i < bars; i++)
         {
             double band = Math.Clamp(AudioTap.Bands[i] * 2.4, 0, 1);
             double barH = Math.Max(2, band * h);
-            var rect = new System.Windows.Shapes.Rectangle
-            {
-                Width = Math.Max(2, barW - 2), Height = barH,
-                Fill = brush, Opacity = 0.85,
-            };
+            var rect = _spectrumBars[i];
+            rect.Fill = brush;
+            rect.Width = Math.Max(2, barW - 2);
+            rect.Height = barH;
             Canvas.SetLeft(rect, i * barW + 1);
             Canvas.SetTop(rect, h - barH);
-            SpectrumCanvas.Children.Add(rect);
         }
     }
 
@@ -552,13 +712,19 @@ public partial class MainWindow
     // 暫停/熄開關即停返正。方形封面轉起嚟邊角會掃過邊框，
     // 所以同時縮到 0.92 內切，唔好穿出圓角框。
     private bool _coverRotating;
+    private double _coverRotateSpeed;
 
     private void UpdateCoverRotation()
     {
-        bool want = AppSettings.Get("coverRotate") == "1" && IsPlayingState;
+        // 界面動畫熄咗封面唔轉（停返正）；animSpeed 改咗重啟
+        // 動畫跟新速度，唔係轉緊嗰圈永遠舊時長。
+        bool want = AppSettings.Get("coverRotate") == "1"
+            && IsPlayingState && Motion.Enabled;
+        bool speedChanged = want && _coverRotating
+            && Math.Abs(_coverRotateSpeed - Motion.Speed) > 0.001;
         foreach (var img in new[] { PanelCoverImage, FsCoverImage })
         {
-            if (want && !_coverRotating)
+            if (want && (!_coverRotating || speedChanged))
             {
                 var rotate = new RotateTransform();
                 var scale = new ScaleTransform(0.92, 0.92);
@@ -569,7 +735,8 @@ public partial class MainWindow
                 img.RenderTransform = group;
                 rotate.BeginAnimation(RotateTransform.AngleProperty,
                     new DoubleAnimation(0, 360,
-                        new Duration(TimeSpan.FromSeconds(24)))
+                        new Duration(TimeSpan.FromSeconds(
+                            24 / Motion.Speed)))
                     {
                         RepeatBehavior = RepeatBehavior.Forever,
                     });
@@ -580,6 +747,7 @@ public partial class MainWindow
             }
         }
         _coverRotating = want;
+        _coverRotateSpeed = Motion.Speed;
     }
 
     // ---------- 進度條懸停時間 ----------

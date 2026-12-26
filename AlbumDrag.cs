@@ -32,6 +32,7 @@ public partial class MainWindow
     private double _albumLineShown = double.NaN;
     private readonly Dictionary<ListBoxItem, double> _albumShifted = new();
     private ListBoxItem? _albumDragHidden;
+    private bool _albumDragHooksAttached;
 
     private static AlbumBlock? FindAlbumBlock(DependencyObject? src)
     {
@@ -133,6 +134,29 @@ public partial class MainWindow
             layer.Add(_albumDragAdorner);
         }
         AlbumList.CaptureMouse();
+        if (!_albumDragHooksAttached)
+        {
+            _albumDragHooksAttached = true;
+            // Esc 取消拖動；capture 俾人搶走（彈窗/切視窗）都要
+            // 清理幽靈/隱藏行/讓位，唔好留低半套狀態。
+            PreviewKeyDown += (_, e) =>
+            {
+                if (_albumDragging && e.Key == Key.Escape)
+                {
+                    e.Handled = true;
+                    FinishAlbumDrag(drop: false);
+                    _albumDragBlock = null;
+                }
+            };
+            AlbumList.LostMouseCapture += (_, _) =>
+            {
+                if (_albumDragging)
+                {
+                    FinishAlbumDrag(drop: false);
+                    _albumDragBlock = null;
+                }
+            };
+        }
         _albumDragTimer ??= new DispatcherTimer(
             TimeSpan.FromMilliseconds(16), DispatcherPriority.Render,
             (_, _) => AlbumDragTimer_Tick(), Dispatcher);
@@ -294,7 +318,7 @@ public partial class MainWindow
         if (_navKind == "playlist")
         {
             var pl = _playlists.FirstOrDefault(p => p.Name == _navTitle);
-            if (pl.Id != null)
+            if (pl != null)
             {
                 var visiblePaths = _visible.Select(t => t.Path).ToList();
                 var restPaths = pl.Paths
@@ -309,7 +333,13 @@ public partial class MainWindow
         }
         else if (_navKind == "liked")
         {
-            _likedOrder = _visible.Select(t => t.Path).ToList();
+            // 保留非可見讚好（不在庫/未顯示嘅路徑）：舊版淨存
+            // 可見嗰批，拖一次專輯就消失晒其餘讚好。
+            var visiblePaths = _visible.Select(t => t.Path).ToList();
+            var restPaths = _likedOrder
+                .Where(p => !visiblePaths.Contains(
+                    p, StringComparer.OrdinalIgnoreCase)).ToList();
+            _likedOrder = visiblePaths.Concat(restPaths).ToList();
             SaveLikedFiles();
         }
         _queue = new List<Track>(_visible);

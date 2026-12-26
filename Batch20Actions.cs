@@ -37,6 +37,11 @@ public partial class MainWindow
     // 刪咗嘅播放清單 Id（包括 DB 原有清單）：重開唔好復活。
     private readonly HashSet<string> _deletedPlaylistIds =
         new(StringComparer.OrdinalIgnoreCase);
+    // 明確清除過釘選封面嘅歌曲路徑（tombstone）：快照 PinnedCover
+    // 空分唔到「未釘」定「清除咗」，冇 tombstone 重開 merge 唔清
+    // DB 嗰個 pinned_cover，清除咗嘅封面會復活。
+    private readonly HashSet<string> _pinnedCoverCleared =
+        new(StringComparer.OrdinalIgnoreCase);
     private bool _libraryLoaded; // LoadLibrary 完成先准清空等破壞性動作
     private string _lastSaveError = "";
 
@@ -69,6 +74,8 @@ public partial class MainWindow
         {
             tracks = rows,
             removedPaths = _removedPaths.OrderBy(p => p).ToArray(),
+            pinnedCoverCleared =
+                _pinnedCoverCleared.OrderBy(p => p).ToArray(),
         }));
     }
 
@@ -89,6 +96,89 @@ public partial class MainWindow
             : $"存檔失敗（重開會唔見今次變更）：{_lastSaveError}";
     }
 
+    // 原生 JSON 損壞處理：解析/型別驗證全有或全無——先成份驗證，
+    // 有一處型別唔啱就成份唔合併（舊版合併到一半拋例外，殘缺
+    // 狀態之後俾 Save 覆寫原檔，救唔返），同時備份 .bak-<時間>
+    // 保留殘檔俾用戶/診斷救，之後 Save 覆寫都唔會唔見。
+    private static void BackupCorruptJson(string path)
+    {
+        try
+        {
+            string backup = path + ".bak-"
+                + DateTime.Now.ToString("yyyyMMdd-HHmmss",
+                    System.Globalization.CultureInfo.InvariantCulture);
+            if (!File.Exists(backup)) File.Copy(path, backup);
+        }
+        catch { /* 備份唔到都照用 DB 底，唔阻開程式 */ }
+    }
+
+    private static void RequireJsonKind(JsonElement el,
+        params JsonValueKind[] kinds)
+    {
+        if (!kinds.Contains(el.ValueKind))
+            throw new JsonException($"JSON 型別不符：{el.ValueKind}");
+    }
+
+    private static void ValidateStringArray(JsonElement el)
+    {
+        RequireJsonKind(el, JsonValueKind.Array);
+        foreach (var item in el.EnumerateArray())
+            RequireJsonKind(item, JsonValueKind.String, JsonValueKind.Null);
+    }
+
+    private static void ValidateNativeLibraryJson(JsonElement root)
+    {
+        RequireJsonKind(root, JsonValueKind.Array, JsonValueKind.Object);
+        JsonElement tracks = root;
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("removedPaths", out var rem))
+                ValidateStringArray(rem);
+            if (root.TryGetProperty("pinnedCoverCleared", out var pcc))
+                ValidateStringArray(pcc);
+            if (!root.TryGetProperty("tracks", out tracks)) return;
+        }
+        RequireJsonKind(tracks, JsonValueKind.Array);
+        foreach (var el in tracks.EnumerateArray())
+        {
+            RequireJsonKind(el, JsonValueKind.Object);
+            foreach (string n in new[]
+                     { "Path", "Title", "Artist", "Album",
+                       "CoverPath", "PinnedCover" })
+                if (el.TryGetProperty(n, out var v))
+                    RequireJsonKind(v, JsonValueKind.String,
+                        JsonValueKind.Null);
+            foreach (string n in new[]
+                     { "DurationSecs", "CueStartSecs", "CueEndSecs" })
+                if (el.TryGetProperty(n, out var v))
+                    RequireJsonKind(v, JsonValueKind.Number,
+                        JsonValueKind.Null);
+        }
+    }
+
+    private static void ValidateNativePlaylistsJson(JsonElement root)
+    {
+        RequireJsonKind(root, JsonValueKind.Array, JsonValueKind.Object);
+        JsonElement lists = root;
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("deletedIds", out var del))
+                ValidateStringArray(del);
+            if (!root.TryGetProperty("playlists", out lists)) return;
+        }
+        RequireJsonKind(lists, JsonValueKind.Array);
+        foreach (var el in lists.EnumerateArray())
+        {
+            RequireJsonKind(el, JsonValueKind.Object);
+            foreach (string n in new[] { "Id", "Name" })
+                if (el.TryGetProperty(n, out var v))
+                    RequireJsonKind(v, JsonValueKind.String,
+                        JsonValueKind.Null);
+            if (el.TryGetProperty("Paths", out var paths))
+                ValidateStringArray(paths);
+        }
+    }
+
     // DB 底 + 原生 overlay 合併。呼叫前 _all/_playlists 要已經係 DB 內容
     // （冇 DB 就空）。舊格式（純陣列）照讀，新格式（物件+tombstone）都讀。
     internal void MergeNativeLibrary()
@@ -100,6 +190,7 @@ public partial class MainWindow
                 using var doc = JsonDocument.Parse(
                     File.ReadAllText(NativeLibraryPath));
                 JsonElement root = doc.RootElement;
+                ValidateNativeLibraryJson(root); // 唔啱成份唔合併
                 JsonElement tracksEl = root.ValueKind == JsonValueKind.Array
                     ? root
                     : root.TryGetProperty("tracks", out var te)
@@ -110,6 +201,12 @@ public partial class MainWindow
                     foreach (var el in rem.EnumerateArray())
                         if (el.GetString() is { Length: > 0 } rp)
                             _removedPaths.Add(rp);
+                if (root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("pinnedCoverCleared", out var pcc)
+                    && pcc.ValueKind == JsonValueKind.Array)
+                    foreach (var el in pcc.EnumerateArray())
+                        if (el.GetString() is { Length: > 0 } cp)
+                            _pinnedCoverCleared.Add(cp);
                 var snapshotOrder = new List<string>();
                 if (tracksEl.ValueKind == JsonValueKind.Array)
                 {
@@ -129,10 +226,16 @@ public partial class MainWindow
                         if (known.Contains(path))
                         {
                             // DB 已有嗰首：原生釘選封面要蓋上去，唔係
-                            // 釘完重開就唔見（舊版成首跳過）。
-                            if (byPath.TryGetValue(path, out var existing)
-                                && S("PinnedCover") is { Length: > 0 } pinned)
-                                existing.PinnedCover = pinned;
+                            // 釘完重開就唔見（舊版成首跳過）。明確清除
+                            // 過（tombstone）就要清走 DB 嗰個，唔好復活；
+                            // 快照空但冇 tombstone = 未釘，保留 DB 嗰個。
+                            if (byPath.TryGetValue(path, out var existing))
+                            {
+                                if (_pinnedCoverCleared.Contains(path))
+                                    existing.PinnedCover = null;
+                                else if (S("PinnedCover") is { Length: > 0 } pinned)
+                                    existing.PinnedCover = pinned;
+                            }
                             continue;
                         }
                         if (_removedPaths.Contains(path)) continue;
@@ -172,7 +275,12 @@ public partial class MainWindow
                 }
             }
         }
-        catch { /* 原生檔壞就用 DB 底，唔好成個音樂庫開唔到 */ }
+        catch
+        {
+            // 原生檔壞就用 DB 底，唔好成個音樂庫開唔到；殘檔備份
+            // .bak，之後 Save 覆寫原檔都仲救得返。
+            BackupCorruptJson(NativeLibraryPath);
+        }
         try
         {
             if (File.Exists(NativePlaylistsPath))
@@ -180,6 +288,7 @@ public partial class MainWindow
                 using var doc = JsonDocument.Parse(
                     File.ReadAllText(NativePlaylistsPath));
                 JsonElement root = doc.RootElement;
+                ValidateNativePlaylistsJson(root); // 唔啱成份唔合併
                 JsonElement listsEl = root.ValueKind == JsonValueKind.Array
                     ? root
                     : root.TryGetProperty("playlists", out var pe)
@@ -217,13 +326,24 @@ public partial class MainWindow
                         p => _deletedPlaylistIds.Contains(p.Id));
             }
         }
-        catch { /* 同上：壞檔唔阻開程式 */ }
+        catch
+        {
+            // 同上：壞檔唔阻開程式，殘檔備份 .bak 先俾 Save 覆寫
+            BackupCorruptJson(NativePlaylistsPath);
+        }
         _byPath = null;
+        // tombstone 套用埋快照冇行嘅歌（例如 DB 之後先出現嗰啲），
+        // 同埋唔好俾下面舊設定後備將清除咗嘅釘選讀返出嚟。
+        if (_pinnedCoverCleared.Count > 0)
+            foreach (var t in _all)
+                if (_pinnedCoverCleared.Contains(t.Path))
+                    t.PinnedCover = null;
         // 舊版釘選淨存設定 "pinned:<path>" 冇人讀：補讀返做後備，
         // 之前釘過嘅封面唔使重新釘。
         foreach (var t in _all)
         {
             if (!string.IsNullOrEmpty(t.PinnedCover)) continue;
+            if (_pinnedCoverCleared.Contains(t.Path)) continue;
             string? pinned = AppSettings.Get("pinned:" + t.Path);
             if (!string.IsNullOrWhiteSpace(pinned) && File.Exists(pinned))
                 t.PinnedCover = pinned;
@@ -248,28 +368,47 @@ public partial class MainWindow
         IEnumerable<string> paths, int insertAt = -1,
         bool respectRemoved = false)
     {
-        var files = new List<string>();
-        foreach (string p in paths)
-        {
-            if (Directory.Exists(p))
-                files.AddRange(Directory.EnumerateFiles(p, "*",
-                        SearchOption.AllDirectories)
-                    .Where(f => AudioExts.Contains(
-                        Path.GetExtension(f).ToLowerInvariant())));
-            // 明確俾嘅 .cue 檔都要收（舊版俾 AudioExts 濾走，拖 .cue 冇反應）；
-            // 資料夾掃描唔收 .cue，音訊檔本身會經 cue 索引拆分，免重複。
-            else if (File.Exists(p) && (AudioExts.Contains(
-                         Path.GetExtension(p).ToLowerInvariant())
-                     || LibraryMgmt.IsCuePath(p)))
-                files.Add(p);
-        }
+        // 路徑先喺 UI 線程定格（呼叫端可能俾 lazy enumerable），
+        // 之後枚舉+掃描成段去背景：大資料夾同步 EnumerateFiles
+        // 會凍結介面，無權限子資料夾拋例外仲會冧成個加入流程。
+        var pathList = paths.ToList();
         var known = new HashSet<string>(_all.Select(t => t.Path),
             StringComparer.OrdinalIgnoreCase);
         var removed = new HashSet<string>(_removedPaths,
             StringComparer.OrdinalIgnoreCase);
         bool cueEnabled = CueEnabledSetting;
-        var scannedAll = await System.Threading.Tasks.Task.Run(() =>
+        var (scannedAll, skippedRoots) =
+            await System.Threading.Tasks.Task.Run(() =>
         {
+            var files = new List<string>();
+            int skipped = 0;
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                // 唔跟 reparse point（junction/symlink）：避免掃入
+                // 循環連結無限遞迴同重複掃同一批歌；Hidden/System
+                // 跟 EnumerateFiles 預設照跳過。
+                AttributesToSkip = FileAttributes.Hidden
+                    | FileAttributes.System | FileAttributes.ReparsePoint,
+            };
+            foreach (string p in pathList)
+            {
+                try
+                {
+                    if (Directory.Exists(p))
+                        files.AddRange(Directory.EnumerateFiles(p, "*", options)
+                            .Where(f => AudioExts.Contains(
+                                Path.GetExtension(f).ToLowerInvariant())));
+                    // 明確俾嘅 .cue 檔都要收（舊版俾 AudioExts 濾走，拖 .cue 冇反應）；
+                    // 資料夾掃描唔收 .cue，音訊檔本身會經 cue 索引拆分，免重複。
+                    else if (File.Exists(p) && (AudioExts.Contains(
+                                 Path.GetExtension(p).ToLowerInvariant())
+                             || LibraryMgmt.IsCuePath(p)))
+                        files.Add(p);
+                }
+                catch { skipped++; } // 單一根路徑讀唔到唔好冧成批
+            }
             var list = new List<Track>();
             foreach (string f in files)
             {
@@ -283,7 +422,7 @@ public partial class MainWindow
                 { list.AddRange(scanned.Select(t => t.ToTrack())); continue; }
                 if (!LibraryMgmt.IsCuePath(f)) list.Add(ReadTrackTags(f));
             }
-            return list;
+            return (list, skipped);
         });
         // 逐首去重：舊版淨係查整檔路徑，庫入面得 #cue: 分曲嗰陣整檔唔喺
         // known，再加同一張碟就成組分曲重複入庫。掃描結果逐路徑對照。
@@ -296,7 +435,9 @@ public partial class MainWindow
         }
         if (added.Count == 0)
         {
-            StatusText.Text = "冇新歌曲加入（已在音樂庫或已移除）";
+            StatusText.Text = skippedRoots > 0
+                ? "冇新歌曲加入（部分資料夾無法讀取，已略過）"
+                : "冇新歌曲加入（已在音樂庫或已移除）";
             return;
         }
         if (!respectRemoved)
@@ -315,7 +456,8 @@ public partial class MainWindow
         BuildPlaylistNav();
         ApplySavedSortMode(); // 排序方式開住嗰陣新歌即刻入啱位，唔等重開
         ApplyFilter();
-        ReportSaveResult(ok, $"已加入 {added.Count} 首歌曲");
+        ReportSaveResult(ok, $"已加入 {added.Count} 首歌曲"
+            + (skippedRoots > 0 ? "（部分資料夾無法讀取，已略過）" : ""));
     }
 
     internal static Track ReadTrackTags(string path)
@@ -362,16 +504,219 @@ public partial class MainWindow
         }
     }
 
+    private bool _refreshingLibrary;
+
     private async System.Threading.Tasks.Task RefreshLibraryAsync()
     {
-        // 自動掃描開關（預設關）開咗先掃已知資料夾；舊版無條件掃，
-        // 關閉狀態下重新整理都會自動加新歌，違反舊版預設行為。
-        await AutoScanKnownFoldersAsync();
-        // 重新整理即跟 CUE 變化：新放低嘅 .cue 拆舊整檔、開關變化套用。
-        if (ApplyCueLibraryTransforms()) SaveNativeLibrary();
-        ApplySavedSortMode();
-        ApplyFilter();
-        StatusText.Text = "音樂庫已重新整理";
+        if (_refreshingLibrary) return;
+        _refreshingLibrary = true;
+        try
+        {
+            // 自動掃描開關（預設關）開咗先掃已知資料夾；舊版無條件掃，
+            // 關閉狀態下重新整理都會自動加新歌，違反舊版預設行為。
+            await AutoScanKnownFoldersAsync();
+            // 重新整理要重讀標籤：舊版淨係套 CUE 變換+重篩，改咗
+            // 標籤/封面/時長永遠唔更新。逐檔重掃喺背景做（千首唔凍
+            // UI），用戶欄位（釘選封面/已存歌詞/偏移）由
+            // LibraryMgmt.Refresh 保留，CUE 拆/收引用一齊 remap。
+            StatusText.Text = "重新整理中…";
+            var data = new LibraryData
+            {
+                Tracks = _all.Select(t => new LibTrack
+                {
+                    Path = t.Path, Title = t.Title, Artist = t.Artist,
+                    Album = t.Album, DurationSecs = t.DurationSecs,
+                    CueStartSecs = t.CueStartSecs, CueEndSecs = t.CueEndSecs,
+                    CueTrackNo = LibraryMgmt.CueTrackNoOf(t.Path),
+                    CoverPath = t.CoverPath, PinnedCover = t.PinnedCover,
+                    LyricsText = t.LyricsText, LyricsOffset = t.LyricsOffset,
+                    IsMissing = t.IsMissing,
+                }).ToList(),
+                Playlists = _playlists.Select(pl => new LibPlaylist
+                {
+                    Id = pl.Id, Name = pl.Name,
+                    Paths = new List<string>(pl.Paths),
+                }).ToList(),
+                LikedPaths = new List<string>(_likedOrder),
+            };
+            var removed = new HashSet<string>(_removedPaths,
+                StringComparer.OrdinalIgnoreCase);
+            bool cueEnabled = CueEnabledSetting;
+            bool cueAutoSplit = CueAutoSplitOldSetting;
+            var result = await System.Threading.Tasks.Task.Run(() =>
+                LibraryMgmt.Refresh(data, new ScanOptions
+                {
+                    CueEnabled = cueEnabled,
+                    CueAutoSplitOld = cueAutoSplit,
+                    SaveStore = false,
+                    Progress = (done, total, _) =>
+                    {
+                        if (done % 100 == 0 || done == total)
+                            Dispatcher.BeginInvoke(() =>
+                                StatusText.Text =
+                                    $"重新整理中… {done}/{total}");
+                    },
+                }));
+            // 套返 UI 狀態：封面縮圖/讚好標記按路徑保留，唔好成批閃空白
+            var oldByPath = new Dictionary<string, Track>(
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var t in _all) oldByPath.TryAdd(t.Path, t);
+            var fresh = data.Tracks
+                .Where(t => !removed.Contains(t.Path))
+                .Select(t =>
+                {
+                    var track = t.ToTrack();
+                    if (oldByPath.TryGetValue(t.Path, out var old))
+                    {
+                        track.CoverThumb = old.CoverThumb;
+                        track.IsLiked = old.IsLiked;
+                    }
+                    return track;
+                }).ToList();
+            var freshByPath = new Dictionary<string, Track>(
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var t in fresh) freshByPath.TryAdd(t.Path, t);
+            string? currentPath = _current?.Path;
+            string? currentReal = _current?.RealPath;
+            _all.Clear();
+            _all.AddRange(fresh);
+            _sortBaseline = new List<Track>(_all);
+            _byPath = null;
+            _playlists.Clear();
+            foreach (var pl in data.Playlists)
+                _playlists.Add((pl.Id, pl.Name,
+                    pl.Paths.Where(p => !removed.Contains(p)).ToList()));
+            _likedOrder = data.LikedPaths
+                .Where(p => !removed.Contains(p)).ToList();
+            var likedSet = new HashSet<string>(_likedOrder,
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var t in _all) t.IsLiked = likedSet.Contains(t.Path);
+            _likedAdded.Clear();
+            foreach (string p in _likedOrder) _likedAdded.Add(p);
+            _likedRemoved.RemoveWhere(p => likedSet.Contains(p));
+            if (_current != null)
+            {
+                _current = currentPath != null
+                        && freshByPath.TryGetValue(currentPath, out var cur)
+                    ? cur
+                    : _all.FirstOrDefault(t => t.RealPath.Equals(
+                        currentReal, StringComparison.OrdinalIgnoreCase))
+                      ?? _current;
+                _current.IsCurrent = true;
+            }
+            _queue = _queue
+                .Select(t => freshByPath.TryGetValue(t.Path, out var q)
+                    ? q : null)
+                .Where(t => t != null).Cast<Track>().ToList();
+            if (_navOrder != null)
+                _navOrder = _navOrder
+                    .Where(p => freshByPath.ContainsKey(p)).ToList();
+            SaveNativeLibrary();
+            SaveNativePlaylists();
+            SaveLikedFiles();
+            ApplySavedSortMode();
+            BuildPlaylistNav();
+            ApplyFilter();
+            StatusText.Text = result.UpdatedCount > 0
+                    || result.AddedCount > 0 || result.RemovedCount > 0
+                ? $"音樂庫已重新整理（更新 {result.UpdatedCount} 首）"
+                : "音樂庫已重新整理";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"重新整理失敗：{ex.Message}";
+        }
+        finally { _refreshingLibrary = false; }
+    }
+
+    // 清單/讚好引用重映射（CUE 拆/收用）：舊路徑 -> 新路徑清單，
+    // 原位展開、去重保留第一次出現；讚好增刪集合一齊跟，
+    // 唔係重開又變返幽靈引用。冇變動唔存檔。
+    private void RemapPlaylistLikedReferences(
+        Dictionary<string, List<string>> remap)
+    {
+        if (remap.Count == 0) return;
+        List<string>? Remapped(List<string> paths)
+        {
+            bool changed = false;
+            var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in paths)
+            {
+                if (remap.TryGetValue(path, out var targets))
+                {
+                    changed = true;
+                    foreach (string target in targets)
+                        if (seen.Add(target)) result.Add(target);
+                }
+                else
+                {
+                    seen.Add(path);
+                    result.Add(path);
+                }
+            }
+            return changed ? result : null;
+        }
+        bool playlistsChanged = false;
+        for (int i = 0; i < _playlists.Count; i++)
+        {
+            var mapped = Remapped(_playlists[i].Paths);
+            if (mapped == null) continue;
+            _playlists[i] = (_playlists[i].Id, _playlists[i].Name, mapped);
+            playlistsChanged = true;
+        }
+        if (playlistsChanged) SaveNativePlaylists();
+        var liked = Remapped(_likedOrder);
+        bool likedChanged = liked != null;
+        if (liked != null) _likedOrder = liked;
+        foreach (var (oldPath, targets) in remap)
+        {
+            if (_likedAdded.Remove(oldPath))
+            {
+                foreach (string t in targets) _likedAdded.Add(t);
+                likedChanged = true;
+            }
+            if (_likedRemoved.Remove(oldPath))
+            {
+                foreach (string t in targets) _likedRemoved.Add(t);
+                likedChanged = true;
+            }
+        }
+        if (likedChanged) SaveLikedFiles();
+        if (_navOrder != null)
+        {
+            var nav = Remapped(_navOrder);
+            if (nav != null) _navOrder = nav;
+        }
+    }
+
+    // 移除/清空後同步清走清單/讚好幽靈引用：舊版淨移除 _all，
+    // 側欄首數（Paths.Count）同開入去見到嘅首數唔一致。
+    private void RemoveGhostReferences(IReadOnlyCollection<string> paths)
+    {
+        if (paths.Count == 0) return;
+        var set = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+        bool playlistsChanged = false;
+        for (int i = 0; i < _playlists.Count; i++)
+        {
+            var kept = _playlists[i].Paths
+                .Where(p => !set.Contains(p)).ToList();
+            if (kept.Count == _playlists[i].Paths.Count) continue;
+            _playlists[i] = (_playlists[i].Id, _playlists[i].Name, kept);
+            playlistsChanged = true;
+        }
+        if (playlistsChanged) SaveNativePlaylists();
+        int likedBefore = _likedOrder.Count;
+        _likedOrder.RemoveAll(p => set.Contains(p));
+        bool likedChanged = _likedOrder.Count != likedBefore;
+        foreach (string path in paths)
+        {
+            if (_likedAdded.Remove(path)) likedChanged = true;
+            // 記低移除過讚好，DB 舊清單重開唔好讀返出嚟
+            if (_likedRemoved.Add(path)) likedChanged = true;
+        }
+        if (likedChanged) SaveLikedFiles();
+        _navOrder?.RemoveAll(p => set.Contains(p));
     }
 
     private void ClearLibraryWithConfirm()
@@ -386,6 +731,16 @@ public partial class MainWindow
                 MessageBoxImage.Warning) != MessageBoxResult.OK) return;
         // 全部入 tombstone：淨係清 _all 重開會俾 DB 讀返晒入嚟（舊版 bug）。
         foreach (Track t in _all) _removedPaths.Add(t.Path);
+        // 清單/讚好引用一齊清（清單本身保留變空），首數先一致
+        RemoveGhostReferences(_all.Select(t => t.Path).ToList());
+        for (int i = 0; i < _playlists.Count; i++)
+            if (_playlists[i].Paths.Count > 0)
+                _playlists[i] = (_playlists[i].Id, _playlists[i].Name,
+                    new List<string>());
+        SaveNativePlaylists();
+        _likedOrder.Clear();
+        _likedAdded.Clear();
+        SaveLikedFiles();
         _all.Clear(); _sortBaseline?.Clear(); _byPath = null;
         _queue = new List<Track>();
         bool ok = SaveNativeLibrary();
@@ -399,6 +754,7 @@ public partial class MainWindow
         _sortBaseline?.Remove(t);
         _queue.Remove(t);
         _removedPaths.Add(t.Path); // tombstone，重開唔復活
+        RemoveGhostReferences(new[] { t.Path });
         _byPath = null;
         bool ok = SaveNativeLibrary();
         BuildPlaylistNav(); ApplyFilter();
@@ -408,8 +764,8 @@ public partial class MainWindow
     // ---------- CUE 庫內變換 ----------
     // 回傳有冇改 _all（改咗要存檔+重篩）。兩個方向：
     // - cueEnabled 開 + cueAutoSplitOld 開：舊整檔（有外置 .cue 配對）拆分曲。
-    // - cueEnabled 熄：現有分曲收返做整檔一首（清單 #cue: 引用唔郁，
-    //   開返即拆返、引用即刻有效）。
+    // - cueEnabled 熄：現有分曲收返做整檔一首，清單/讚好引用
+    //   跟住收返整檔（開返拆嗰陣再展開做分曲）。
     // 內嵌 CUE 嘅舊整檔要逐首讀 tag 先知，唔喺呢度同步做（千幾首凍結
     // 介面），由背景掃描補（見 StartEmbeddedCueScan）。
     internal bool ApplyCueLibraryTransforms()
@@ -451,6 +807,8 @@ public partial class MainWindow
         }
         var result = new List<Track>(_all.Count);
         bool changed = false;
+        var remap = new Dictionary<string, List<string>>(
+            StringComparer.OrdinalIgnoreCase);
         foreach (Track t in _all)
         {
             string dir = Path.GetDirectoryName(t.RealPath) ?? "";
@@ -474,6 +832,15 @@ public partial class MainWindow
             catch { subs = new List<Track>(); }
             if (subs.Count > 1)
             {
+                // 釘選/DB 封面搬去分曲，清單/讚好整檔引用展開做分曲，
+                // 唔好拆完封面唔見、引用變幽靈。
+                foreach (var sub in subs)
+                {
+                    if (string.IsNullOrEmpty(sub.PinnedCover)
+                        && !string.IsNullOrEmpty(t.PinnedCover))
+                        sub.PinnedCover = t.PinnedCover;
+                }
+                remap[t.Path] = subs.Select(x => x.Path).ToList();
                 result.AddRange(subs);
                 changed = true;
             }
@@ -482,6 +849,7 @@ public partial class MainWindow
         if (!changed) return false;
         _all.Clear();
         _all.AddRange(result);
+        RemapPlaylistLikedReferences(remap);
         return true;
     }
 
@@ -490,6 +858,8 @@ public partial class MainWindow
         if (!_all.Any(t => t.Path.Contains("#cue:"))) return false;
         var result = new List<Track>(_all.Count);
         var seenReal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var remap = new Dictionary<string, List<string>>(
+            StringComparer.OrdinalIgnoreCase);
         foreach (Track t in _all)
         {
             if (!t.Path.Contains("#cue:"))
@@ -498,12 +868,18 @@ public partial class MainWindow
                 seenReal.Add(t.RealPath);
                 continue;
             }
+            // 清單/讚好分曲引用收返做整檔（去重），唔留幽靈
+            remap[t.Path] = new List<string> { t.RealPath };
             if (!seenReal.Add(t.RealPath)) continue; // 同碟其餘分曲收走
+            var subs = _all.Where(x => x.RealPath.Equals(t.RealPath,
+                StringComparison.OrdinalIgnoreCase)).ToList();
             // 整檔時長：分曲 CueEnd 最大值估算，冇就讀 tag。
-            double dur = _all
-                .Where(x => x.RealPath.Equals(t.RealPath,
-                    StringComparison.OrdinalIgnoreCase))
-                .Max(x => x.CueEndSecs ?? 0);
+            double dur = subs.Max(x => x.CueEndSecs ?? 0);
+            // 釘選可能喺任何一首分曲度，唔好淨睇第一首就唔見
+            string? pinned = subs.Select(x => x.PinnedCover)
+                .FirstOrDefault(c => !string.IsNullOrEmpty(c));
+            string? cover = subs.Select(x => x.CoverPath)
+                .FirstOrDefault(c => !string.IsNullOrEmpty(c));
             Track whole = dur > 0
                 ? new Track
                 {
@@ -511,16 +887,19 @@ public partial class MainWindow
                     Title = Path.GetFileNameWithoutExtension(t.RealPath),
                     Artist = t.Artist, Album = t.Album,
                     DurationSecs = dur,
-                    CoverPath = t.CoverPath, PinnedCover = t.PinnedCover,
+                    CoverPath = cover, PinnedCover = pinned,
                     SearchText = NormalizeForSearch(
                         $"{Path.GetFileNameWithoutExtension(t.RealPath)} {t.Artist} {t.Album}"),
                     IsMissing = t.IsMissing,
                 }
                 : ReadTrackTags(t.RealPath);
+            if (string.IsNullOrEmpty(whole.PinnedCover))
+                whole.PinnedCover = pinned;
             if (!_removedPaths.Contains(whole.Path)) result.Add(whole);
         }
         _all.Clear();
         _all.AddRange(result);
+        RemapPlaylistLikedReferences(remap);
         return true;
     }
 
@@ -571,21 +950,35 @@ public partial class MainWindow
                 if (!CueEnabledSetting || !CueAutoSplitOldSetting) return;
                 bool changed = false;
                 var result = new List<Track>(_all.Count);
+                var remap = new Dictionary<string, List<string>>(
+                    StringComparer.OrdinalIgnoreCase);
                 foreach (Track t in _all)
                 {
                     if (t.CueStartSecs == null
                         && !t.Path.Contains("#cue:")
-                        && found.TryGetValue(t.RealPath, out var subs))
+                        && found.TryGetValue(t.RealPath, out var foundSubs))
                     {
-                        result.AddRange(subs.Where(
-                            x => !_removedPaths.Contains(x.Path)));
-                        changed = true;
+                        var subs = foundSubs.Where(
+                            x => !_removedPaths.Contains(x.Path)).ToList();
+                        // 分曲全部俾移除記錄擋住就保留整檔，唔好成檔消失
+                        if (subs.Count > 1)
+                        {
+                            foreach (var sub in subs)
+                                if (string.IsNullOrEmpty(sub.PinnedCover)
+                                    && !string.IsNullOrEmpty(t.PinnedCover))
+                                    sub.PinnedCover = t.PinnedCover;
+                            remap[t.Path] = subs.Select(x => x.Path).ToList();
+                            result.AddRange(subs);
+                            changed = true;
+                            continue;
+                        }
                     }
-                    else result.Add(t);
+                    result.Add(t);
                 }
                 if (!changed) return;
                 _all.Clear();
                 _all.AddRange(result);
+                RemapPlaylistLikedReferences(remap);
                 _sortBaseline = new List<Track>(_all);
                 _byPath = null;
                 SaveNativeLibrary();
@@ -686,23 +1079,60 @@ public partial class MainWindow
     private void ExportPlaylistPrompt()
     {
         if (_playlists.Count == 0) { StatusText.Text = "未有播放清單"; return; }
+        // 用目前清單 Id 揀，唔好用名配對（同名清單會匯錯；唔喺
+        // 清單頁嗰陣舊版靜默匯出第一個清單）。
+        string? currentId = _navKind == "playlist"
+            ? ResolveCurrentPlaylistId() : null;
+        var pl = _playlists.FirstOrDefault(p => p.Id == currentId);
+        if (pl.Id == null)
+        {
+            StatusText.Text = "請先開啟要匯出的播放清單";
+            return;
+        }
         var dlg = new SaveFileDialog
         {
             Title = "匯出播放清單", Filter = "M3U 播放清單|*.m3u|JSON|*.json",
-            FileName = _playlists[0].Name,
+            FileName = pl.Name,
         };
         if (dlg.ShowDialog() != true) return;
-        var pl = _playlists.FirstOrDefault(p => p.Name == _navTitle, _playlists[0]);
         try
         {
             if (dlg.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
                 File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(
                     new { pl.Name, pl.Paths, Cover = PlaylistCoverPath(pl.Id) }));
             else
-                File.WriteAllLines(dlg.FileName,
-                    new[] { "#EXTM3U" }.Concat(
-                        pl.Paths.Select(p => p.Split("#cue:")[0]).Distinct(
-                            StringComparer.OrdinalIgnoreCase)));
+            {
+                // CUE 分曲寫 #MPN:CUE 註解（同 LibraryMgmt 格式），
+                // 匯入還原分曲；舊版剝走 #cue: 再 Distinct，成張碟
+                // 變整檔一首。
+                var byPath = new Dictionary<string, Track>(
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (var t in _all) byPath.TryAdd(t.Path, t);
+                var lines = new List<string> { "#EXTM3U", $"#PLAYLIST:{pl.Name}" };
+                foreach (string path in pl.Paths)
+                {
+                    byPath.TryGetValue(path, out var track);
+                    string real = path.Split("#cue:")[0];
+                    int secs = track != null && track.DurationSecs > 0
+                        ? (int)Math.Round(track.DurationSecs) : -1;
+                    string label = track == null
+                        ? Path.GetFileNameWithoutExtension(real)
+                        : string.IsNullOrWhiteSpace(track.Artist)
+                            ? track.Title : $"{track.Artist} - {track.Title}";
+                    lines.Add($"#EXTINF:{secs},{label.Replace('\n', ' ')}");
+                    int? cueNo = LibraryMgmt.CueTrackNoOf(path);
+                    if (cueNo.HasValue)
+                    {
+                        double cueStart = track?.CueStartSecs ?? 0;
+                        double cueEnd = track?.CueEndSecs ?? -1;
+                        lines.Add(string.Create(
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            $"#MPN:CUE {cueNo.Value} {cueStart:0.###} {cueEnd:0.###}"));
+                    }
+                    lines.Add(real);
+                }
+                File.WriteAllLines(dlg.FileName, lines);
+            }
             StatusText.Text = $"已匯出「{pl.Name}」";
         }
         catch (Exception ex) { StatusText.Text = $"匯出失敗：{ex.Message}"; }
@@ -715,9 +1145,10 @@ public partial class MainWindow
             Title = "匯入播放清單", Filter = "播放清單|*.m3u;*.m3u8;*.json",
         };
         if (dlg.ShowDialog() != true) return;
-        string name = Path.GetFileNameWithoutExtension(dlg.FileName);
-        string? importedCover = null;
-        List<string> paths;
+        string fallbackName = Path.GetFileNameWithoutExtension(dlg.FileName);
+        // 一個檔可以有多個清單（全部匯出 JSON {playlists:[...]}）：
+        // 舊版唔認呢個格式，建一個空清單當匯入成功。
+        var imported = new List<(string Name, List<string> Paths, string? Cover)>();
         try
         {
             if (dlg.FileName.EndsWith(".json",
@@ -728,38 +1159,86 @@ public partial class MainWindow
                 JsonElement root = doc.RootElement;
                 // 容忍唔同來源 JSON：Name/name、Paths/paths/tracks，
                 // 缺欄唔好 GetProperty 拋例外成個匯入死（舊版行為）。
-                string? JsonName(string n) =>
-                    root.ValueKind == JsonValueKind.Object
-                    && root.TryGetProperty(n, out var v)
+                static string? JsonStr(JsonElement el, string n) =>
+                    el.ValueKind == JsonValueKind.Object
+                    && el.TryGetProperty(n, out var v)
                     && v.ValueKind == JsonValueKind.String
                         ? v.GetString() : null;
-                name = JsonName("Name") ?? JsonName("name") ?? name;
-                importedCover = JsonName("Cover") ?? JsonName("cover");
-                JsonElement arr = default;
-                foreach (string key in new[] { "Paths", "paths", "tracks" })
-                    if (root.ValueKind == JsonValueKind.Object
-                        && root.TryGetProperty(key, out var v)
-                        && v.ValueKind == JsonValueKind.Array)
-                    { arr = v; break; }
-                if (root.ValueKind == JsonValueKind.Array) arr = root;
-                paths = arr.ValueKind == JsonValueKind.Array
-                    ? arr.EnumerateArray().Select(x =>
-                        x.ValueKind == JsonValueKind.String
-                            ? x.GetString() ?? ""
-                            : x.ValueKind == JsonValueKind.Object
-                                && x.TryGetProperty("Path", out var pv)
-                                ? pv.GetString() ?? ""
-                                : x.ValueKind == JsonValueKind.Object
-                                    && x.TryGetProperty("path", out var pv2)
-                                    ? pv2.GetString() ?? "" : "")
-                        .Where(x => x.Length > 0).ToList()
-                    : new List<string>();
+                static List<string> JsonPaths(JsonElement el)
+                {
+                    JsonElement arr = default;
+                    foreach (string key in new[] { "Paths", "paths", "tracks", "items" })
+                        if (el.ValueKind == JsonValueKind.Object
+                            && el.TryGetProperty(key, out var v)
+                            && v.ValueKind == JsonValueKind.Array)
+                        { arr = v; break; }
+                    if (el.ValueKind == JsonValueKind.Array) arr = el;
+                    return arr.ValueKind == JsonValueKind.Array
+                        ? arr.EnumerateArray().Select(x =>
+                            x.ValueKind == JsonValueKind.String
+                                ? x.GetString() ?? ""
+                                : JsonStr(x, "Path") ?? JsonStr(x, "path") ?? "")
+                            .Where(x => x.Length > 0).ToList()
+                        : new List<string>();
+                }
+                if (root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("playlists", out var lists)
+                    && lists.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in lists.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.Object) continue;
+                        imported.Add((
+                            JsonStr(item, "Name") ?? JsonStr(item, "name")
+                                ?? fallbackName,
+                            JsonPaths(item),
+                            JsonStr(item, "Cover") ?? JsonStr(item, "cover")));
+                    }
+                }
+                else
+                {
+                    imported.Add((
+                        JsonStr(root, "Name") ?? JsonStr(root, "name")
+                            ?? fallbackName,
+                        JsonPaths(root),
+                        JsonStr(root, "Cover") ?? JsonStr(root, "cover")));
+                }
             }
             else
             {
-                paths = File.ReadAllLines(dlg.FileName)
-                    .Where(l => l.Trim().Length > 0 && !l.StartsWith("#"))
-                    .Select(l => l.Trim()).ToList();
+                // M3U：#MPN:CUE 註解還原分曲路徑，URL 條目濾走
+                var paths = new List<string>();
+                string name = fallbackName;
+                int? pendingCue = null;
+                foreach (string raw in File.ReadAllLines(dlg.FileName))
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0) continue;
+                    if (line.StartsWith("#PLAYLIST:",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        string v = line["#PLAYLIST:".Length..].Trim();
+                        if (v.Length > 0) name = v;
+                    }
+                    else if (line.StartsWith("#MPN:CUE ",
+                                 StringComparison.OrdinalIgnoreCase))
+                    {
+                        var parts = line["#MPN:CUE ".Length..].Split(
+                            new[] { ' ', '\t' },
+                            StringSplitOptions.RemoveEmptyEntries);
+                        pendingCue = parts.Length > 0
+                            && int.TryParse(parts[0], out int no) ? no : null;
+                    }
+                    else if (line.StartsWith("#")) continue;
+                    else
+                    {
+                        if (!line.Contains("://"))
+                            paths.Add(pendingCue.HasValue
+                                ? $"{line}#cue:{pendingCue.Value}" : line);
+                        pendingCue = null;
+                    }
+                }
+                imported.Add((name, paths, null));
             }
         }
         catch (Exception ex)
@@ -768,40 +1247,70 @@ public partial class MainWindow
             return;
         }
         // 相對路徑跟播放清單檔所在資料夾解（M3U 常見寫法，舊版當絕對
-        // 路徑查唔到檔，清單入面全部變不存在）。
+        // 路徑查唔到檔，清單入面全部變不存在）。URL/非音訊檔濾走，
+        // 唔好入清單做幽靈；重複條目去重保留第一次出現。
         string baseDir = Path.GetDirectoryName(
             Path.GetFullPath(dlg.FileName)) ?? "";
-        paths = paths.Select(p =>
+        var cleaned = new List<(string Name, List<string> Paths, string? Cover)>();
+        foreach (var (name, rawPaths, cover) in imported)
         {
-            string real = p.Split("#cue:")[0];
-            if (Path.IsPathRooted(real) || baseDir.Length == 0) return p;
-            string suffix = p.Length > real.Length ? p[real.Length..] : "";
-            return Path.GetFullPath(Path.Combine(baseDir, real)) + suffix;
-        }).ToList();
-        await AddPathsToLibraryAsync(
-            paths.Select(p => p.Split("#cue:")[0]).Where(File.Exists));
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var paths = new List<string>();
+            foreach (string rawPath in rawPaths)
+            {
+                string p = rawPath.Trim();
+                if (p.Length == 0 || p.Contains("://")) continue;
+                string real = p.Split("#cue:")[0];
+                if (!AudioExts.Contains(
+                        Path.GetExtension(real).ToLowerInvariant()))
+                    continue;
+                string suffix = p.Length > real.Length ? p[real.Length..] : "";
+                string full = Path.IsPathRooted(real) || baseDir.Length == 0
+                    ? p
+                    : Path.GetFullPath(Path.Combine(baseDir, real)) + suffix;
+                if (seen.Add(full)) paths.Add(full);
+            }
+            cleaned.Add((name, paths, cover));
+        }
+        await AddPathsToLibraryAsync(cleaned
+            .SelectMany(x => x.Paths)
+            .Select(p => p.Split("#cue:")[0])
+            .Where(File.Exists)
+            .Distinct(StringComparer.OrdinalIgnoreCase));
         // 整檔路徑而庫入面係 CUE 分曲：展開成分曲路徑先對得上，
         // 否則匯入清單睇落有首數、開入去一首歌都冇（舊版斷點）。
         var knownPaths = new HashSet<string>(_all.Select(t => t.Path),
             StringComparer.OrdinalIgnoreCase);
-        var expanded = new List<string>();
-        foreach (string p in paths)
+        int totalTracks = 0;
+        foreach (var (name, paths, cover) in cleaned)
         {
-            if (knownPaths.Contains(p)) { expanded.Add(p); continue; }
-            var subs = _all.Where(t => t.Path.Contains("#cue:")
-                    && t.RealPath.Equals(p, StringComparison.OrdinalIgnoreCase))
-                .Select(t => t.Path).ToList();
-            if (subs.Count > 0) expanded.AddRange(subs);
-            else expanded.Add(p); // 檔案唔喺度都保留引用，搵返檔即有效
+            var expanded = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddExpanded(string p)
+            {
+                if (seen.Add(p)) expanded.Add(p);
+            }
+            foreach (string p in paths)
+            {
+                if (knownPaths.Contains(p)) { AddExpanded(p); continue; }
+                var subs = _all.Where(t => t.Path.Contains("#cue:")
+                        && t.RealPath.Equals(p, StringComparison.OrdinalIgnoreCase))
+                    .Select(t => t.Path).ToList();
+                if (subs.Count > 0)
+                    foreach (string sub in subs) AddExpanded(sub);
+                else AddExpanded(p); // 檔案唔喺度都保留引用，搵返檔即有效
+            }
+            string newId = Guid.NewGuid().ToString("N");
+            _playlists.Add((newId, name, expanded));
+            totalTracks += expanded.Count;
+            if (!string.IsNullOrWhiteSpace(cover) && File.Exists(cover))
+                AppSettings.Set("plCover:" + newId, cover);
         }
-        string newId = Guid.NewGuid().ToString("N");
-        _playlists.Add((newId, name, expanded));
-        if (!string.IsNullOrWhiteSpace(importedCover)
-            && File.Exists(importedCover))
-            AppSettings.Set("plCover:" + newId, importedCover);
         bool ok = SaveNativePlaylists();
         BuildPlaylistNav();
-        ReportSaveResult(ok, $"已匯入「{name}」（{expanded.Count} 首）");
+        ReportSaveResult(ok, cleaned.Count == 1
+            ? $"已匯入「{cleaned[0].Name}」（{totalTracks} 首）"
+            : $"已匯入 {cleaned.Count} 個播放清單（{totalTracks} 首）");
     }
 
     // ---------- 封面釘選 ----------
@@ -827,6 +1336,7 @@ public partial class MainWindow
                 Path.GetExtension(dlg.FileName));
             File.Copy(dlg.FileName, dest, overwrite: true);
             t.PinnedCover = dest;
+            _pinnedCoverCleared.Remove(t.Path); // 重新釘選解除 tombstone
             AppSettings.Set("pinned:" + t.Path, dest);
             InvalidateCoverCaches(t);
             bool ok = SaveNativeLibrary();
@@ -850,6 +1360,9 @@ public partial class MainWindow
             return;
         }
         t.PinnedCover = null;
+        // tombstone 入快照：淨清 Track+快照空值，merge 唔會清 DB
+        // pinned_cover，重開就復活。
+        _pinnedCoverCleared.Add(t.Path);
         AppSettings.Set("pinned:" + t.Path, "");
         InvalidateCoverCaches(t);
         bool ok = SaveNativeLibrary();
@@ -863,20 +1376,27 @@ public partial class MainWindow
     }
 
     // ---------- 歌詞（真接線 LyricsExtra，中央歌詞資料夾） ----------
-    private string LyricsCacheSizeText()
-        => LyricsExtra.FormatCacheSize(LyricsExtra.GetCacheStats());
-
     private void ClearLyricsCache()
     {
         var r = LyricsExtra.ClearOnlineLyricsCache();
+        InvalidateLyricsCacheSize();
+        RefreshLyricsCacheSizeAsync();
         StatusText.Text = $"歌詞快取已清除（{r.DeletedFiles} 首，編輯版保留）";
         if (_current != null) _ = LoadLyricsAsync(_current);
     }
 
     private string CurrentLyricsRawText()
-        => _current == null ? ""
-            : _currentLyricsRaw ?? LyricsExtra.TryReadEditedLyrics(_current)
-              ?? ReadLyricsText(_current) ?? "";
+    {
+        if (_current == null) return "";
+        // 原文只可以用返屬於目前首嗰陣：面板收起切歌冇載入新詞，
+        // _currentLyricsRaw 仲係上一首，唔核對就編輯/匯出錯詞。
+        if (_currentLyricsRaw != null
+            && string.Equals(_currentLyricsRawPath, _current.Path,
+                StringComparison.OrdinalIgnoreCase))
+            return _currentLyricsRaw;
+        return LyricsExtra.TryReadEditedLyrics(_current)
+            ?? ReadLyricsText(_current) ?? "";
+    }
 
     private async void EditCurrentLyrics()
     {
@@ -957,10 +1477,16 @@ public partial class MainWindow
 
     private void RefreshLyricsOffsetLabel()
     {
+        double offset = _current == null
+            ? 0 : LyricsExtra.GetLyricsOffset(_current);
+        // 全螢幕膠囊中間照舊版顯示秒數，設定頁保留毫秒講法
+        if (FsLyricsOffsetValue != null)
+            FsLyricsOffsetValue.Text = offset.ToString("0.0",
+                System.Globalization.CultureInfo.InvariantCulture) + " 秒";
         if (_lyricsOffsetLabel == null) return;
         _lyricsOffsetLabel.Text = _current == null
             ? "目前歌曲偏移：未播放"
-            : $"目前歌曲偏移：{LyricsExtra.GetLyricsOffset(_current) * 1000:+0;-0;0} 毫秒";
+            : $"目前歌曲偏移：{offset * 1000:+0;-0;0} 毫秒";
     }
 
     private void AdjustCurrentLyricsOffset(double delta)
@@ -970,7 +1496,8 @@ public partial class MainWindow
         RefreshLyricsOffsetLabel();
         _activeLyricIndex = -1;
         UpdateActiveLyric(force: true);
-        StatusText.Text = $"歌詞偏移 {v * 1000:+0;-0;0} 毫秒";
+        StatusText.Text = "歌詞偏移 " + v.ToString("0.0",
+            System.Globalization.CultureInfo.InvariantCulture) + " 秒";
     }
 
     private void ResetCurrentLyricsOffset()
@@ -1033,21 +1560,62 @@ public partial class MainWindow
             Title = "自訂程式圖標", Filter = "圖標/圖片|*.ico;*.png;*.jpg",
         };
         if (dlg.ShowDialog() != true) return;
+        // 先驗證載入到先儲存，壞檔唔會寫入設定令選擇狀態講大話。
+        if (Appearance.LoadIconSource(dlg.FileName) == null)
+        {
+            StatusText.Text = Appearance.LastError.Length > 0
+                ? Appearance.LastError : "圖標載入失敗";
+            RefreshAppIconChoice();
+            return;
+        }
         AppSettings.Set("appIcon", dlg.FileName);
         ApplyAppearanceSettings();
+        RefreshAppIconChoice();
+        StatusText.Text = Appearance.LastError.Length > 0
+            ? Appearance.LastError
+            : "自訂圖標已套用（桌面同開始捷徑即時更新）";
     }
+
+    private bool _bgDecodePending;
 
     internal void ApplyAppearanceSettings()
     {
         AppearanceSettings settings = Appearance.Reload();
+        // 背景圖未入快取：背景解碼，解完再套用，UI 唔同步解大圖。
+        if (_uiVersion != 2
+            && settings.Mode == BackgroundMode.Image
+            && !Appearance.IsBackgroundImageCached(settings)
+            && !_bgDecodePending)
+        {
+            _bgDecodePending = true;
+            var snapshot = settings;
+            _ = Task.Run(() =>
+            {
+                Appearance.LoadBackgroundImage(snapshot);
+                Dispatcher.BeginInvoke(() =>
+                {
+                    _bgDecodePending = false;
+                    ApplyAppearanceSettings();
+                });
+            });
+        }
         bool xp = _uiVersion == 2;
         // 先還原主題底先再覆寫：清除自訂背景/主色嗰陣先返得去主題，
         // 唔會留住舊圖/舊色（舊版清除冇反應根源）。ui_V2 再疊 XP 配色。
         Themes.Apply(_theme, save: false);
         if (xp) ApplyXpPalette();
-        // ui_V2 唔顯示自訂背景（圖/純色/窗口材質都唔透），保留 XP
-        // 原本底色；存低嘅設定唔郁，返 ui_V1 即刻照顯示。主色/圖標
-        // 照舊跟設定，淨係背景層改行主題（XP BaseBrush）。
+        bool customBg = !xp &&
+            ((settings.Mode == BackgroundMode.Image
+                && settings.BackgroundImagePath.Trim().Length > 0
+                && File.Exists(settings.BackgroundImagePath.Trim()))
+            || (settings.Mode == BackgroundMode.SolidColor
+                && Appearance.TryParseColor(
+                    settings.BackgroundColorHex, out _)));
+        // 優先次序（設定標籤有寫明）：自訂背景圖片/純色 > 窗口
+        // 材質 > 主題漸變。ui_V2 唔顯示自訂背景/材質，保留 XP
+        // 原本底色；存低嘅設定唔郁，返 ui_V1 即刻照顯示。
+        // 有自訂背景嗰陣材質連 DWM backdrop 都唔開（唔係開咗
+        // 俾不透明背景圖遮住白做），清除背景即自動返材質。
         AppearanceSettings effective = xp
             ? new AppearanceSettings
             {
@@ -1059,28 +1627,47 @@ public partial class MainWindow
                 CustomIconPath = settings.CustomIconPath,
                 Discord = settings.Discord,
             }
+            : customBg
+            ? new AppearanceSettings
+            {
+                Mode = settings.Mode,
+                BackgroundImagePath = settings.BackgroundImagePath,
+                BackgroundColorHex = settings.BackgroundColorHex,
+                BackgroundDarkness = settings.BackgroundDarkness,
+                BackgroundBlur = settings.BackgroundBlur,
+                BackgroundOpacity = settings.BackgroundOpacity,
+                Fit = settings.Fit,
+                Material = WindowMaterial.None,
+                AccentColorHex = settings.AccentColorHex,
+                AccentFromCover = settings.AccentFromCover,
+                CustomIconPath = settings.CustomIconPath,
+                Discord = settings.Discord,
+            }
             : settings;
         Appearance.ApplyAll(this, RootGrid, _theme, effective);
-        bool customBg = !xp &&
-            ((settings.Mode == BackgroundMode.Image
-                && settings.BackgroundImagePath.Trim().Length > 0
-                && File.Exists(settings.BackgroundImagePath.Trim()))
-            || (settings.Mode == BackgroundMode.SolidColor
-                && Appearance.TryParseColor(
-                    settings.BackgroundColorHex, out _)));
-        // 磨砂玻璃：面板半透明透出背景（WPF 冇 backdrop-filter，
-        // 背景層本身已模糊，效果接近；冇自訂背景嗰陣透出主題底）。
-        double scale = Math.Clamp(AppSettings.GetDouble("uiScale", 1.0), 0.8, 1.4);
-        FontSize = 14 * scale;
+        // 材質係咪真啟用（唔支援/失敗 fallback 主題底，面板唔好
+        // 跟住變半透明穿窿）。啟動未 Loaded 嗰陣 hwnd 可能未建立、
+        // MaterialActive 未更新，用「揀咗+支援」做預期值先套
+        // 面板，backdrop 由 SourceInitialized 延後套上。
+        bool materialOn = !xp && !customBg
+            && settings.Material != WindowMaterial.None
+            && Appearance.IsMaterialSupported(settings.Material)
+            && (Appearance.MaterialActive || !IsLoaded);
+        // 介面縮放全介面 LayoutTransform（UiPolish.ApplyUiScale），
+        // 唔再淨縮字體；動畫開關/速度即時更新 XAML 資源。
+        ApplyUiScale();
+        Motion.ApplyToResources();
         ApplyAppearanceExtras();
         RefreshPlayerAccent();
         RefreshOverhaulBackground();
-        // 磨砂/自訂背景半透明最後套，唔俾 RefreshOverhaulBackground
+        // 磨砂/自訂背景/材質半透明最後套，唔俾 RefreshOverhaulBackground
         // 嘅側欄底色覆寫返（之前磨砂開咗都冇反應根源之一）。
         // ui_V2 連磨砂半透明都唔套，唔好透出自訂背景/整走 XP 樣；
         // 半透明還原嗰步會將側欄/底欄等寫返資源色，最後重套
         // StyleXpChrome 先至係 XP 銀藍漸變原本樣。
-        ApplyPanelTranslucency(customBg || (!xp && FrostedGlassEnabled));
+        ApplyPanelTranslucency(
+            customBg || materialOn || (!xp && FrostedGlassEnabled),
+            materialOn);
         if (xp) StyleXpChrome();
     }
 
@@ -1088,12 +1675,21 @@ public partial class MainWindow
     // 係不透明 Side 色，會遮住背景。自訂背景開住嗰陣將呢啲面板轉
     // 半透明（保留主題色調、透出背景），清除即還原資源引用。
     // 設定頁例外：佢疊喺歌單上面，半透明會睇穿後面歌名/封面，
-    // 文字同控件全部糊埋一齊。無論磨砂定自訂背景，設定面板同
-    // 分類卡永遠用不透明主題底色，磨砂效果只套其他面板。
-    private void ApplyPanelTranslucency(bool customBg)
+    // 文字同控件全部糊埋一齊。無論磨砂/自訂背景/材質，設定面板
+    // 同分類卡永遠用不透明主題底色，效果只套其他面板同主區。
+    private void ApplyPanelTranslucency(bool translucent,
+        bool materialOn = false)
     {
         SettingsPanel.SetResourceReference(
             Border.BackgroundProperty, "BaseBrush");
+        // 全螢幕覆蓋層：材質開住底色全透明，封面模糊圖（0.55）
+        // 疊喺 backdrop 上面；冇封面就直接透材質。關材質還原
+        // 主題底，唔留透明穿窿。
+        if (materialOn)
+            FullscreenPanel.Background = Brushes.Transparent;
+        else
+            FullscreenPanel.SetResourceReference(
+                Border.BackgroundProperty, "BaseBrush");
         foreach (Border card in new[]
         {
             SettingsCatLibrary, SettingsCatPlaylists, SettingsCatPlayback,
@@ -1106,8 +1702,10 @@ public partial class MainWindow
 
         // 磨砂要明顯：之前 alpha 0xC8（78% 不透明）透出嚟嘅又係
         // 同色主題底，肉眼等於冇開。磨砂用 55% 不透明，透出
-        // 漸變光暈/自訂背景；淨自訂背景維持 78% 保文字清晰。
-        byte alpha = FrostedGlassEnabled ? (byte)0x8C : (byte)0xC8;
+        // 漸變光暈/自訂背景/材質；淨材質用 60%（主區已全透，
+        // 面板留少少主題色調分層）；淨自訂背景維持 78% 保清晰。
+        byte alpha = FrostedGlassEnabled ? (byte)0x8C
+            : materialOn ? (byte)0x99 : (byte)0xC8;
         // 頂欄唔入呢度：ui_V1 係透明漸變（背景透出）、ui_V2 係
         // XP 藍色漸變，磨砂/自訂背景覆寫會整走兩邊原本個樣。
         (Border Panel, string Resource, string Hex)[] panels =
@@ -1119,7 +1717,7 @@ public partial class MainWindow
         };
         foreach (var (panel, resource, hex) in panels)
         {
-            if (!customBg)
+            if (!translucent)
             {
                 panel.SetResourceReference(Border.BackgroundProperty, resource);
                 continue;
@@ -1167,6 +1765,11 @@ public partial class MainWindow
             Dispatcher.BeginInvoke(() => OnAppSettingChanged(key));
             return;
         }
+        // 縮放同動畫開關/速度唔等去抖：拖緊滑桿即刻見到效果，
+        // 之後去抖嗰次 ApplyAppearanceSettings 再對齊背景/面板。
+        if (key == "uiScale") ApplyUiScale();
+        if (key is "animations" or "animSpeed")
+            Motion.ApplyToResources();
         switch (key)
         {
             case "bgImage":
@@ -1204,14 +1807,21 @@ public partial class MainWindow
             case "animations":
             case "windowMaterial":
             case "uiFont":
-            case "searchCentered":
             case "frostedGlass":
             case "coverRotate":
             case "theme": // 轉主題會覆寫自訂主色，套返一次
                 Debounce(ref _appearanceDebounce, 200,
                     ApplyAppearanceSettings);
                 break;
+            case "searchCentered":
+                // 即時還原/置中，唔等外觀去抖，撳完即刻郁。
+                UpdateSearchBorderLayout();
+                break;
             case "playSpeed":
+                ApplyLiveAudioFx();
+                // 變速要更新 Discord 時間軸（去重 key 包倍率/錨點）
+                Debounce(ref _discordDebounce, 600, () => UpdateIntegrations());
+                break;
             case "keepPitch":
             case "pitchSemitones":
             case "reverbMix":
@@ -1243,7 +1853,8 @@ public partial class MainWindow
             case "discordEnabled":
             case "discordShowPaused":
             case "discordUploadCover":
-                Debounce(ref _discordDebounce, 600, () => UpdateIntegrations());
+            case "discordShowCover":
+                Debounce(ref _discordDebounce, 600, () => { UpdateIntegrations(); RefreshDiscordPreview(); });
                 break;
             case "cueEnabled":
             case "cueAutoSplitOld":
@@ -1260,9 +1871,18 @@ public partial class MainWindow
                     ApplySavedSortMode();
                     BuildPlaylistNav();
                     ApplyFilter();
+                    // 佇列跟返變換後嘅歌：隱藏/收返嘅分曲唔好照播
+                    _queue = NavTracks();
+                    _shuffleQueue.Clear();
+                    _pendingRandomNext = null;
                 });
                 break;
             case "animSpeed":
+                // XAML 資源已即時更新（上面）；背景漂移 SpeedRatio
+                // 同封面旋轉時長要重套先跟新速度，去抖做。
+                Debounce(ref _appearanceDebounce, 200,
+                    ApplyAppearanceSettings);
+                break;
             case "smoothScroll":
                 // 讀取端即時讀設定，呢度唔使做嘢；列明等核查唔好
                 // 誤判未接通。平滑捲動熄咗即刻行原生滾輪。
@@ -1280,6 +1900,17 @@ public partial class MainWindow
                 if (AppSettings.Get("spectrum") == "1" && !_lyricsVisible
                     && _uiVersion == 1)
                     SetRightPanel("lyrics");
+                break;
+            case "lyricsPreloadNext":
+            case "onlineLyrics":
+                if (AppSettings.Get("lyricsPreloadNext") == "0"
+                    || AppSettings.Get("onlineLyrics") == "0")
+                {
+                    _lyricsPreloadCts?.Cancel();
+                    LyricsExtra.ClearPreloadedLyrics();
+                }
+                else if (_current != null)
+                    _ = PreloadNextLyricsAsync(PeekNext(auto: true, out _));
                 break;
             case "cueSkipInstrumental":
                 _pendingRandomNext = null; // 下次 PeekNext 用新開關重抽
@@ -1351,9 +1982,10 @@ public partial class MainWindow
                 .OrderBy(t => t.Artist, StringComparer.CurrentCultureIgnoreCase)
                 .ThenBy(t => t.Album, StringComparer.CurrentCultureIgnoreCase)
                 .ThenBy(t => rank[t]).ToList(),
+            // 同專輯保留 baseline 次序（CUE 分曲曲號次序），唔好
+            // 再按歌名排亂分曲次序
             4 => _sortBaseline
                 .OrderBy(t => t.Album, StringComparer.CurrentCultureIgnoreCase)
-                .ThenBy(t => t.Title, StringComparer.CurrentCultureIgnoreCase)
                 .ThenBy(t => rank[t]).ToList(),
             _ => new List<Track>(_sortBaseline),
         };

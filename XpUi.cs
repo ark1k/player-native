@@ -112,6 +112,8 @@ public partial class MainWindow
             QueuePanel.Visibility = Visibility.Collapsed;
             QueueColumn.Width = new GridLength(0);
             Grid.SetColumn(NowPanel, 2);
+            CancelColumnWidthAnimation(LyricsColumn);
+            CancelColumnWidthAnimation(SidebarColumn);
             LyricsColumn.Width = new GridLength(_lyricsVisible ? 292 : 0);
             NowPanel.Visibility = _lyricsVisible
                 ? Visibility.Visible : Visibility.Collapsed;
@@ -157,6 +159,10 @@ public partial class MainWindow
         QueueTitleText.Text = "正在播放清單";
         NowPanel.Background = Grad(("#1D4E89", 0), ("#0B2A52", 1));
         NowPanel.CornerRadius = new CornerRadius(0); // XP 直角
+        // 右欄封面跟 XP 樣：3px（同底欄 XP 封面一樣），唔用
+        // ui_V1 嘅 6px；大細唔變，要 Refresh 先更新到 clip 半徑。
+        PanelCoverBorder.CornerRadius = new CornerRadius(3);
+        RoundedCoverClip.Refresh(PanelCoverImage);
         SetPanelScope(NowPanel);
 
         // 底欄銀藍金屬＋綠色 LCD＋圓形金屬掣
@@ -282,6 +288,10 @@ public partial class MainWindow
         QueueTitleText.Text = "佇列";
         NowPanel.SetResourceReference(Border.BackgroundProperty, "SideBrush");
         NowPanel.CornerRadius = new CornerRadius(8, 0, 0, 0);
+        // 右欄封面返 ui_V1 細圓角 6px（XP 嗰陣係 3px），
+        // 大細唔變，要 Refresh 先更新到 clip 半徑。
+        PanelCoverBorder.CornerRadius = new CornerRadius(6);
+        RoundedCoverClip.Refresh(PanelCoverImage);
         BottomBar.SetResourceReference(Border.BackgroundProperty, "SideBrush");
         BottomBar.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
         NowPlayingArea.Background = NowPlayingHoverBrush;
@@ -295,11 +305,12 @@ public partial class MainWindow
         NowArtistText.FontSize = 12.5;
         NowChevron.SetResourceReference(
             System.Windows.Shapes.Shape.StrokeProperty, "FaintBrush");
-        NowCoverBorder.Width = 48;
-        NowCoverBorder.Height = 48;
+        NowCoverBorder.Width = 56;
+        NowCoverBorder.Height = 56;
         SeekTrack.Height = 3;
         SeekFill.Height = 3;
-        NowCoverBorder.CornerRadius = new CornerRadius(10);
+        // 跟中間清單行封面一樣 8（同 XAML 初始值一致，唔好再寫 10）
+        NowCoverBorder.CornerRadius = new CornerRadius(8);
         foreach (var b in new[]
                  {
                      ShuffleButton, PrevButton, NextButton, RepeatButton,
@@ -357,7 +368,10 @@ public partial class MainWindow
         _xpNowTab = now;
         _xpTab = tab ?? (now ? "now" : "library");
         StyleXpTabs();
-        // 左導覽兩個分頁都常駐（照預覽），除非用戶自己收起側欄
+        // 左導覽兩個分頁都常駐（照預覽），除非用戶自己收起側欄；
+        // 直接定寬前取消欄寬動畫，唔留定寬裁剪／逐幀覆寫。
+        CancelColumnWidthAnimation(SidebarColumn);
+        CancelColumnWidthAnimation(LyricsColumn);
         SidebarColumn.Width = new GridLength(_sidebarCollapsed ? 0 : 232);
         SidebarPanel.Visibility = _sidebarCollapsed
             ? Visibility.Collapsed : Visibility.Visible;
@@ -503,8 +517,11 @@ public partial class MainWindow
     private string CurrentXpLyricLine()
     {
         if (_current == null) return "";
-        // 主歌詞面板已載入目前歌：用佢嘅亮起行（連線上歌詞）
-        if (_lyricsPendingTrack == null)
+        // 主歌詞面板已載入目前歌：用佢嘅亮起行（連線上歌詞）。
+        // 要核對清單屬於目前歌：切歌載入期間 _lyricLines 仲係
+        // 上一首，淨睇 pending 會顯示上一首行。
+        if (_lyricsPendingTrack == null
+            && _lyricLinesTrackPath == _current.Path)
         {
             var active = _lyricLines.FirstOrDefault(l => l.IsActive);
             if (active != null) return active.Text;
@@ -575,7 +592,6 @@ public partial class MainWindow
             Margin = new Thickness(0, 12, 0, 0),
             Foreground = (Brush)FindResource("TextBrush"),
             IsChecked = CoverAccentEnabled,
-            ToolTip = "全螢幕播放頁嘅進度條、播放掣同亮起歌詞跟目前封面主色；冇封面沿用主題主色，主畫面唔受影響。",
         };
         cb.Click += (_, _) =>
         {

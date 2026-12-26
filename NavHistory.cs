@@ -23,6 +23,8 @@ public partial class MainWindow
     {
         public string NavKind = "all";
         public string NavTitle = "";
+        // 清單用 Id 識別：同名清單/改名之後用名會去錯清單
+        public string? PlaylistId;
         public List<string>? NavOrder;
         public bool AlbumView;
         public bool ArtistView;
@@ -42,9 +44,11 @@ public partial class MainWindow
 
         public bool SameState(NavEntry o) =>
             NavKind == o.NavKind && NavTitle == o.NavTitle
+            && (NavKind != "playlist" || PlaylistId == o.PlaylistId)
             && AlbumView == o.AlbumView && ArtistView == o.ArtistView
             && SettingsOpen == o.SettingsOpen
-            && (!SettingsOpen || SettingsCat == o.SettingsCat)
+            // 設定分類唔入棧：轉分類只更新現格（NavRecordNow），
+            // 舊版每格分類都入棧，返回要逐格退分類先出到設定。
             && Fullscreen == o.Fullscreen
             && (!Fullscreen || FsPane == o.FsPane)
             && XpNowTab == o.XpNowTab && XpTab == o.XpTab
@@ -88,6 +92,8 @@ public partial class MainWindow
     {
         NavKind = _navKind,
         NavTitle = _navTitle,
+        PlaylistId = _navKind == "playlist"
+            ? ResolveCurrentPlaylistId() : null,
         NavOrder = _navOrder == null ? null : new List<string>(_navOrder),
         AlbumView = _albumView,
         ArtistView = _artistView,
@@ -99,6 +105,21 @@ public partial class MainWindow
         XpTab = _xpTab,
         XpPane = _xpPane,
     };
+
+    // 目前清單 Id：同名清單用名+內容次序分辨；完全同名同內容
+    // 分唔到就用第一個（畫面本身亦無從分辨）。
+    private string? ResolveCurrentPlaylistId()
+    {
+        var byName = _playlists.Where(p => p.Name == _navTitle).ToList();
+        if (byName.Count <= 1) return byName.FirstOrDefault()?.Id;
+        if (_navOrder != null)
+        {
+            var exact = byName.FirstOrDefault(
+                p => p.Paths.SequenceEqual(_navOrder));
+            if (exact != null) return exact.Id;
+        }
+        return byName[0].Id;
+    }
 
     private static double ScrollOffsetOf(DependencyObject root)
         => FindScrollViewer(root)?.VerticalOffset ?? 0;
@@ -201,12 +222,25 @@ public partial class MainWindow
             string title = st.NavTitle;
             List<string>? order = st.NavOrder == null
                 ? null : new List<string>(st.NavOrder);
-            if (kind == "playlist"
-                && !_playlists.Any(p => p.Name == title))
+            if (kind == "playlist")
             {
-                kind = "all";
-                title = "全部歌曲";
-                order = null;
+                // Id 優先（改名都去得返啱嗰個），冇 Id 先用名；
+                // 清單俾人刪走就退返全部歌曲（照舊版）
+                var pl = (st.PlaylistId != null
+                        ? _playlists.FirstOrDefault(p => p.Id == st.PlaylistId)
+                        : null)
+                    ?? _playlists.FirstOrDefault(p => p.Name == title);
+                if (pl == null)
+                {
+                    kind = "all";
+                    title = "全部歌曲";
+                    order = null;
+                }
+                else
+                {
+                    title = pl.Name;
+                    order = new List<string>(pl.Paths);
+                }
             }
             else if (kind == "liked")
             {
@@ -293,13 +327,21 @@ public partial class MainWindow
 
     private void NavRefreshButton_Click(object sender, RoutedEventArgs e)
     {
-        // 圖示轉一圈做 feedback（motion graphic，唔好撳完冇反應）
+        // 圖示轉一圈做 feedback（motion graphic，唔好撳完冇反應）；
+        // 時長經 Motion，熄咗界面動畫就唔轉、animSpeed 跟倍率。
+        double spinMs = Motion.DurationMs(600);
         foreach (var t in new[]
                  { NavRefreshIconTransform, XpNavRefreshIconTransform })
         {
+            if (spinMs <= 0)
+            {
+                t.BeginAnimation(RotateTransform.AngleProperty, null);
+                t.Angle = 0;
+                continue;
+            }
             t.BeginAnimation(RotateTransform.AngleProperty,
                 new DoubleAnimation(0, 360,
-                    new Duration(TimeSpan.FromMilliseconds(600)))
+                    new Duration(TimeSpan.FromMilliseconds(spinMs)))
                 {
                     EasingFunction = new CubicEase
                     {
