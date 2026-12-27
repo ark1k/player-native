@@ -98,6 +98,21 @@ public static class LyricsExtra
             }
             catch { /* 讀唔到當冇 */ }
         }
+        // 舊版中央檔名用歌曲檔名（stem）唔係歌名，撞名版仲有
+        // hash 後綴：候選名對唔上嗰陣靠標記索引搵返自己嗰份，
+        // 舊版編輯過嘅歌詞原生版先讀得返。
+        string? byMarker = CentralFileByMarker(track.Path);
+        if (byMarker != null)
+        {
+            try
+            {
+                string raw = ReadTextFile(byMarker);
+                if (ExtractSongPathMarker(raw) == track.Path
+                    && !HasOnlineCacheMarker(raw))
+                    return NormalizeLyricsBody(raw);
+            }
+            catch { /* 讀唔到當冇 */ }
+        }
         return null;
     }
 
@@ -140,7 +155,104 @@ public static class LyricsExtra
             }
             catch { /* 讀唔到當冇 */ }
         }
+        // 對齊舊版候選名（lyrics.rs candidate_names）：舊版中央
+        // 檔名以歌曲檔名 stem 為準——「歌手 - stem.lrc」同
+        // 「stem.lrc」，唔係歌名；檔名同歌名唔同（曲號前綴等）
+        // 嗰陣原生之前讀唔到舊版嗰份，要上網再搵、搵唔到就
+        // 變成冇歌詞。規則跟舊版 find_in：標記係另一首歌跳過，
+        // 無標記照接受。
+        foreach (string name in LegacyCentralCandidateNames(track))
+        {
+            string path = Path.Combine(CentralLyricsDir, name);
+            try
+            {
+                if (!File.Exists(path)) continue;
+                string raw = ReadTextFile(path);
+                string? marker = ExtractSongPathMarker(raw);
+                if (marker != null
+                    && !string.Equals(marker, track.Path,
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string body = NormalizeLyricsBody(raw);
+                if (body.Length > 0) return body;
+            }
+            catch { /* 讀唔到當冇 */ }
+        }
+        // 撞名 hash 版檔名計唔返（舊版 Rust hash），靠標記索引。
+        string? byMarker = CentralFileByMarker(track.Path);
+        if (byMarker != null)
+        {
+            try
+            {
+                string raw = ReadTextFile(byMarker);
+                if (ExtractSongPathMarker(raw) == track.Path)
+                {
+                    string body = NormalizeLyricsBody(raw);
+                    if (body.Length > 0) return body;
+                }
+            }
+            catch { /* 讀唔到當冇 */ }
+        }
         return null;
+    }
+
+    // 舊版中央候選名：歌手 - stem、stem（hash 版靠標記索引）。
+    private static IEnumerable<string> LegacyCentralCandidateNames(Track track)
+    {
+        string stem = LegacySanitize(
+            Path.GetFileNameWithoutExtension(track.RealPath));
+        if (stem.Length == 0) stem = "未知歌曲";
+        string artist = LegacySanitize((track.Artist ?? "").Trim());
+        if (artist.Length > 0)
+            yield return artist + " - " + stem + ".lrc";
+        yield return stem + ".lrc";
+    }
+
+    // 舊版 sanitize：非法字元轉底線、尾部唔留點/空格、截 80 字。
+    private static string LegacySanitize(string name)
+    {
+        string outText = string.Concat((name ?? "").Select(c =>
+            "\\/:*?\"<>|".Contains(c) ? '_' : c));
+        outText = outText.TrimEnd('.', ' ');
+        if (outText.Length > 80)
+            outText = outText[..80].TrimEnd('.', ' ');
+        return outText;
+    }
+
+    // 中央資料夾標記索引：marker 路徑 -> 檔案路徑，資料夾
+    // 修改時間變先重建，唔逐首歌掃成個資料夾。
+    private static readonly object _centralIndexLock = new();
+    private static Dictionary<string, string>? _centralMarkerIndex;
+    private static DateTime _centralIndexDirTime;
+
+    private static string? CentralFileByMarker(string trackPath)
+    {
+        try
+        {
+            if (!Directory.Exists(CentralLyricsDir)) return null;
+            DateTime dirTime = Directory.GetLastWriteTimeUtc(CentralLyricsDir);
+            lock (_centralIndexLock)
+            {
+                if (_centralMarkerIndex == null
+                    || dirTime != _centralIndexDirTime)
+                {
+                    var index = new Dictionary<string, string>(
+                        StringComparer.OrdinalIgnoreCase);
+                    foreach (string path in Directory.EnumerateFiles(
+                                 CentralLyricsDir, "*.lrc"))
+                    {
+                        string? marker = TryExtractMarkerFromFile(path);
+                        if (marker != null)
+                            index.TryAdd(marker, path);
+                    }
+                    _centralMarkerIndex = index;
+                    _centralIndexDirTime = dirTime;
+                }
+                return _centralMarkerIndex.TryGetValue(trackPath, out var hit)
+                    ? hit : null;
+            }
+        }
+        catch { return null; }
     }
 
     /// <summary>
@@ -334,6 +446,10 @@ public static class LyricsExtra
     private static string ReadTextFile(string path)
         => DecodeTextBytes(File.ReadAllBytes(path));
 
+    /// <summary>讀同名 .lrc/.txt（舊編碼解碼同中央檔一致）。</summary>
+    public static string ReadSidecarLyricsFile(string path)
+        => ReadTextFile(path);
+
     private static string DecodeTextBytes(byte[] bytes)
     {
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
@@ -348,7 +464,28 @@ public static class LyricsExtra
         }
         catch (DecoderFallbackException)
         {
-            return Encoding.UTF8.GetString(bytes); // 取代字元兜底，唔阻載入
+            // 對齊舊版：試 GBK / Big5 / Shift-JIS / EUC-JP，揀
+            // 取代字元最少、漢字假名最合理嗰個，唔好成份亂碼
+            // 仲擋住線上搜尋。
+            string? best = null;
+            long bestScore = long.MinValue;
+            foreach (int codePage in new[] { 936, 950, 932, 51932 })
+            {
+                try
+                {
+                    var enc = Encoding.GetEncoding(codePage,
+                        EncoderFallback.ExceptionFallback,
+                        DecoderFallback.ExceptionFallback);
+                    string text = enc.GetString(bytes);
+                    long cjk = text.Count(c => c is >= '\u4E00' and <= '\u9FFF'
+                        or >= '\u3040' and <= '\u30FF');
+                    long kana = text.Count(c => c is >= '\u3040' and <= '\u30FF');
+                    long score = cjk * 2 + kana * 3;
+                    if (score > bestScore) { bestScore = score; best = text; }
+                }
+                catch { /* 呢個碼頁解唔到，試下一個 */ }
+            }
+            return best ?? Encoding.UTF8.GetString(bytes);
         }
     }
 

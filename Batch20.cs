@@ -133,12 +133,15 @@ public partial class MainWindow
         menu.Items.Add(removeFromList);
         menu.Items.Add(Item("從音樂庫移除", ts =>
         {
-            if (ts.Count > 1 && MessageBox.Show(
+            void DoRemove()
+            {
+                foreach (var t in ts) RemoveTrackFromLibrary(t);
+            }
+            if (ts.Count > 1)
+                ShowConfirmDialog("從音樂庫移除",
                     $"確定從音樂庫移除 {ts.Count} 首歌曲？歌曲檔案不會被刪除。",
-                    "從音樂庫移除", MessageBoxButton.OKCancel,
-                    MessageBoxImage.Warning) != MessageBoxResult.OK)
-                return;
-            foreach (var t in ts) RemoveTrackFromLibrary(t);
+                    "移除", DoRemove);
+            else DoRemove();
         }));
         return menu;
     }
@@ -358,9 +361,11 @@ public partial class MainWindow
         AppSettings.Set("appIcon", "");
         AppSettings.Set("customIcon", "");
         AppSettings.Set("iconPath", "");
-        ApplyAppearanceSettings(); // 視窗＋捷徑即時還原預設
+        // 狀態列等捷徑真係寫完先報結果，唔預先話「即時更新」。
+        StatusText.Text = "程式圖標還原中，正在更新桌面捷徑…";
+        ApplyAppearanceSettings(result => Dispatcher.BeginInvoke(
+            () => StatusText.Text = result.Message));
         RefreshAppIconChoice();
-        StatusText.Text = "程式圖標已還原預設（桌面同開始捷徑即時更新）";
     }
 
     // 設定分類：頂部橫排膠囊，撳邊個只顯示邊個卡（照預覽）。
@@ -561,7 +566,7 @@ public partial class MainWindow
         appearance.Children.Add(SettingCheck("spectrum", "頻譜顯示"));
         appearance.Children.Add(SettingCheck("coverRotate", "封面旋轉"));
         appearance.Children.Add(SettingCheck("searchCentered", "搜尋欄置中"));
-        appearance.Children.Add(SettingText("uiFont", "字體（留空跟預設，ui_V2 不變）", "", ApplyFontFamily));
+        appearance.Children.Add(FontSettingPanel());
         appearance.Children.Add(SettingCombo("windowMaterial",
             "窗口材質（ui_V1）",
             new[]

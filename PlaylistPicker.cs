@@ -552,20 +552,34 @@ public partial class MainWindow
     }
 
     // 分組撳專輯標題：select 曬入面歌（照舊版），之後右鍵
-    // 加入播放清單/佇列成批操作。Ctrl 撳=加/減成張專輯。
+    // 加入播放清單/佇列成批操作。Ctrl 撳=加/減成張專輯；
+    // Shift 撳另一張專輯=由錨點段連到呢張專輯之間全部選
+    // （之前撳專輯 select 完，Shift 撳其他專輯會清走晒）。
     private void AlbumHeader_MouseLeftButtonDown(
         object sender, MouseButtonEventArgs e)
     {
         if (sender is not FrameworkElement fe
             || fe.DataContext is not AlbumBlock block)
             return;
-        bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+        var mods = Keyboard.Modifiers;
+        bool ctrl = (mods & ModifierKeys.Control) != 0;
+        bool shift = (mods & ModifierKeys.Shift) != 0;
+        if (shift && block.Tracks.Count > 0
+            && TrySelectShiftRange(block.Tracks[0],
+                block.Tracks[^1], ctrl))
+        {
+            StatusText.Text =
+                $"已選取 {TrackList.SelectedItems.Count} 首歌曲";
+            e.Handled = true;
+            return;
+        }
         bool allSelected = block.Tracks.Count > 0 && block.Tracks.All(
             t => TrackList.SelectedItems.Contains(t));
         if (ctrl && allSelected)
         {
             foreach (var t in block.Tracks)
                 TrackList.SelectedItems.Remove(t);
+            // 取消選取唔郁錨點：唔好 Shift 一撳又選返呢張。
         }
         else
         {
@@ -573,8 +587,11 @@ public partial class MainWindow
             foreach (var t in block.Tracks)
                 if (!TrackList.SelectedItems.Contains(t))
                     TrackList.SelectedItems.Add(t);
+            // 成張專輯做錨點段，之後 Shift 撳其他歌/專輯
+            // 連埋成張專輯一齊範圍選。
+            SetSelectionAnchor(block.Tracks.FirstOrDefault(),
+                block.Tracks.LastOrDefault());
         }
-        _selectionAnchor = block.Tracks.FirstOrDefault();
         SyncMultiSelectedVisual();
         StatusText.Text = ctrl && allSelected
             ? $"已取消選取專輯「{block.Album}」"

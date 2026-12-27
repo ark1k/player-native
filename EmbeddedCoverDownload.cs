@@ -113,8 +113,7 @@ public partial class MainWindow
             .ToList();
         if (tracks.Count == 0)
         {
-            MessageBox.Show(this, noCoverMessage, "下載內嵌封面原圖",
-                MessageBoxButton.OK, MessageBoxImage.Information);
+            ShowInfoDialog("下載內嵌封面原圖", noCoverMessage);
             return;
         }
 
@@ -155,11 +154,7 @@ public partial class MainWindow
                 ? $"讀取內嵌封面失敗：{result.Error.Message}"
                 : noCoverMessage;
             StatusText.Text = message;
-            MessageBox.Show(this, message, "下載內嵌封面原圖",
-                MessageBoxButton.OK,
-                result.Error != null && tracks.Count == 1
-                    ? MessageBoxImage.Warning
-                    : MessageBoxImage.Information);
+            ShowInfoDialog("下載內嵌封面原圖", message);
             return;
         }
 
@@ -197,8 +192,7 @@ public partial class MainWindow
         {
             string message = $"儲存內嵌封面失敗：{ex.Message}";
             StatusText.Text = message;
-            MessageBox.Show(this, message, "下載內嵌封面原圖",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            ShowInfoDialog("下載內嵌封面原圖", message);
         }
     }
 

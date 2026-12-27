@@ -30,6 +30,7 @@ public partial class MainWindow
     private Point _albumGhostShown;
     private bool _albumGhostInit;
     private double _albumLineShown = double.NaN;
+    private long _albumDragLastTickMs;
     // 容器回收安全：記低容器而家代表邊張專輯，回收去第二張
     // 即刻重套，唔好殘留舊讓位/隱形跟去新區塊（亂跳重疊根源之一）。
     private readonly Dictionary<ListBoxItem, (AlbumBlock Block, double Shift)>
@@ -129,6 +130,11 @@ public partial class MainWindow
     {
         var block = _albumDragBlock!;
         _dblClickCandidate = null; // 拉專輯唔播歌
+        // 飛輪滑行未停就開始拖：舊平滑目標會繼續推捲動，
+        // 拉拉下成個清單突然自己上咗去。拖動開始即停喺而家位置。
+        if (FindScrollViewer(AlbumList) is { } dragSv)
+            CancelSmoothScroll(dragSv);
+        _albumDragLastTickMs = Environment.TickCount64;
         _albumDragging = true;
         _albumDragFrom = _albumBlocks.IndexOf(block);
         _albumDragRest = _albumBlocks.Where(b => b != block).ToList();
@@ -218,7 +224,12 @@ public partial class MainWindow
             if (insert >= 0) continue;
             double visualTop = AlbumLayoutTop(item, AlbumList)
                 + IntendedAlbumShift(i);
-            if (pos.Y < visualTop + AlbumBlockHeight(_albumDragRest[i]) / 2)
+            // 判定中心照舊版封頂 min(高,120)/2：25 首嗰種高專輯
+            // 用半高要拉到區塊中段（幾百 px）先翻落點，用戶一路
+            // 拉一路捲，翻嗰下成張專輯突然讓位跳上去。封頂後
+            // 指標過咗標題區下少少就翻，落點跟手唔突然。
+            if (pos.Y < visualTop
+                + Math.Min(AlbumBlockHeight(_albumDragRest[i]), 120) / 2)
                 insert = i;
         }
         if (lastRealized < 0) return false;
@@ -348,19 +359,31 @@ public partial class MainWindow
         { _albumDragTimer?.Stop(); return; }
         var sv = FindScrollViewer(AlbumList);
         bool scrolled = false;
-        if (sv != null && sv.ScrollableHeight > 0)
+        // 邊緣捲速以時間計兼封頂（最高約 520px/秒）：舊法
+        // 14px/幀，幀遲到/計時器補幀嗰陣一步跳幾十 px，
+        // 拉到邊成個清單突然衝上去。dt 封頂 33ms 同平滑捲動一致。
+        long nowMs = Environment.TickCount64;
+        double dtSec = Math.Clamp(nowMs - _albumDragLastTickMs, 1, 33) / 1000.0;
+        _albumDragLastTickMs = nowMs;
+        if (sv != null && sv.ScrollableHeight > 0
+            && _albumDragPos.X >= 0
+            && _albumDragPos.X <= AlbumList.ActualWidth)
         {
-            double dy = 0;
+            double speed = 0;
             if (_albumDragPos.Y < 56)
-                dy = -Math.Clamp((56 - _albumDragPos.Y) / 4, 2, 14);
+                speed = -Math.Clamp(
+                    (56 - _albumDragPos.Y) / 56.0, 0.12, 1) * 520;
             else if (_albumDragPos.Y > AlbumList.ActualHeight - 56)
-                dy = Math.Clamp(
-                    (_albumDragPos.Y - (AlbumList.ActualHeight - 56)) / 4, 2, 14);
-            if (dy != 0)
+                speed = Math.Clamp(
+                    (_albumDragPos.Y - (AlbumList.ActualHeight - 56)) / 56.0,
+                    0.12, 1) * 520;
+            if (speed != 0)
             {
                 scrolled = true;
+                CancelSmoothScroll(sv); // 邊緣捲唔同飛輪目標打架
                 sv.ScrollToVerticalOffset(Math.Clamp(
-                    sv.VerticalOffset + dy, 0, sv.ScrollableHeight));
+                    Math.Round(sv.VerticalOffset + speed * dtSec),
+                    0, sv.ScrollableHeight));
             }
         }
         // 每幀更新：捲動後容器回收/新實現係非同步，淨靠滑鼠移動
@@ -376,7 +399,10 @@ public partial class MainWindow
         var ghostTarget = new Point(
             Math.Clamp(_albumDragPos.X - _albumDragGrab.X,
                 30, Math.Max(30, AlbumList.ActualWidth - gw - 30)),
-            _albumDragPos.Y - _albumDragGrab.Y);
+            // 幽靈夾喺清單入面：拉到頂邊唔好成舊消失、移返
+            // 落嚟又突然彈返出嚟（影片入面嗰下跳位）。
+            Math.Clamp(_albumDragPos.Y - _albumDragGrab.Y,
+                4, Math.Max(4, AlbumList.ActualHeight - 64)));
         _albumGhostShown = !_albumGhostInit
             ? ghostTarget
             : new Point(

@@ -23,72 +23,152 @@ namespace MusicPlayerNative;
 // 外觀都會再寫一次；同一個程序入面同一張圖只寫一次，唔重複掃。
 public static class ShortcutIcon
 {
-    // 今次程序已寫入捷徑嘅圖 key（路徑+大小+修改時間 / 清除標記）。
+    // 一次捷徑更新嘅結果，俾設定頁狀態列如實顯示，唔再未寫完
+    // 就話「即時更新」用戶見桌面冇轉都唔知衰乜。Message 書面語。
+    public sealed record Result(
+        bool Complete, int Found, int Updated, string Message);
+
+    // 今次程序已完整寫入全部捷徑嘅圖 key（路徑+大小+修改時間 /
+    // 清除標記）。部分失敗/搵唔到捷徑唔鎖，下次套用再試。
     private static string? _appliedKey;
+    private static string? _inFlightKey;
+    private static string? _lastIncompleteKey;
+    private static DateTime _lastIncompleteUtc;
+    // 世代號：新一次套用令舊背景工作作廢。舊版冇串行化，啟動
+    // 套舊圖嘅線程掃緊開始選單嗰陣用戶揀新圖，兩條線程互寫
+    // 同一啲 .lnk，舊線程後完成會寫返舊圖、仲清走新圖檔，
+    // 桌面就係冇轉。
+    private static int _seq;
     private static readonly object Gate = new();
+    private static readonly object WorkGate = new();
     // 最近一次捷徑更新結果（診斷用，唔再靜默失敗唔知衰乜）。
     public static string LastResult { get; private set; } = "";
 
     // 套自訂圖標去捷徑。path 留空 = 還原預設。失敗唔拋例外、
-    // 唔阻視窗圖標套用；回傳有冇成功寫到至少一個捷徑
-    // （冇捷徑可改都算完成，唔係錯誤）。
-    public static void ApplyToShortcuts(string? path)
+    // 唔阻視窗圖標套用。onDone 非空 = 用戶喺設定親手揀/還原，
+    // 強制重寫＋重通知 Explorer（唔俾去重擋），完成後喺背景
+    // 線程回呼，呼叫端自己 marshal 返 UI 線程顯示結果。
+    public static void ApplyToShortcuts(string? path,
+        Action<Result>? onDone = null)
     {
+        bool isDefault = string.IsNullOrWhiteSpace(path);
         try
         {
             string key;
             string? iconFile = null; // null = 還原預設（指返 exe）
-            if (string.IsNullOrWhiteSpace(path))
+            if (isDefault)
             {
                 key = "<default>";
             }
             else
             {
-                path = path.Trim();
-                if (!File.Exists(path)) return;
+                path = path!.Trim();
+                if (!File.Exists(path))
+                {
+                    onDone?.Invoke(new Result(false, 0, 0,
+                        "圖標檔案不存在，桌面捷徑未更新"));
+                    return;
+                }
                 var info = new FileInfo(path);
                 key = $"{path}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
-                lock (Gate)
+            }
+            int seq;
+            lock (Gate)
+            {
+                if (onDone == null)
                 {
-                    if (_appliedKey == key) return;
+                    // 非用戶觸發（啟動/改其他外觀設定）：已完整套用、
+                    // 做緊、或者啱啱試完未完整（15 秒內唔重掃成個
+                    // 開始選單）就唔重複做。
+                    if (_appliedKey == key || _inFlightKey == key) return;
+                    if (_lastIncompleteKey == key
+                        && DateTime.UtcNow - _lastIncompleteUtc
+                            < TimeSpan.FromSeconds(15))
+                        return;
                 }
-                // 生成 .ico 喺 UI 線程做（WPF imaging），失敗就唔改捷徑，
-                // 保留舊圖示好過寫壞。
-                iconFile = EnsureIconFile(path);
-                if (iconFile == null) return;
+                seq = ++_seq;
+                _inFlightKey = key;
+            }
+            if (!isDefault)
+            {
+                // 生成 .ico 喺 UI 線程做（WPF imaging），失敗就唔改
+                // 捷徑，保留舊圖示好過寫壞；結果照回報唔靜默。
+                iconFile = EnsureIconFile(path!);
+                if (iconFile == null)
+                {
+                    lock (Gate)
+                    {
+                        if (_seq == seq) _inFlightKey = null;
+                    }
+                    onDone?.Invoke(new Result(false, 0, 0,
+                        "圖標檔案讀取失敗，桌面捷徑未更新"));
+                    return;
+                }
             }
 
             // 改 .lnk 經 COM，要 STA；放背景執行緒做，唔卡 UI
-            // （開始選單遞迴掃 .lnk 可能幾百個）。舊版未寫就鎖
-            // _appliedKey，寫失敗成個程序唔再試，桌面永遠 generic
-            // 藍格；而家寫完回讀驗證成功先鎖，失敗下次套用再試。
+            // （開始選單遞迴掃 .lnk 可能幾百個）。WorkGate 串行化
+            // 全部捷徑寫入，世代過期嘅工作直接作廢，唔寫、唔清
+            // 圖檔、唔鎖 key、唔回呼覆寫新結果。
             var thread = new Thread(() =>
             {
               // 背景 Thread 未捕捉例外會終止成個程序（beta1.25 開唔到
               // 候選根源之一：捷徑列舉途中 IO 錯誤穿過線程入口）。
               // 成段包住，失敗只記錄唔殺程式。
+              Result? result = null;
               try
               {
-                (int found, int updated, string detail) =
-                    UpdateShortcuts(iconFile);
-                LastResult = detail;
-                lock (Gate)
+                lock (WorkGate)
                 {
-                    // 搵到捷徑但一個都寫唔入 = 失敗，唔鎖 key；
-                    // 冇捷徑（未裝/刪咗）唔算失敗。
-                    _appliedKey = found == 0 || updated > 0 ? key : null;
+                    if (Volatile.Read(ref _seq) != seq) return;
+                    (int found, int updated, string detail,
+                        bool superseded) = UpdateShortcuts(iconFile, seq);
+                    if (superseded) return;
+                    LastResult = detail;
+                    bool complete = found > 0 && updated == found;
+                    lock (Gate)
+                    {
+                        if (_seq == seq) _inFlightKey = null;
+                        if (complete)
+                        {
+                            _appliedKey = key;
+                            _lastIncompleteKey = null;
+                        }
+                        else
+                        {
+                            // 部分捷徑寫唔入（例如公用桌面要管理員
+                            // 權限）或者一個捷徑都搵唔到：唔鎖 key，
+                            // 下次套用再試，唔好開始選單成功就當
+                            // 桌面都成功。
+                            if (_appliedKey == key) _appliedKey = null;
+                            _lastIncompleteKey = key;
+                            _lastIncompleteUtc = DateTime.UtcNow;
+                        }
+                    }
+                    // 全部捷徑都指住新圖先清舊圖檔；有捷徑寫唔入
+                    // 嗰陣佢可能仲指住舊圖，刪咗就變 generic 藍格。
+                    if (iconFile != null && complete)
+                        CleanupOldIconFiles(iconFile);
+                    WriteDiagnosticLog(detail);
+                    result = new Result(complete, found, updated,
+                        ComposeMessage(isDefault, found, updated));
                 }
-                // 捷徑指住新圖先清舊圖檔；舊版生成完即刪舊 hash，
-                // 寫入失敗嗰陣捷徑指住已刪檔案，變 generic 藍格。
-                if (iconFile != null && updated > 0)
-                    CleanupOldIconFiles(iconFile);
-                WriteDiagnosticLog(detail);
               }
               catch (Exception ex)
               {
                 CrashLog.Write("ShortcutIcon 背景線程", ex);
-                lock (Gate) { _appliedKey = null; }
+                lock (Gate)
+                {
+                    if (_seq == seq) _inFlightKey = null;
+                    _lastIncompleteKey = key;
+                    _lastIncompleteUtc = DateTime.UtcNow;
+                }
+                result = new Result(false, 0, 0,
+                    "捷徑圖示更新失敗，詳情見診斷記錄 shortcut-icon.log");
               }
+              // 只有最新世代先回呼，舊結果唔覆寫狀態列。
+              if (result != null && Volatile.Read(ref _seq) == seq)
+                  onDone?.Invoke(result);
             })
             {
                 IsBackground = true,
@@ -100,13 +180,29 @@ public static class ShortcutIcon
         catch
         {
             // 捷徑更新失敗唔影響播放/視窗圖標，下次啟動再試。
-            lock (Gate) { _appliedKey = null; }
+            lock (Gate) { _inFlightKey = null; }
+            onDone?.Invoke(new Result(false, 0, 0,
+                "捷徑圖示更新失敗，詳情見診斷記錄 shortcut-icon.log"));
         }
+    }
+
+    private static string ComposeMessage(
+        bool isDefault, int found, int updated)
+    {
+        string done = isDefault
+            ? "程式圖標已還原預設" : "自訂圖標已套用";
+        if (found == 0)
+            return $"{done}，但找不到桌面或開始捷徑，未能更新捷徑圖示";
+        if (updated == found)
+            return $"{done}，桌面同開始捷徑已更新";
+        return $"{done}，但有 {found - updated} 個捷徑更新失敗，" +
+            "詳情見診斷記錄 shortcut-icon.log";
     }
 
     // ---------- .ico 生成 ----------
     // 一律重新生成標準 .ico：16–128 BMP/DIB、256 PNG 壓縮。
-    // 檔名 v2：舊版 PNG 全尺寸檔已存在都唔會再用返。
+    // 檔名 v3：v2 檔可能已俾舊版競態刪走一半/寫壞，Explorer
+    // 快取亦可能黐住舊路徑；新路徑逼捷徑同快取一齊換新。
     // 檔名帶內容 hash：換圖 = 新路徑，Explorer 即刻用新圖，
     // 唔會俾同名快取黐住舊圖。
     private static string? EnsureIconFile(string sourcePath)
@@ -121,8 +217,10 @@ public static class ShortcutIcon
                     Environment.SpecialFolder.ApplicationData),
                 "Music Player Native", "icons");
             Directory.CreateDirectory(dir);
-            string iconFile = Path.Combine(dir, $"custom-icon-v2-{hash}.ico");
-            if (!File.Exists(iconFile))
+            string iconFile = Path.Combine(dir, $"custom-icon-v3-{hash}.ico");
+            // 已存在都要驗證係完整 .ico 先用返：舊版淨睇 File.Exists，
+            // 壞檔/空檔會令捷徑永遠指住抽唔到圖嘅檔案，桌面冇轉。
+            if (!IsValidIcoFile(iconFile))
             {
                 // 一律重新生成標準 .ico（細尺寸 BMP/DIB、256 先 PNG）。
                 // 舊版全部尺寸 PNG 壓縮，Explorer 細圖示抽唔到就出
@@ -139,6 +237,29 @@ public static class ShortcutIcon
         catch
         {
             return null;
+        }
+    }
+
+    // .ico 檔頭驗證：reserved=0、type=1、圖數>0，而且檔案長度
+    // 至少容納檔頭＋全部目錄項。唔合格當唔存在，重新生成。
+    private static bool IsValidIcoFile(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length < 6) return false;
+            using var stream = File.OpenRead(path);
+            Span<byte> header = stackalloc byte[6];
+            if (stream.Read(header) < 6) return false;
+            int reserved = header[0] | (header[1] << 8);
+            int type = header[2] | (header[3] << 8);
+            int count = header[4] | (header[5] << 8);
+            return reserved == 0 && type == 1 && count > 0
+                && info.Length >= 6 + 16L * count;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -295,106 +416,124 @@ public static class ShortcutIcon
     }
 
     // ---------- 捷徑更新（STA 背景執行緒） ----------
-    private static (int Found, int Updated, string Detail)
-        UpdateShortcuts(string? iconFile)
+    // 桌面/工作列捷徑先寫先通知，用戶即刻見到轉；開始選單遞迴
+    // 掃描（可能幾百個 .lnk）之後先做，唔拖住桌面嗰下。
+    // seq 過期（用戶又揀咗另一張圖）即刻停，唔再寫舊圖落去。
+    private static (int Found, int Updated, string Detail, bool Superseded)
+        UpdateShortcuts(string? iconFile, int seq)
     {
         string exePath = Environment.ProcessPath ?? "";
         string exeName = Path.GetFileName(exePath);
         int found = 0, updated = 0;
         var notes = new List<string>();
-        // 名啱嘅捷徑排先（桌面嗰個即刻改到），其餘照掃，
-        // 用戶改咗名嘅捷徑靠目標路徑認返。
-        var candidates = CandidateShortcuts()
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(f => Path.GetFileName(f).Contains(
-                "Music Player Native", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        foreach (string lnk in candidates)
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (List<string> phase in new[]
+                 { DesktopCandidates(), OtherCandidates() })
         {
-            try
+            // 名啱嘅捷徑排先，用戶改咗名嘅靠目標路徑認返。
+            foreach (string lnk in phase
+                         .Where(f => seen.Add(f))
+                         .OrderByDescending(f => Path.GetFileName(f)
+                             .Contains("Music Player Native",
+                                 StringComparison.OrdinalIgnoreCase)))
             {
-                (bool ours, bool ok, string note) =
-                    UpdateOneShortcut(lnk, exeName, iconFile);
-                if (!ours) continue;
-                found++;
-                if (ok) updated++;
-                else notes.Add($"{lnk}: {note}");
+                if (Volatile.Read(ref _seq) != seq)
+                    return (found, updated, "superseded", true);
+                try
+                {
+                    (bool ours, bool ok, string note) =
+                        UpdateOneShortcut(lnk, exeName, iconFile);
+                    if (!ours) continue;
+                    found++;
+                    if (ok) updated++;
+                    else notes.Add($"{lnk}: {note}");
+                }
+                catch (Exception ex)
+                {
+                    notes.Add($"{lnk}: {ex.GetType().Name}");
+                }
             }
-            catch (Exception ex)
-            {
-                notes.Add($"{lnk}: {ex.GetType().Name}");
-            }
+            // 桌面嗰批寫完即通知 Explorer 重畫，唔等開始選單掃完。
+            if (updated > 0) NotifyShellAssocChanged();
         }
-        if (updated > 0) NotifyShellAssocChanged();
         string detail =
             $"icon={(iconFile ?? "<default>")} found={found} " +
             $"updated={updated}" +
             (notes.Count > 0 ? " failed=" + string.Join("; ", notes) : "");
-        return (found, updated, detail);
+        return (found, updated, detail, false);
     }
 
-    private static IEnumerable<string> CandidateShortcuts()
+    private static List<string> ListShortcuts(
+        string root, bool recursive)
     {
-        // 桌面（用戶＋公用）只掃頂層；開始選單程式集遞迴掃，
-        // Velopack 捷徑放 Programs 根目錄，用戶自己搬去子資料夾
-        // 都搵得返。
-        (Environment.SpecialFolder Folder, bool Recursive)[] roots =
+        if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
+            return new List<string>();
+        try
         {
-            (Environment.SpecialFolder.DesktopDirectory, false),
-            (Environment.SpecialFolder.Desktop, false),
-            (Environment.SpecialFolder.CommonDesktopDirectory, false),
-            (Environment.SpecialFolder.Programs, true),
-            (Environment.SpecialFolder.CommonPrograms, true),
+            // IgnoreInaccessible：遞迴掃開始選單嗰陣一個無權限
+            // 子資料夾唔好令成個 root 掃描死晒。
+            return Directory.EnumerateFiles(root, "*.lnk",
+                new EnumerationOptions
+                {
+                    RecurseSubdirectories = recursive,
+                    IgnoreInaccessible = true,
+                }).ToList();
+        }
+        catch
+        {
+            return new List<string>();
+        }
+    }
+
+    // 桌面（用戶＋公用＋OneDrive 重定向）同工作列釘選，頂層。
+    private static List<string> DesktopCandidates()
+    {
+        var roots = new List<string>
+        {
+            Environment.GetFolderPath(
+                Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(
+                Environment.SpecialFolder.Desktop),
+            Environment.GetFolderPath(
+                Environment.SpecialFolder.CommonDesktopDirectory),
         };
-        // OneDrive 桌面重定向、用戶桌面、工作列釘選捷徑一齊掃：
-        // 桌面圖示可能喺 OneDrive 資料夾，SpecialFolder 未必指啱。
-        var extraRoots = new List<string>();
         string profile = Environment.GetFolderPath(
             Environment.SpecialFolder.UserProfile);
         if (profile.Length > 0)
-            extraRoots.Add(Path.Combine(profile, "Desktop"));
+            roots.Add(Path.Combine(profile, "Desktop"));
         string? oneDrive = Environment.GetEnvironmentVariable("OneDrive");
         if (!string.IsNullOrEmpty(oneDrive))
-            extraRoots.Add(Path.Combine(oneDrive, "Desktop"));
+            roots.Add(Path.Combine(oneDrive, "Desktop"));
         string appData = Environment.GetFolderPath(
             Environment.SpecialFolder.ApplicationData);
         if (appData.Length > 0)
-            extraRoots.Add(Path.Combine(appData, "Microsoft",
+            roots.Add(Path.Combine(appData, "Microsoft",
                 "Internet Explorer", "Quick Launch",
                 "User Pinned", "TaskBar"));
-        foreach (string extra in extraRoots)
-        {
-            if (!Directory.Exists(extra)) continue;
-            IEnumerable<string> extraFiles;
-            try
-            {
-                extraFiles = Directory.EnumerateFiles(extra, "*.lnk",
-                    SearchOption.TopDirectoryOnly).ToList();
-            }
-            catch { continue; }
-            foreach (string file in extraFiles)
-                yield return file;
-        }
-        foreach ((Environment.SpecialFolder folder, bool recursive) in roots)
-        {
-            string root = Environment.GetFolderPath(folder);
-            if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
-                continue;
-            IEnumerable<string> files;
-            try
-            {
-                files = Directory.EnumerateFiles(root, "*.lnk",
-                    recursive
-                        ? SearchOption.AllDirectories
-                        : SearchOption.TopDirectoryOnly).ToList();
-            }
-            catch
-            {
-                continue;
-            }
-            foreach (string file in files)
-                yield return file;
-        }
+        return roots.SelectMany(r => ListShortcuts(r, false)).ToList();
+    }
+
+    // 開始選單程式集遞迴掃（Velopack 捷徑放 Programs 根目錄，
+    // 用戶搬去子資料夾都搵得返），加開始選單根目錄同
+    // Quick Launch 根目錄頂層。
+    private static List<string> OtherCandidates()
+    {
+        var result = new List<string>();
+        result.AddRange(ListShortcuts(Environment.GetFolderPath(
+            Environment.SpecialFolder.Programs), true));
+        result.AddRange(ListShortcuts(Environment.GetFolderPath(
+            Environment.SpecialFolder.CommonPrograms), true));
+        result.AddRange(ListShortcuts(Environment.GetFolderPath(
+            Environment.SpecialFolder.StartMenu), false));
+        result.AddRange(ListShortcuts(Environment.GetFolderPath(
+            Environment.SpecialFolder.CommonStartMenu), false));
+        string appData = Environment.GetFolderPath(
+            Environment.SpecialFolder.ApplicationData);
+        if (appData.Length > 0)
+            result.AddRange(ListShortcuts(Path.Combine(appData,
+                "Microsoft", "Internet Explorer", "Quick Launch"),
+                false));
+        return result;
     }
 
     // 回傳 (係咪本程式捷徑, 係咪寫入並回讀驗證成功, 失敗原因)。
@@ -447,11 +586,22 @@ public static class ShortcutIcon
                     && !current.ToString().Contains(
                         @"\Music Player Native\icons\custom-icon-",
                         StringComparison.OrdinalIgnoreCase))
+                {
+                    // 已經係預設都要通知重畫：Explorer 快取可能仲
+                    // 顯示緊舊自訂圖，唔通知就係「還原咗冇轉」。
+                    NotifyShellItemChanged(lnkPath);
                     return (true, true, "already default");
+                }
                 if (index == 0 && string.Equals(current.ToString(),
                         location, StringComparison.OrdinalIgnoreCase)
                     && File.Exists(location))
+                {
+                    // 捷徑已指住啱圖但桌面冇顯示（快取黐住）嗰陣
+                    // 用戶再揀同一張圖要逼 Explorer 重畫，唔好靜默
+                    // 當完成乜都唔做。
+                    NotifyShellItemChanged(lnkPath);
                     return (true, true, "already set");
+                }
                 hr = link.SetIconLocation(location, 0);
                 if (hr != 0) return (true, false, $"SetIcon hr={hr:X8}");
                 hr = persist.Save(lnkPath, true);
@@ -501,6 +651,7 @@ public static class ShortcutIcon
     private static void NotifyShellItemChanged(string path)
     {
         const int SHCNE_UPDATEITEM = 0x00002000;
+        const int SHCNE_UPDATEDIR = 0x00001000;
         const uint SHCNF_PATHW = 0x0005;
         const uint SHCNF_FLUSH = 0x1000;
         IntPtr ptr = Marshal.StringToHGlobalUni(path);
@@ -512,6 +663,20 @@ public static class ShortcutIcon
         finally
         {
             Marshal.FreeHGlobal(ptr);
+        }
+        // 連父資料夾一齊通知：桌面圖示有時淨 UPDATEITEM 唔重畫，
+        // UPDATEDIR 逼 Explorer 重新讀嗰個資料夾嘅圖示。
+        string? dir = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(dir)) return;
+        IntPtr dirPtr = Marshal.StringToHGlobalUni(dir);
+        try
+        {
+            SHChangeNotify(SHCNE_UPDATEDIR,
+                SHCNF_PATHW | SHCNF_FLUSH, dirPtr, IntPtr.Zero);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(dirPtr);
         }
     }
 

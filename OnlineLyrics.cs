@@ -391,6 +391,23 @@ public static class OnlineLyrics
                 artist = "";
             Artist = artist;
             Duration = track.DurationSecs > 0 ? track.DurationSecs : 0;
+            // 對齊舊版：舊版時長嚟自 DB 一定有；原生快照/新加歌
+            // DurationSecs 可能係 0，時長把關步會全部拒絕、淨歌名
+            // 後備永遠唔用。CUE 用邊界差，整檔即場讀 TagLib 補返。
+            if (Duration <= 0
+                && track.CueStartSecs is double cs
+                && track.CueEndSecs is double ce && ce > cs)
+                Duration = ce - cs;
+            if (Duration <= 0 && track.CueStartSecs == null)
+            {
+                try
+                {
+                    using var f = TagLib.File.Create(track.RealPath);
+                    double d = f.Properties?.Duration.TotalSeconds ?? 0;
+                    if (d > 0) Duration = d;
+                }
+                catch { /* 讀唔到照舊未知，唔阻搜尋 */ }
+            }
         }
 
         public Track Track { get; }
@@ -934,7 +951,7 @@ private static string StripBracketTitle(string? title)
 string outText = Regex.Replace(title?? "", @"\([^()]*\)", " ");
 outText = Regex.Replace(outText, @"（[^（）]*）", " ");
 outText = Regex.Replace(outText, @"\[[^\[\]]*\]", " ");
-outText = Regex.Replace(outText, @"【[^]*】", " ");
+outText = Regex.Replace(outText, @"【[^【】]*】", " ");
 outText = Regex.Replace(outText, @"\s+", " ");
 outText = Regex.Replace(outText, @"[\s\-–—~・]+$", "");
 return outText.Trim();

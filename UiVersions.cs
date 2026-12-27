@@ -170,6 +170,10 @@ public partial class MainWindow
     private Track? _pendingCollapse;
     private bool _pendingCtrlToggle;
     private Track? _selectionAnchor;
+    // 錨點係一段範圍唔係一首：撳專輯標題 select 成張專輯之後，
+    // 錨點=專輯第一至最後一首，Shift 撳其他歌（上面定下面）都
+    // 連埋成張專輯一齊選，唔會淨返第一首。單首錨點兩端同一首。
+    private Track? _selectionAnchorEnd;
     // 手動拖動（唔用 OLE DoDragDrop）：OLE 拖動期間滾輪事件
     // 唔會送到清單，拉住首歌碌唔到 scroll；改 CaptureMouse
     // 手動拖（同專輯拖動一樣），滾輪照常入嚟捲動，Esc 取消、
@@ -662,6 +666,42 @@ public partial class MainWindow
         foreach (var t in _all) t.IsMultiSelected = sel.Contains(t);
     }
 
+    private void SetSelectionAnchor(Track? first, Track? last = null)
+    {
+        _selectionAnchor = first;
+        _selectionAnchorEnd = last ?? first;
+    }
+
+    // Shift 範圍選：由錨點段（單首或成張專輯）連到目標段
+    // （單首或另一張專輯）之間全部歌。錨點唔郁，再 Shift 撳
+    // 近啲可以縮返個延伸範圍，專輯本身照留。additive=
+    // Ctrl+Shift，保留範圍以外原本已選嘅歌。
+    private bool TrySelectShiftRange(Track targetFirst,
+        Track targetLast, bool additive)
+    {
+        if (_selectionAnchor == null && _selectionAnchorEnd == null)
+            return false;
+        int a1 = _selectionAnchor != null
+            ? _visible.IndexOf(_selectionAnchor) : -1;
+        int a2 = _selectionAnchorEnd != null
+            ? _visible.IndexOf(_selectionAnchorEnd) : -1;
+        int b1 = _visible.IndexOf(targetFirst);
+        int b2 = _visible.IndexOf(targetLast);
+        if (b1 < 0 || b2 < 0 || (a1 < 0 && a2 < 0)) return false;
+        if (a1 < 0) a1 = a2;
+        if (a2 < 0) a2 = a1;
+        int lo = Math.Min(Math.Min(a1, a2), Math.Min(b1, b2));
+        int hi = Math.Max(Math.Max(a1, a2), Math.Max(b1, b2));
+        if (!additive) TrackList.SelectedItems.Clear();
+        var already = new HashSet<Track>(
+            TrackList.SelectedItems.Cast<Track>());
+        for (int i = lo; i <= hi; i++)
+            if (already.Add(_visible[i]))
+                TrackList.SelectedItems.Add(_visible[i]);
+        SyncMultiSelectedVisual();
+        return true;
+    }
+
     // 撳空白位取消選取（舊版行為加返）：撳主列表空白位（清單底、
     // 專輯組之間、封面旁/曲目下空白）清走單選同多選，Shift 錨點
     // 一齊清。只取消選取——播緊嗰首嘅目前高亮（IsCurrent/
@@ -711,7 +751,7 @@ public partial class MainWindow
                 < SystemParameters.MinimumVerticalDragDistance;
         _pendingBlankClear = false;
         if (!clear) return;
-        _selectionAnchor = null;
+        SetSelectionAnchor(null);
         if (TrackList.SelectedItems.Count > 0)
             TrackList.SelectedItems.Clear();
         SyncMultiSelectedVisual();
@@ -740,7 +780,16 @@ public partial class MainWindow
         if (_dragTrack == null || e.ClickCount > 1) return;
         if (FindAncestorButton(e.OriginalSource as DependencyObject) != null)
             return;
-        if (!shift) _selectionAnchor = _dragTrack;
+        // Shift 連選自己計，唔交俾 WPF：WPF 錨點唔識「成張
+        // 專輯」呢段，撳專輯 select 完嚟清單 Shift 撳其他歌
+        // 會清走專輯其餘歌。計完唔郁錨點，照可以撳住拉成批。
+        if (shift && TrySelectShiftRange(_dragTrack, _dragTrack, ctrl))
+        {
+            TrackList.Focus();
+            e.Handled = true;
+            return;
+        }
+        if (!shift) SetSelectionAnchor(_dragTrack);
         // 已多選撳落選中行：WPF 會即時收縮成一首，拖多選變拖一首。
         // 延遲到放手：拖得郁就成批拖，冇拖先收縮（Ctrl 就取消選取）。
         if (TrackList.SelectedItems.Count > 1
@@ -836,6 +885,10 @@ public partial class MainWindow
         // 一開始拖就取消雙擊候選：拉歌唔播歌。
         _dblClickCandidate = null;
         _pendingBlankClear = false;
+        // 飛輪滑行未停就拖歌：舊平滑目標繼續推捲動會突然跳位，
+        // 同專輯拖動一樣，開始拖即停喺而家位置。
+        if (FindScrollViewer(TrackList) is { } dragSv)
+            CancelSmoothScroll(dragSv);
         _trackDragging = true;
         TrackList.CaptureMouse();
         if (!_trackDragHooksAttached)

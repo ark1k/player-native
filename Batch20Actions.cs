@@ -820,6 +820,10 @@ public partial class MainWindow
                     _selectionAnchor = freshByPath.TryGetValue(
                         _selectionAnchor.Path, out var anchor)
                         ? anchor : null;
+                if (_selectionAnchorEnd != null)
+                    _selectionAnchorEnd = freshByPath.TryGetValue(
+                        _selectionAnchorEnd.Path, out var anchorEnd)
+                        ? anchorEnd : null;
                 if (_contextTrack != null)
                     _contextTrack = freshByPath.TryGetValue(
                         _contextTrack.Path, out var ctx) ? ctx : null;
@@ -950,9 +954,13 @@ public partial class MainWindow
             StatusText.Text = "音樂庫載入中，請稍候再清空";
             return;
         }
-        if (MessageBox.Show("確定清空音樂庫？歌曲檔案不會被刪除。",
-                "清空音樂庫", MessageBoxButton.OKCancel,
-                MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        ShowConfirmDialog("清空音樂庫",
+            "確定清空音樂庫？歌曲檔案不會被刪除。", "清空",
+            ClearLibraryConfirmed);
+    }
+
+    private void ClearLibraryConfirmed()
+    {
         // 全部入 tombstone：淨係清 _all 重開會俾 DB 讀返晒入嚟（舊版 bug）。
         foreach (Track t in _all) _removedPaths.Add(t.Path);
         // 清單/讚好引用一齊清（清單本身保留變空），首數先一致
@@ -1233,49 +1241,33 @@ public partial class MainWindow
     }
 
     // ---------- 播放清單管理 ----------
-    private string? PromptText(string title, string initial = "")
-    {
-        var box = new TextBox { Text = initial, Margin = new Thickness(16), FontSize = 14 };
-        var ok = new Button { Content = "確定", Padding = new Thickness(18, 7, 18, 7), Margin = new Thickness(0, 0, 8, 14) };
-        var cancel = new Button { Content = "取消", Padding = new Thickness(18, 7, 18, 7), Margin = new Thickness(0, 0, 16, 14) };
-        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        row.Children.Add(ok); row.Children.Add(cancel);
-        var panel = new DockPanel();
-        DockPanel.SetDock(row, Dock.Bottom);
-        panel.Children.Add(row); panel.Children.Add(box);
-        var win = new Window
-        {
-            Title = title, Width = 380, Height = 150, Owner = this,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = panel, ResizeMode = ResizeMode.NoResize,
-        };
-        ok.Click += (_, _) => win.DialogResult = true;
-        cancel.Click += (_, _) => win.DialogResult = false;
-        box.Focus(); box.SelectAll();
-        return win.ShowDialog() == true && box.Text.Trim().Length > 0
-            ? box.Text.Trim() : null;
-    }
-
+    // 新增／改名用覆蓋式彈窗（PlaylistNamePrompt.cs），唔再
+    // 開系統視窗。
     private void CreatePlaylistPrompt()
     {
-        string? name = PromptText("新增播放清單");
-        if (name == null) return;
-        _playlists.Add((Guid.NewGuid().ToString("N"), name, new List<string>()));
-        bool ok = SaveNativePlaylists();
-        BuildPlaylistNav();
-        ReportSaveResult(ok, $"已新增播放清單「{name}」");
+        OpenPlaylistNamePrompt("新增播放清單", "", name =>
+        {
+            _playlists.Add((Guid.NewGuid().ToString("N"), name,
+                new List<string>()));
+            bool ok = SaveNativePlaylists();
+            BuildPlaylistNav();
+            ReportSaveResult(ok, $"已新增播放清單「{name}」");
+        });
     }
 
     internal void RenamePlaylist(string id)
     {
         int i = _playlists.FindIndex(p => p.Id == id);
         if (i < 0) return;
-        string? name = PromptText("改名播放清單", _playlists[i].Name);
-        if (name == null) return;
-        _playlists[i] = (id, name, _playlists[i].Paths);
-        bool ok = SaveNativePlaylists();
-        BuildPlaylistNav();
-        ReportSaveResult(ok, $"播放清單已改名「{name}」");
+        OpenPlaylistNamePrompt("改名播放清單", _playlists[i].Name, name =>
+        {
+            int j = _playlists.FindIndex(p => p.Id == id);
+            if (j < 0) return; // 彈窗開住嗰陣清單俾人刪咗
+            _playlists[j] = (id, name, _playlists[j].Paths);
+            bool ok = SaveNativePlaylists();
+            BuildPlaylistNav();
+            ReportSaveResult(ok, $"播放清單已改名「{name}」");
+        });
     }
 
     internal void DeletePlaylist(string id)
@@ -1751,16 +1743,18 @@ public partial class MainWindow
             return;
         }
         AppSettings.Set("appIcon", dlg.FileName);
-        ApplyAppearanceSettings();
+        // 狀態列等捷徑真係寫完先報結果，唔預先話「即時更新」：
+        // 之前桌面冇轉都顯示成功，用戶唔知衰乜。
+        StatusText.Text = "自訂圖標套用中，正在更新桌面捷徑…";
+        ApplyAppearanceSettings(result => Dispatcher.BeginInvoke(
+            () => StatusText.Text = result.Message));
         RefreshAppIconChoice();
-        StatusText.Text = Appearance.LastError.Length > 0
-            ? Appearance.LastError
-            : "自訂圖標已套用（桌面同開始捷徑即時更新）";
     }
 
     private bool _bgDecodePending;
 
-    internal void ApplyAppearanceSettings()
+    internal void ApplyAppearanceSettings(
+        Action<ShortcutIcon.Result>? iconDone = null)
     {
         AppearanceSettings settings = Appearance.Reload();
         // 背景圖未入快取：背景解碼，解完再套用，UI 唔同步解大圖。
@@ -1826,7 +1820,7 @@ public partial class MainWindow
                 Discord = settings.Discord,
             }
             : settings;
-        Appearance.ApplyAll(this, RootGrid, _theme, effective);
+        Appearance.ApplyAll(this, RootGrid, _theme, effective, iconDone);
         // 材質係咪真啟用（唔支援/失敗 fallback 主題底，面板唔好
         // 跟住變半透明穿窿）。啟動未 Loaded 嗰陣 hwnd 可能未建立、
         // MaterialActive 未更新，用「揀咗+支援」做預期值先套

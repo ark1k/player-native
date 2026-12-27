@@ -240,8 +240,6 @@ public partial class MainWindow : Window
     private bool _manualStop;
     private bool _seekDragging;
     private bool _volumeReady; // 初始化完成先准寫音量，免 XAML 預設值 80 覆寫存檔
-    private double _seekDiagTarget = -1;
-    private DateTime _seekDiagAt = DateTime.MinValue;
     private double _seekFraction;
     private DateTime _seekSuppressUntil = DateTime.MinValue;
     private string _lastSeekRoute = "";
@@ -871,8 +869,6 @@ public partial class MainWindow : Window
         bool play = _pendingAutoplay;
         if (play) _output.Play();
         _seekSuppressUntil = DateTime.Now.AddMilliseconds(250);
-        if (_seekDiagTarget >= 0)
-            _seekDiagAt = DateTime.Now.AddSeconds(1); // 診斷由真正出聲起計
         FinishStartPlayback(track, play, sameTrack);
     }
 
@@ -1761,6 +1757,7 @@ endlessNewRound = false;
                 MemoryDiagLine() + "\n" +
                 $"媒體鍵：系統分派 {(_smtcOk ? "已註冊" : "未註冊")}（播放中才回應，無全域 hook），最近 {_lastMediaKeyDiag}\n" +
                 $"Discord 封面：{_discord.CoverDiag}";
+            LyricsDiagText.Text = OnlineLyrics.LastDiagnostics;
         }
     }
 
@@ -1818,12 +1815,6 @@ endlessNewRound = false;
         if (FsTimeDurText.Text != durText) FsTimeDurText.Text = durText;
         if (!_seekDragging && DateTime.Now >= _seekSuppressUntil && dur > 0)
             SetSeekVisual(pos / dur);
-        // 跳轉診斷：1 秒後報告實際位置，截圖可判斷跳咗未
-        if (_seekDiagTarget >= 0 && DateTime.Now >= _seekDiagAt)
-        {
-            StatusText.Text = $"跳轉至 {Track.FormatTime(_seekDiagTarget)}（實際 {Track.FormatTime(pos)}，{_lastSeekRoute}）";
-            _seekDiagTarget = -1;
-        }
     }
 
     // 自訂進度條：Slider 版四次實機撳位唔跳轉（事件/捕獲/template 邊段出事
@@ -1966,10 +1957,7 @@ endlessNewRound = false;
         TimeCurText.Text = Track.FormatTime(rel);
         double dur = CurrentRelDuration();
         if (dur > 0) SetSeekVisual(rel / dur);
-        // 診斷：路線＋耗時，1 秒後 timer 再顯示實際位置
-        StatusText.Text = $"跳轉至 {Track.FormatTime(rel)}（{route}）";
-        _seekDiagTarget = rel;
-        _seekDiagAt = DateTime.Now.AddSeconds(1);
+        _ = route; // 路線只作內部記錄，唔再喺狀態列顯示診斷
         UpdateIntegrations();
         // seek 唔改變下一首，已預載 deck 保持有效；seek 去尾令
         // 剩餘入窗就即刻開始預備，唔等計時器。重建管線嗰條路

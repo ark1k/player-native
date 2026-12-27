@@ -401,7 +401,8 @@ public static class Appearance
     }
 
     public static void ApplyAll(Window window, Grid? root,
-        ThemePalette theme, AppearanceSettings? settings = null)
+        ThemePalette theme, AppearanceSettings? settings = null,
+        Action<ShortcutIcon.Result>? iconDone = null)
     {
         settings ??= Current;
         if (root != null)
@@ -410,7 +411,7 @@ public static class Appearance
             window.Background = CreateBackgroundBrush(settings, theme);
         ApplyAccentFromSettings(settings, theme);
         ApplyWindowMaterial(window, settings.Material, IsDarkTheme(theme));
-        ApplyCustomIcon(window, settings.CustomIconPath);
+        ApplyCustomIcon(window, settings.CustomIconPath, iconDone);
     }
 
     // ---------- 顏色工具 ----------
@@ -1347,7 +1348,10 @@ public static class Appearance
     // 同捷徑一齊還原程式預設圖標。exe 本身圖標執行時改唔到，
     // 所以捷徑係指去 AppData 生成嘅 .ico。
     // 載入失敗回 false 並保留現有圖標，唔會清走。
-    public static bool ApplyCustomIcon(Window window, string? path)
+    // iconDone 非空 = 用戶親手揀/還原，捷徑寫完回呼真結果俾
+    // 設定頁顯示（背景線程回呼，呼叫端 marshal 返 UI）。
+    public static bool ApplyCustomIcon(Window window, string? path,
+        Action<ShortcutIcon.Result>? iconDone = null)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -1358,13 +1362,19 @@ public static class Appearance
                     "pack://application:,,,/app.ico"));
             }
             catch { window.Icon = null; }
-            ShortcutIcon.ApplyToShortcuts(null);
+            ShortcutIcon.ApplyToShortcuts(null, iconDone);
             return true;
         }
         ImageSource? icon = LoadIconSource(path);
-        if (icon == null) return false;
+        if (icon == null)
+        {
+            iconDone?.Invoke(new ShortcutIcon.Result(false, 0, 0,
+                LastError.Length > 0 ? LastError
+                    : "圖標載入失敗，桌面捷徑未更新"));
+            return false;
+        }
         window.Icon = icon;
-        ShortcutIcon.ApplyToShortcuts(path);
+        ShortcutIcon.ApplyToShortcuts(path, iconDone);
         return true;
     }
 }

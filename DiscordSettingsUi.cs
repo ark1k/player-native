@@ -228,7 +228,7 @@ public partial class MainWindow
         };
         _dcCoverFallback = new Border
         {
-            Width = 72, Height = 72, CornerRadius = new CornerRadius(8),
+            Width = 72, Height = 72,
             Child = new TextBlock
             {
                 Text = "♪", FontSize = 30,
@@ -238,12 +238,26 @@ public partial class MainWindow
             },
         };
         _dcCoverFallback.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
+        // 預覽封面圓角跟右欄（CoverCornerRadius ui_V1 6／XP 3）。
+        _dcCoverFallback.SetResourceReference(
+            Border.CornerRadiusProperty, "CoverCornerRadius");
         _dcBadgeText = MakeText(11, bold: true);
         _dcBadgeText.HorizontalAlignment = HorizontalAlignment.Right;
         _dcBadgeText.VerticalAlignment = VerticalAlignment.Bottom;
+        // 封面圖本身要俾圓角 Border 包住先剪到四角（之前淨係
+        // fallback 圓、圖方形蓋上面）；badge 留喺外面唔俾剪。
+        var coverInner = new Grid();
+        coverInner.Children.Add(_dcCoverFallback);
+        coverInner.Children.Add(_dcCoverImg);
+        var coverBorder = new Border
+        {
+            Width = 72, Height = 72, ClipToBounds = true,
+            Child = coverInner,
+        };
+        coverBorder.SetResourceReference(
+            Border.CornerRadiusProperty, "CoverCornerRadius");
         var coverGrid = new Grid { Width = 72, Height = 72 };
-        coverGrid.Children.Add(_dcCoverFallback);
-        coverGrid.Children.Add(_dcCoverImg);
+        coverGrid.Children.Add(coverBorder);
         coverGrid.Children.Add(_dcBadgeText);
 
         var lines = new StackPanel { Margin = new Thickness(14, 0, 0, 0) };

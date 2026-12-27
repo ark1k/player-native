@@ -334,14 +334,14 @@ public partial class MainWindow
         {
             int i = _playlists.FindIndex(p => p.Id == playlistId);
             if (i < 0) return;
-            if (MessageBox.Show(
-                    $"確定刪除播放清單「{_playlists[i].Name}」？歌曲檔案不會被刪除。",
-                    "刪除播放清單", MessageBoxButton.OKCancel,
-                    MessageBoxImage.Warning) != MessageBoxResult.OK)
-                return;
-            DeletePlaylist(playlistId);
-            if (_navKind == "playlist")
-                SetNavKind("全部歌曲", null, "all");
+            ShowConfirmDialog("刪除播放清單",
+                $"確定刪除播放清單「{_playlists[i].Name}」？歌曲檔案不會被刪除。",
+                "刪除", () =>
+                {
+                    DeletePlaylist(playlistId);
+                    if (_navKind == "playlist")
+                        SetNavKind("全部歌曲", null, "all");
+                });
         }));
         btn.ContextMenu = menu;
     }

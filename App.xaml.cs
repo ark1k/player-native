@@ -43,6 +43,9 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // 舊編碼歌詞檔（GBK/Big5/Shift-JIS）解碼要註冊碼頁，
+        // 對齊舊版 decode_text_bytes。
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         // 全域例外記錄最先裝：之後任何啟動步驟拋例外都有 crash.log，
         // 唔再靜默死到用戶只知「開唔到」。
         DispatcherUnhandledException += (_, args) =>

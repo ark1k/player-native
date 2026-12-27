@@ -755,17 +755,10 @@ public partial class MainWindow
         var mods = Keyboard.Modifiers;
         bool ctrl = (mods & ModifierKeys.Control) != 0;
         bool shift = (mods & ModifierKeys.Shift) != 0;
-        if (shift && _selectionAnchor != null
-            && _visible.Contains(_selectionAnchor) && _visible.Contains(t))
+        if (shift && TrySelectShiftRange(t, t, ctrl))
         {
-            int a = _visible.IndexOf(_selectionAnchor);
-            int b = _visible.IndexOf(t);
-            var range = _visible.Skip(Math.Min(a, b))
-                .Take(Math.Abs(a - b) + 1).ToList();
-            if (!ctrl) TrackList.SelectedItems.Clear();
-            foreach (var r in range)
-                if (!TrackList.SelectedItems.Contains(r))
-                    TrackList.SelectedItems.Add(r);
+            // 錨點可以係成張專輯嗰段：Shift 撳專輯上面/下面
+            // 嘅歌都連埋成張專輯，唔清走專輯其餘歌。
         }
         else if (ctrl && e.ClickCount == 1)
         {
@@ -773,13 +766,13 @@ public partial class MainWindow
                 TrackList.SelectedItems.Remove(t);
             else
                 TrackList.SelectedItems.Add(t);
-            _selectionAnchor = t;
+            SetSelectionAnchor(t);
         }
         else if (e.ClickCount == 1)
         {
             TrackList.SelectedItems.Clear();
             TrackList.SelectedItem = t;
-            _selectionAnchor = t;
+            SetSelectionAnchor(t);
         }
         SyncMultiSelectedVisual();
         // 雙擊唔即刻播：撳一下選歌、即刻再撳住想拉嗰下會俾

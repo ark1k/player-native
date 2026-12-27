@@ -181,7 +181,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.36" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.37" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -367,7 +367,7 @@
                             <DataTemplate>
                                 <Grid Height="44">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                    <Border Width="40" Height="40" CornerRadius="6" Background="{DynamicResource SelectedBrush}"
+                                    <Border Width="40" Height="40" CornerRadius="{DynamicResource CoverCornerRadius}" Background="{DynamicResource SelectedBrush}"
                                             VerticalAlignment="Center" HorizontalAlignment="Left" ClipToBounds="True">
                                         <Grid>
                                             <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
@@ -524,7 +524,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Top">
                                     <Grid Width="{Binding CoverSize}" Height="{Binding CoverSize}" HorizontalAlignment="Left">
-                                        <Border CornerRadius="10" Background="{DynamicResource SelectedBrush}" ClipToBounds="True">
+                                        <Border CornerRadius="{DynamicResource CoverCornerRadius}" Background="{DynamicResource SelectedBrush}" ClipToBounds="True">
                                             <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="56" Height="56" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image Source="{Binding CoverLarge}" Stretch="UniformToFill"
                                                    Loaded="AlbumCover_Loaded" DataContextChanged="AlbumCover_DataContextChanged"
                                                    RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
@@ -539,7 +539,7 @@
                                             </Button.ContextMenu>
                                             <Button.Template>
                                                 <ControlTemplate TargetType="Button">
-                                                    <Border x:Name="AlbumPlayBd" CornerRadius="10" Background="#6605030E">
+                                                    <Border x:Name="AlbumPlayBd" CornerRadius="{DynamicResource CoverCornerRadius}" Background="#6605030E">
                                                         <Border Width="52" Height="52" CornerRadius="26" Background="#CC05030E"
                                                                 HorizontalAlignment="Center" VerticalAlignment="Center">
                                                             <Path Data="M8 5.5v13l11-6.5Z" Fill="White" Width="24" Height="24" Stretch="Uniform" Margin="3,0,0,0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -691,7 +691,7 @@
                                 <local:PlayingBars x:Name="PlayMark" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,0,0" IsPlaying="{Binding IsPlayingNow}"/>
                             </Grid>
                             <Grid Grid.Column="1" Width="44" Height="44" VerticalAlignment="Center" HorizontalAlignment="Left">
-                                <Border CornerRadius="8" Background="{DynamicResource SelectedBrush}" ClipToBounds="True">
+                                <Border CornerRadius="{DynamicResource CoverCornerRadius}" Background="{DynamicResource SelectedBrush}" ClipToBounds="True">
                                     <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="20" Height="20" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image Source="{Binding CoverThumb}" Stretch="UniformToFill" Loaded="CoverImage_Loaded"
                                            DataContextChanged="CoverImage_DataContextChanged"/></Grid>
                                 </Border>
@@ -699,7 +699,7 @@
                                         Click="CoverPlayButton_Click">
                                     <Button.Template>
                                         <ControlTemplate TargetType="Button">
-                                            <Border x:Name="CoverPlayBd" CornerRadius="8" Background="#8C05030E">
+                                            <Border x:Name="CoverPlayBd" CornerRadius="{DynamicResource CoverCornerRadius}" Background="#8C05030E">
                                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                             </Border>
                                             <ControlTemplate.Triggers>
@@ -782,7 +782,7 @@
                             BorderThickness="1" CornerRadius="8" Padding="14,10">
                         <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <Border Width="52" Height="52" CornerRadius="8" Background="{DynamicResource SelectedBrush}"
+                            <Border Width="52" Height="52" CornerRadius="{DynamicResource CoverCornerRadius}" Background="{DynamicResource SelectedBrush}"
                                     VerticalAlignment="Center" HorizontalAlignment="Left" ClipToBounds="True">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="22" Height="22" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="XpNowCoverImage" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
                             </Border>
@@ -957,6 +957,9 @@
                                 <TextBlock Text="效能數據同重置" FontSize="12.5" Margin="0,3,0,4" Foreground="{DynamicResource MutedBrush}"/>
                                 <TextBlock x:Name="PerfDiagText" FontSize="13" Margin="0,12,0,0" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
                                            Text="效能診斷載入中…"/>
+                                <TextBlock Text="最近一次線上歌詞搜尋" FontSize="14" FontWeight="SemiBold" Margin="0,16,0,0" Foreground="{DynamicResource TextBrush}"/>
+                                <TextBlock x:Name="LyricsDiagText" FontSize="12.5" Margin="0,6,0,0" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                                           Text="未搜尋"/>
                                 <Button Content="重置效能統計" HorizontalAlignment="Left" Height="36" Padding="14,0" FontSize="13" Margin="0,12,0,0"
                                         Click="PerfReset_Click"/>
                                 <StackPanel x:Name="SettingsExtraDiagnostics"/>
@@ -979,11 +982,10 @@
                 <StackPanel DockPanel.Dock="Top">
                     <TextBlock Text="正在播放" FontSize="12" HorizontalAlignment="Center"
                                Foreground="{DynamicResource FaintBrush}" Margin="0,0,0,14"/>
-                    <!-- 封面細圓角 6px（睇得到但唔太圓）；入面 Grid
-                         （placeholder＋封面圖）由 RoundedCoverClip 同
-                         半徑一齊剪，唔方形突出。ui_V2 XP 由
-                         StyleXpChrome 蓋做 3 跟 XP 樣。 -->
-                    <Border x:Name="PanelCoverBorder" Width="248" Height="248" CornerRadius="6" HorizontalAlignment="Center"
+                    <!-- 右欄封面係圓角基準：CoverCornerRadius
+                         ui_V1 少少圓 6px／XP 3px，所有封面跟佢；
+                         入面 Grid 由 RoundedCoverClip 同半徑剪。 -->
+                    <Border x:Name="PanelCoverBorder" Width="248" Height="248" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Center"
                             Background="{DynamicResource SelectedBrush}">
                         <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="88" Height="88" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="PanelCoverImage" Stretch="UniformToFill"
                                RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
@@ -1098,7 +1100,7 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="46"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="18"/><ColumnDefinition Width="34"/>
                                     </Grid.ColumnDefinitions>
-                                    <Border Width="38" Height="38" CornerRadius="6" Background="{DynamicResource SelectedBrush}"
+                                    <Border Width="38" Height="38" CornerRadius="{DynamicResource CoverCornerRadius}" Background="{DynamicResource SelectedBrush}"
                                             VerticalAlignment="Center" HorizontalAlignment="Left" ClipToBounds="True">
                                         <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="18" Height="18" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image Source="{Binding Track.CoverThumb}" Stretch="UniformToFill"
                                                Loaded="QueueCover_Loaded" DataContextChanged="QueueCover_DataContextChanged"/></Grid>
@@ -1152,11 +1154,10 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="68"/><ColumnDefinition Width="*"/><ColumnDefinition Width="24"/><ColumnDefinition Width="36"/>
                     </Grid.ColumnDefinitions>
-                    <!-- 圓角跟中間清單行封面一樣 8（44px 行封面 CornerRadius=8）；
+                    <!-- 圓角跟右欄封面（CoverCornerRadius：ui_V1 6／XP 3）；
                          入面 Grid 由 RoundedCoverClip 同半徑剪，placeholder 底
-                         同封面圖一齊圓，唔會方形突出。XP 底欄沿用呢個 Border，
-                         StyleXpChrome 覆寫做 3 跟 XP 樣。 -->
-                    <Border x:Name="NowCoverBorder" Width="56" Height="56" CornerRadius="8" ClipToBounds="True" Background="{DynamicResource SelectedBrush}"
+                         同封面圖一齊圓，唔會方形突出。 -->
+                    <Border x:Name="NowCoverBorder" Width="56" Height="56" CornerRadius="{DynamicResource CoverCornerRadius}" ClipToBounds="True" Background="{DynamicResource SelectedBrush}"
                             RenderTransformOrigin="0.5,0.5"
                             VerticalAlignment="Center" HorizontalAlignment="Left">
                         <Border.RenderTransform><ScaleTransform x:Name="NowCoverScale"/></Border.RenderTransform>
@@ -1323,10 +1324,10 @@
                 <Grid Margin="0,16,0,0">
                     <!-- 封面頁 -->
                     <StackPanel x:Name="FsCoverPane" VerticalAlignment="Center" HorizontalAlignment="Center">
-                        <!-- 大封面圓角 12px（6px 喺 430px 上面睇落同直角冇分別）；Grid 入面
-                             placeholder＋封面圖由 RoundedCoverClip 同
-                             半徑一齊剪。模糊背景 FsBgImage 唔剪。 -->
-                        <Border Width="430" Height="430" CornerRadius="12" HorizontalAlignment="Center"
+                        <!-- 大封面圓角跟右欄少少圓（CoverCornerRadius）；
+                             Grid 入面 placeholder＋封面圖由 RoundedCoverClip
+                             同半徑一齊剪。模糊背景 FsBgImage 唔剪。 -->
+                        <Border Width="430" Height="430" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Center"
                                 Background="{DynamicResource SelectedBrush}">
                             <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="120" Height="120" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsCoverImage" Stretch="UniformToFill"
                                    RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
@@ -1349,7 +1350,7 @@
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,40,0">
-                            <Border Width="320" Height="320" CornerRadius="10" HorizontalAlignment="Left"
+                            <Border Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left">
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsLyricsCoverImage" Stretch="UniformToFill"
                                        RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
@@ -1456,7 +1457,7 @@
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,40,0">
-                            <Border Width="320" Height="320" CornerRadius="10" HorizontalAlignment="Left"
+                            <Border Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left">
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsQueueCoverImage" Stretch="UniformToFill"
                                        RenderOptions.BitmapScalingMode="HighQuality"/></Grid>

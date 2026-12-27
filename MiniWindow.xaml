@@ -12,7 +12,7 @@
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
-        <Border Width="56" Height="56" CornerRadius="5" VerticalAlignment="Center"
+        <Border Width="56" Height="56" CornerRadius="{DynamicResource CoverCornerRadius}" VerticalAlignment="Center"
                 Background="{DynamicResource SelectedBrush}">
             <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="24" Height="24" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="MiniCover" Stretch="UniformToFill"/></Grid>
         </Border>

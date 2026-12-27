@@ -160,11 +160,11 @@ public partial class MainWindow
         NowPanel.Background = Grad(("#1D4E89", 0), ("#0B2A52", 1));
         NowPanel.CornerRadius = new CornerRadius(0); // XP 直角
         SettingsPanel.CornerRadius = new CornerRadius(0); // XP 直角
-        // 右欄封面跟 XP 樣：3px（同底欄 XP 封面一樣），唔用
-        // ui_V1 嘅 6px；大細唔變，要 Refresh 先更新到 clip 半徑。
-        PanelCoverBorder.CornerRadius = new CornerRadius(3);
-        RoundedCoverClip.Refresh(PanelCoverImage);
-        RefreshStaticCoverClips();
+        // 所有封面圓角跟右欄 XP 樣 3px（ui_V1 6px）：改共用
+        // 資源，唔逐個 Border 覆寫；大細唔變，clip 要主動重剪。
+        Application.Current.Resources["CoverCornerRadius"] =
+            new CornerRadius(3);
+        RefreshAllCoverClips();
         SetPanelScope(NowPanel);
         // 右欄深藍底：共用淡藍 Muted/Faint 同底色太接近，
         // 歌詞／歌手／標籤字俾底色食咗。右欄專用加光近白，
@@ -190,7 +190,7 @@ public partial class MainWindow
         NowChevron.Stroke = B("#4FAE5F");
         NowCoverBorder.Width = 46; // 舊版底欄封面 52／XP 原本 40 中間值
         NowCoverBorder.Height = 46;
-        NowCoverBorder.CornerRadius = new CornerRadius(3);
+        // 圓角跟 CoverCornerRadius（XP 已改 3px），唔寫死覆寫。
         // 底欄 WMP 金屬圓掣＋舊版線條圖示：真圓模板（預設模板
         // 圓角 10 又唔綁邊框，之前係圓角方形金屬嚿，好核突），
         // 圖示色照舊版 #245EDB，播放掣橢圓金屬配 #17365D。
@@ -298,11 +298,11 @@ public partial class MainWindow
         NowPanel.SetResourceReference(Border.BackgroundProperty, "SideBrush");
         NowPanel.CornerRadius = new CornerRadius(8, 0, 0, 0);
         SettingsPanel.CornerRadius = new CornerRadius(8, 8, 0, 0);
-        // 右欄封面返 ui_V1 細圓角 6px（XP 嗰陣係 3px），
-        // 大細唔變，要 Refresh 先更新到 clip 半徑。
-        PanelCoverBorder.CornerRadius = new CornerRadius(6);
-        RoundedCoverClip.Refresh(PanelCoverImage);
-        RefreshStaticCoverClips();
+        // 所有封面圓角返 ui_V1 跟右欄少少圓 6px（XP 3px）：
+        // 還原共用資源，clip 主動重剪。
+        Application.Current.Resources["CoverCornerRadius"] =
+            new CornerRadius(6);
+        RefreshAllCoverClips();
         BottomBar.SetResourceReference(Border.BackgroundProperty, "SideBrush");
         BottomBar.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
         NowPlayingArea.Background = NowPlayingHoverBrush;
@@ -320,8 +320,7 @@ public partial class MainWindow
         NowCoverBorder.Height = 56;
         SeekTrack.Height = 3;
         SeekFill.Height = 3;
-        // 跟中間清單行封面一樣 8（同 XAML 初始值一致，唔好再寫 10）
-        NowCoverBorder.CornerRadius = new CornerRadius(8);
+        // 圓角跟 CoverCornerRadius（已還原 ui_V1 6px），唔寫死覆寫。
         foreach (var b in new[]
                  {
                      ShuffleButton, PrevButton, NextButton, RepeatButton,

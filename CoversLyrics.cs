@@ -1030,7 +1030,7 @@ public partial class MainWindow
                 try
                 {
                     string p = Path.ChangeExtension(track.RealPath, ext);
-                    if (File.Exists(p)) return File.ReadAllText(p);
+                    if (File.Exists(p)) return LyricsExtra.ReadSidecarLyricsFile(p);
                 }
                 catch { }
             }

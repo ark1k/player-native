@@ -16,6 +16,24 @@ public partial class MiniWindow : Window
         _main = main;
         InitializeComponent();
         ApplyUiScale();
+        AllowDrop = true;
+        PreviewDragOver += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = DragDropEffects.Copy;
+                e.Handled = true;
+            }
+        };
+        PreviewDrop += (_, e) =>
+        {
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] paths
+                && paths.Length > 0)
+            {
+                e.Handled = true;
+                _main.AddDroppedPathsFromMini(paths);
+            }
+        };
         MouseLeftButtonDown += (_, e) =>
         {
             if (e.ButtonState == MouseButtonState.Pressed) DragMove();
@@ -54,6 +72,9 @@ public partial class MiniWindow : Window
     public void SyncFromMain()
     {
         ApplyUiScale();
+        // 字體跟主窗（包括字體資料夾揀嘅字體）。
+        if (!ReferenceEquals(FontFamily, _main.FontFamily))
+            FontFamily = _main.FontFamily;
         _syncing = true;
         try
         {
@@ -61,6 +82,9 @@ public partial class MiniWindow : Window
             if (MiniTitle.Text != _main.NowTitleText.Text) MiniTitle.Text = _main.NowTitleText.Text;
             if (MiniArtist.Text != _main.NowArtistText.Text) MiniArtist.Text = _main.NowArtistText.Text;
             if (MiniCover.Source != _main.NowCoverImage.Source) MiniCover.Source = _main.NowCoverImage.Source;
+            // 圓角跟右欄 CoverCornerRadius；切 UI 版本半徑變但
+            // 大細唔變，同步嗰陣重剪 clip 先跟得上。
+            RoundedCoverClip.Refresh(MiniCover);
             MiniPlayIcon.Visibility = _main.IsPlayingState
                 ? Visibility.Collapsed : Visibility.Visible;
             MiniPauseIcon.Visibility = _main.IsPlayingState

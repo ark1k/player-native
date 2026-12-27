@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MusicPlayerNative</AssemblyName>
     <RootNamespace>MusicPlayerNative</RootNamespace>
-    <Version>0.1.36-beta1</Version>
+    <Version>0.1.37-beta1</Version>
     <Product>Music Player Native</Product>
     <Company>Music Player</Company>
     <!-- 靚 default icon：exe/捷徑/工作列唔再空白藍格 -->
@@ -29,6 +29,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
     <PackageReference Include="Velopack" Version="0.0.1298" />
     <PackageReference Include="TagLibSharp" Version="2.3.0" />
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
     <PackageReference Include="Hardcodet.NotifyIcon.Wpf" Version="2.0.1" />
   </ItemGroup>
   <ItemGroup>

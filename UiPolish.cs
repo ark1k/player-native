@@ -47,9 +47,9 @@ public partial class MainWindow
     }
 
     // 靜態封面（左下底欄／右欄／全螢幕三頁）圓角剪裁主動重剪：
-    // 唔淨靠 Loaded 一次，開全螢幕、切分頁、切 UI 版本、啟動
-    // 完成都叫一次，確保四角真圓（全螢幕 12／歌詞・佇列頁 10／
-    // 左下 8，XP 左下 3 跟 NowCoverBorder 當時半徑）。
+    // 唔淨靠 Loaded 一次，開全螢幕、切分頁、啟動完成都叫一次，
+    // 確保四角真圓。半徑全部跟右欄 CoverCornerRadius
+    // （ui_V1 6px／XP 3px），Refresh 讀 Border 當時半徑。
     internal void RefreshStaticCoverClips()
     {
         foreach (var img in new[]
@@ -58,6 +58,26 @@ public partial class MainWindow
                      FsLyricsCoverImage, FsQueueCoverImage,
                  })
             RoundedCoverClip.Refresh(img);
+    }
+
+    // 切 UI 版本改 CoverCornerRadius（6↔3）嗰陣封面大細唔變，
+    // SizeChanged 唔觸發，已實現嘅清單／專輯／佇列封面 clip
+    // 會留舊半徑；成棵視覺樹行一次逐張重剪（淨係切換嗰下，
+    // 已實現行數有限，唔係捲動熱路徑）。未實現嘅行之後
+    // Loaded 嗰陣自然讀新半徑。
+    internal void RefreshAllCoverClips()
+    {
+        RefreshStaticCoverClips();
+        var stack = new System.Collections.Generic.Stack<DependencyObject>();
+        stack.Push(this);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (node is Image img) RoundedCoverClip.Refresh(img);
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+                stack.Push(VisualTreeHelper.GetChild(node, i));
+        }
     }
 }
 
@@ -126,8 +146,8 @@ public static class RoundedCoverClip
         if (sender is Image img) Refresh(img);
     }
 
-    // 切 UI 版本改 CornerRadius 但封面大細唔變嗰陣（右欄封面
-    // ui_V1 6／XP 3，248px 唔變），SizeChanged 唔會觸發，clip
+    // 切 UI 版本改 CoverCornerRadius 但封面大細唔變嗰陣
+    // （ui_V1 6／XP 3），SizeChanged 唔會觸發，clip
     // 半徑會留舊值同 Border 唔一致；改半徑嗰邊要主動叫 Refresh。
     // 大細係 0（收起咗）就淨係掛 SizeChanged，顯示返嗰陣重讀。
     public static void Refresh(Image img)
@@ -154,8 +174,8 @@ public static class RoundedCoverClip
         if (!_hooked.TryGetValue(target, out _))
         {
             _hooked.Add(target, new object());
-            // 半徑唔好喺 Loaded 嗰陣寫死：底欄封面切 ui_V1(8)／XP(3)
-            // 會改 CornerRadius 又改大細，SizeChanged 嗰陣重讀而家
+            // 半徑唔好喺 Loaded 嗰陣寫死：切 ui_V1(6)／XP(3) 改
+            // CoverCornerRadius，SizeChanged 嗰陣重讀而家
             // 個半徑先跟得上，唔係 clip 同 Border 圓角唔一致。
             Border border = clipBorder;
             target.SizeChanged += (_, _) =>

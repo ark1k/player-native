@@ -327,11 +327,14 @@ public partial class MainWindow
         if (sender is not DependencyObject root) return;
         var sv = FindScrollViewer(root);
         if (sv == null || sv.ScrollableHeight <= 0) return;
-        // 拉住歌/專輯碌滾輪：即時捲動（唔行平滑動畫，免同
-        // 邊緣自動捲動打架拉返轉頭），落點由拖動 timer 每幀
-        // 跟捲動量重計，插入線跟住走。平滑開關熄咗都照捲到。
-        if ((_trackDragging && root == TrackList)
-            || (_albumDragging && root == AlbumList))
+        // 拉住歌/專輯碌滾輪：照行下面平滑捲動，落點由拖動
+        // timer 每幀跟捲動量重計，插入線跟住走；邊緣自動捲動
+        // 一郁 offset，ScrollChanged 會取消飛輪目標，唔打架。
+        // 舊法即時跳一格 120px，拉拉下碌一格成個清單突然
+        // 上咗去（用戶影片）。平滑開關熄咗先即時捲，照用戶設定。
+        bool draggingHere = (_trackDragging && root == TrackList)
+            || (_albumDragging && root == AlbumList);
+        if (draggingHere && !SmoothScrollEnabled)
         {
             e.Handled = true;
             CancelSmoothScroll(sv);

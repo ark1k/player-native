@@ -149,6 +149,18 @@ public partial class MainWindow
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && _closeConfirmDialog != null)
+        {
+            _closeConfirmDialog();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && _closePlaylistNamePrompt != null)
+        {
+            _closePlaylistNamePrompt();
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Escape && _closePlaylistPicker != null)
         {
             _closePlaylistPicker();

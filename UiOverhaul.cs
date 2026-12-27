@@ -177,23 +177,31 @@ public partial class MainWindow
     }
 
     // ---------- 字體（v1 換靚，v2 Tahoma 唔改） ----------
+    // uiFont 可以係字體資料夾入面嘅檔案（folder: 前綴，見
+    // FontFolder.cs）、舊存檔打嘅系統字體名，或者留空跟預設。
     private void ApplyFontFamily()
     {
+        EnsureFontsFolder();
         if (_uiVersion == 2)
         {
             FontFamily = new FontFamily("Tahoma, Microsoft JhengHei UI");
             PageTitleText.FontFamily = FontFamily;
-            return;
         }
-        string custom = (AppSettings.Get("uiFont") ?? "").Trim();
-        FontFamily = custom.Length > 0
-            ? new FontFamily(custom + ", Microsoft JhengHei UI, Segoe UI")
-            : new FontFamily(
-                "Segoe UI Variable Text, Microsoft JhengHei UI, Segoe UI");
-        PageTitleText.FontFamily = custom.Length > 0
-            ? FontFamily
-            : new FontFamily(
-                "Segoe UI Variable Display, Microsoft JhengHei UI, Segoe UI");
+        else
+        {
+            string custom = (AppSettings.Get("uiFont") ?? "").Trim();
+            FontFamily = custom.Length > 0
+                ? ResolveUiFontFamily(custom)
+                    ?? new FontFamily(
+                        custom + ", Microsoft JhengHei UI, Segoe UI")
+                : new FontFamily(
+                    "Segoe UI Variable Text, Microsoft JhengHei UI, Segoe UI");
+            PageTitleText.FontFamily = custom.Length > 0
+                ? FontFamily
+                : new FontFamily(
+                    "Segoe UI Variable Display, Microsoft JhengHei UI, Segoe UI");
+        }
+        if (_mini != null) _mini.FontFamily = FontFamily;
     }
 
     // ---------- 背景：漸變＋光暈＋動畫背景漂移 ----------

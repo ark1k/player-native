@@ -31,6 +31,10 @@
         <SolidColorBrush x:Key="PlayingRowBrush" Color="#1E1B19"/>
         <SolidColorBrush x:Key="InputBrush" Color="#1D1D20"/>
         <SolidColorBrush x:Key="TrackBrush" Color="#2E2E33"/>
+        <!-- 所有封面圓角跟右欄：ui_V1 少少圓 6px；XP 切換時
+             XpUi.cs 改做 3px，返 ui_V1 還原 6px。唔好各處
+             再寫死唔同半徑（之前大封面 12／清單 8／專輯 10）。 -->
+        <CornerRadius x:Key="CoverCornerRadius">6</CornerRadius>
 
         <Style TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
