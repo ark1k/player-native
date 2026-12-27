@@ -526,7 +526,7 @@ public partial class MainWindow
     {
         var bar = FindVerticalScrollBar(viewer);
         if (bar?.Template?.FindName("PART_Track", bar)
-                is not Track track
+                is not System.Windows.Controls.Primitives.Track track
             || FindThumb(track) is not Thumb thumb
             || thumb.Template?.FindName("ThumbBd", thumb)
                 is not Border thumbBd)
