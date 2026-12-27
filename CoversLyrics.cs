@@ -165,12 +165,39 @@ public partial class MainWindow
     // 同 folder＋同專輯先共用封面，嚴格唔跨 folder／跨專輯。
     // 專輯字串先正規化（全形/半形、大小寫、多餘空格、尾隨碟號標記），
     // 免同一專輯因標籤寫法少少唔同分唔到組、補唔到圖。
+    private static string NormalizeAlbumText(string album)
+    {
+        string a = album.Normalize(System.Text.NormalizationForm.FormKC)
+            .Trim().ToLowerInvariant();
+        return Regex.Replace(a, @"\s+", " ").Trim();
+    }
+
+    // 封面共用鍵：剝走尾隨碟號，DISC1/DISC2 同封面可以互補。
     private static string NormalizeAlbum(string album)
     {
-        string a = album.Normalize(System.Text.NormalizationForm.FormKC).Trim().ToLowerInvariant();
-        a = Regex.Replace(a, @"\s+", " ");
-        a = Regex.Replace(a, @"[\s\-–—]*[\(\[]?\s*(disc|disk|cd)\s*\d+\s*[\)\]]?\s*$", "");
+        string a = NormalizeAlbumText(album);
+        a = Regex.Replace(a,
+            @"[\s\-–—_:/·]*[\(\[]?\s*(?:disc|disk|cd)\s*[-.#]?\s*\d+(?:\s*(?:/|of)\s*\d+)?\s*[\)\]]?\s*$",
+            "");
         return a.Trim();
+    }
+
+    // 專輯分組鍵：同名合輯唔分歌手併埋，但碟號要保留——
+    // 「… - DISC1」同「… - DISC2」係兩張碟，唔可以合埋一組
+    // （之前分組借用上面剝碟號嘅 NormalizeAlbum，兩碟同鍵合埋）。
+    // 碟號寫法統一（DISC1 / Disc 01 / (CD 1) 都當第 1 碟），
+    // 同一碟唔同寫法、唔同歌手仍然併一組。
+    private static string AlbumGroupKey(string album)
+    {
+        string a = NormalizeAlbumText(album);
+        var m = Regex.Match(a,
+            @"^(.*?)[\s\-–—_:/·]*[\(\[]?\s*(?:disc|disk|cd)\s*[-.#]?\s*(\d+)(?:\s*(?:/|of)\s*\d+)?\s*[\)\]]?\s*$");
+        if (!m.Success) return a;
+        string baseName = m.Groups[1].Value.Trim()
+            .TrimEnd('-', '–', '—', '_', ':', '/', '·', ' ');
+        if (baseName.Length == 0) return a;
+        return baseName + "\ndisc"
+            + int.Parse(m.Groups[2].Value).ToString();
     }
 
     private static readonly Dictionary<string, string?> _groupKeyCache = new();
@@ -310,6 +337,15 @@ public partial class MainWindow
                 track.CoverThumb = groupHit;
                 return;
             }
+        }
+        // 捲動中途未命中快取唔即刻讀檔解碼：每行回收都開
+        // 一次會同實現新行爭幀，捲到跳格。延到停低先載；
+        // 快取命中上面已即刻顯示，唔受影響。預載（generation）
+        // 本身已去抖，照舊行。
+        if (generation < 0 && ListScrollActive)
+        {
+            DeferTrackCover(track);
+            return;
         }
         lock (_coverLoading)
         {

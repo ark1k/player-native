@@ -488,58 +488,10 @@
                                                     <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">
                                                         <Setter TargetName="ThumbBd" Property="Background"
                                                                 Value="{DynamicResource TextBrush}"/>
-                                                        <DataTrigger.EnterActions>
-                                                            <BeginStoryboard>
-                                                                <Storyboard>
-                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
-                                                                                        To="1.5,2,1.5,2" Duration="0:0:0.22">
-                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
-                                                                    </ThicknessAnimation>
-                                                                    <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
-                                                                                     To="0.85" Duration="0:0:0.18">
-                                                                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
-                                                                    </DoubleAnimation>
-                                                                </Storyboard>
-                                                            </BeginStoryboard>
-                                                        </DataTrigger.EnterActions>
-                                                        <DataTrigger.ExitActions>
-                                                            <BeginStoryboard>
-                                                                <Storyboard>
-                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
-                                                                                        To="4.5,2,4.5,2" Duration="0:0:0.24">
-                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
-                                                                    </ThicknessAnimation>
-                                                                    <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
-                                                                                     To="0.5" Duration="0:0:0.24"/>
-                                                                </Storyboard>
-                                                            </BeginStoryboard>
-                                                        </DataTrigger.ExitActions>
                                                     </DataTrigger>
                                                     <Trigger Property="IsDragging" Value="True">
                                                         <Setter TargetName="ThumbBd" Property="Background"
                                                                 Value="{DynamicResource TextBrush}"/>
-                                                        <Trigger.EnterActions>
-                                                            <BeginStoryboard>
-                                                                <Storyboard>
-                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
-                                                                                        To="1,2,1,2" Duration="0:0:0.18">
-                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
-                                                                    </ThicknessAnimation>
-                                                                    <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
-                                                                                     To="0.95" Duration="0:0:0.15"/>
-                                                                </Storyboard>
-                                                            </BeginStoryboard>
-                                                        </Trigger.EnterActions>
-                                                        <Trigger.ExitActions>
-                                                            <BeginStoryboard>
-                                                                <Storyboard>
-                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
-                                                                                        To="1.5,2,1.5,2" Duration="0:0:0.2">
-                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
-                                                                    </ThicknessAnimation>
-                                                                </Storyboard>
-                                                            </BeginStoryboard>
-                                                        </Trigger.ExitActions>
                                                     </Trigger>
                                                 </ControlTemplate.Triggers>
                                             </ControlTemplate>

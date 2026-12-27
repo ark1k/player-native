@@ -409,8 +409,12 @@ public partial class MainWindow
         _all.Select(t => t.Path), StringComparer.OrdinalIgnoreCase);
 
     // 加入清單同時入音樂庫（跟舊版），清單內唔重複。
+    // anchorPath 非 null = 拖入清單頁主清單揀咗插入位置（舊版
+    // applyDropInsert 清單分支）：拖入嘅歌（已在清單嘅一樣）
+    // 搬去錨點之前/之後，音樂庫次序唔郁。
     private async System.Threading.Tasks.Task AddPathsToPlaylistAsync(
-        string id, string[] paths)
+        string id, string[] paths,
+        string? anchorPath = null, bool anchorAfter = false)
     {
         var beforePaths = LibraryPathSnapshot();
         await AddPathsToLibraryAsync(paths);
@@ -428,6 +432,10 @@ public partial class MainWindow
                 added++;
             }
         }
+        if (anchorPath != null)
+            MovePathsToAnchor(_playlists[i].Paths,
+                tracks.Select(t => t.Path).ToList(),
+                anchorPath, anchorAfter);
         bool ok = SaveNativePlaylists();
         BuildPlaylistNav();
         if (_navKind == "playlist" && _navTitle == _playlists[i].Name)
@@ -437,7 +445,9 @@ public partial class MainWindow
         }
         ReportSaveResult(ok, added > 0
             ? $"已加入 {added} 首到「{_playlists[i].Name}」"
-            : $"已在「{_playlists[i].Name}」中，沒有重複加入");
+            : anchorPath != null
+                ? $"已將 {tracks.Count} 首歌曲移到「{_playlists[i].Name}」指定位置"
+                : $"已在「{_playlists[i].Name}」中，沒有重複加入");
     }
 
     // 加入讚好同時入音樂庫，已經讚好嘅唔重複、唔會俾 Toggle 反轉

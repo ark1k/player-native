@@ -172,6 +172,8 @@ public partial class MainWindow
     private sealed class DragInsertAdorner : Adorner
     {
         public double LineY = -1;
+        public double LineLeft = -1; // -1 = 預設 24..闊-24
+        public double LineRight = -1;
         public bool LineDim;
         public Point GhostPos;
         public double GhostWidth = 320;
@@ -251,7 +253,9 @@ public partial class MainWindow
                 var white = new SolidColorBrush(
                     Color.FromArgb((byte)(200 * a), 255, 255, 255));
                 white.Freeze();
-                double x0 = 24, x1 = Math.Max(x0 + 40, w - 24);
+                double x0 = LineLeft >= 0 ? LineLeft : 24;
+                double x1 = Math.Max(x0 + 40,
+                    LineRight > x0 ? LineRight : w - 24);
                 dc.DrawLine(new Pen(accent, 4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round },
                     new Point(x0, LineY), new Point(x1, LineY));
                 dc.DrawLine(new Pen(white, 1.4),
@@ -631,12 +635,71 @@ public partial class MainWindow
     internal void SyncMultiSelectedVisual()
     {
         var sel = new HashSet<Track>(TrackList.SelectedItems.Cast<Track>());
-        foreach (var t in _visible) t.IsMultiSelected = sel.Contains(t);
+        // 掃 _all 唔掃 _visible：搜尋過濾走嘅已選歌取消選取後
+        // 底色唔好殘留，清走搜尋返嚟仲亮住會以為冇取消到
+        foreach (var t in _all) t.IsMultiSelected = sel.Contains(t);
+    }
+
+    // 撳空白位取消選取（舊版行為加返）：撳主列表空白位（清單底、
+    // 專輯組之間、封面旁/曲目下空白）清走單選同多選，Shift 錨點
+    // 一齊清。只取消選取——播緊嗰首嘅目前高亮（IsCurrent/
+    // IsPlayingNow）唔郁，照舊亮住。撳歌行/專輯標題/封面/任何掣/
+    // 捲軸唔當空白；右鍵唔觸發（只掛左鍵）；拖動排序/拖專輯完
+    // 嗰下放手唔觸發（放手先判定，郁過拖動門檻就唔清）。
+    private bool _pendingBlankClear;
+    private Point _pendingBlankClearPos;
+
+    private static bool IsBlankListArea(DependencyObject? src,
+        DependencyObject list, bool albumView)
+    {
+        if (src == null) return false;
+        // 專輯檢視：標題/歌手文字、封面圖本身係專輯標題區，唔係空白
+        if (albumView && src is TextBlock or Image
+            or System.Windows.Shapes.Path)
+            return false;
+        for (DependencyObject? cur = src; cur != null && cur != list;
+             cur = VisualTreeHelper.GetParent(cur))
+        {
+            if (cur is Button
+                or System.Windows.Controls.Primitives.ScrollBar)
+                return false;
+            // 清單檢視：行入面（連左右 padding）唔係空白
+            if (!albumView && cur is ListBoxItem) return false;
+            // 專輯檢視：曲目行入面唔係空白（行 DataContext 係 Track）
+            if (albumView && cur is FrameworkElement fe
+                && fe.DataContext is Track)
+                return false;
+        }
+        return true;
+    }
+
+    private void NoteBlankPress(DependencyObject? src, ListBox list,
+        bool albumView, Point pos)
+    {
+        _pendingBlankClear = IsBlankListArea(src, list, albumView);
+        _pendingBlankClearPos = pos;
+    }
+
+    private void CompleteBlankPress(Point pos, bool dragged)
+    {
+        bool clear = _pendingBlankClear && !dragged
+            && Math.Abs(pos.X - _pendingBlankClearPos.X)
+                < SystemParameters.MinimumHorizontalDragDistance
+            && Math.Abs(pos.Y - _pendingBlankClearPos.Y)
+                < SystemParameters.MinimumVerticalDragDistance;
+        _pendingBlankClear = false;
+        if (!clear) return;
+        _selectionAnchor = null;
+        if (TrackList.SelectedItems.Count > 0)
+            TrackList.SelectedItems.Clear();
+        SyncMultiSelectedVisual();
     }
 
     private void TrackList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _dragStart = e.GetPosition(TrackList);
+        NoteBlankPress(e.OriginalSource as DependencyObject,
+            TrackList, albumView: false, _dragStart);
         _dragTrack = FindTrackFromSource(e.OriginalSource as DependencyObject);
         _pendingCollapse = null;
         _pendingCtrlToggle = false;
@@ -662,6 +725,7 @@ public partial class MainWindow
 
     private void TrackList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
+        CompleteBlankPress(e.GetPosition(TrackList), dragged: false);
         if (_pendingCollapse == null) return;
         var t = _pendingCollapse;
         bool ctrlToggle = _pendingCtrlToggle;

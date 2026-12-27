@@ -15,8 +15,10 @@
 
     <Window.Resources>
         <!-- 自訂捲軸（照舊 Tauri）：固定 12px 槽唔移位、冇白色底/軌道、
-             thumb 最少 56px、平時淡出、懸停捲動區淡入、懸停/拖動 thumb
-             變闊變亮（margin 收窄，槽闊不變）。變闊由幼至粗平滑過渡，唔過衝唔震；只動 opacity/margin，唔重排內容，唔 lag。
+             thumb 最少 56px、平時淡出、懸停捲動區淡入；淨係滑鼠喺捲軸
+             上面（或拖動中）thumb 先變闊變亮，唔 hover 一律幼。粗幼由
+             code 同步（UiOverhaul SyncScrollBarThumb），模板唔好再加
+             Enter/Exit Storyboard 改 Margin，兩邊一齊改會卡粗。
              注意：MiniWindow/彈出選單不在此窗資源內，App.xaml 同步另議。 -->
         <local:LongThumbViewportConverter x:Key="LongThumbViewport"/>
         <Style TargetType="ScrollBar">
@@ -62,58 +64,10 @@
                                                     <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">
                                                         <Setter TargetName="ThumbBd" Property="Background"
                                                                 Value="{DynamicResource TextBrush}"/>
-                                                        <DataTrigger.EnterActions>
-                                                            <BeginStoryboard>
-                                                                <Storyboard>
-                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
-                                                                                        To="1.5,2,1.5,2" Duration="0:0:0.22">
-                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
-                                                                    </ThicknessAnimation>
-                                                                    <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
-                                                                                     To="0.85" Duration="0:0:0.18">
-                                                                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
-                                                                    </DoubleAnimation>
-                                                                </Storyboard>
-                                                            </BeginStoryboard>
-                                                        </DataTrigger.EnterActions>
-                                                        <DataTrigger.ExitActions>
-                                                            <BeginStoryboard>
-                                                                <Storyboard>
-                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
-                                                                                        To="4.5,2,4.5,2" Duration="0:0:0.24">
-                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
-                                                                    </ThicknessAnimation>
-                                                                    <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
-                                                                                     To="0.5" Duration="0:0:0.24"/>
-                                                                </Storyboard>
-                                                            </BeginStoryboard>
-                                                        </DataTrigger.ExitActions>
                                                     </DataTrigger>
                                                     <Trigger Property="IsDragging" Value="True">
                                                         <Setter TargetName="ThumbBd" Property="Background"
                                                                 Value="{DynamicResource TextBrush}"/>
-                                                        <Trigger.EnterActions>
-                                                            <BeginStoryboard>
-                                                                <Storyboard>
-                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
-                                                                                        To="1,2,1,2" Duration="0:0:0.18">
-                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
-                                                                    </ThicknessAnimation>
-                                                                    <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
-                                                                                     To="0.95" Duration="0:0:0.15"/>
-                                                                </Storyboard>
-                                                            </BeginStoryboard>
-                                                        </Trigger.EnterActions>
-                                                        <Trigger.ExitActions>
-                                                            <BeginStoryboard>
-                                                                <Storyboard>
-                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
-                                                                                        To="1.5,2,1.5,2" Duration="0:0:0.2">
-                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
-                                                                    </ThicknessAnimation>
-                                                                </Storyboard>
-                                                            </BeginStoryboard>
-                                                        </Trigger.ExitActions>
                                                     </Trigger>
                                                 </ControlTemplate.Triggers>
                                             </ControlTemplate>
@@ -540,10 +494,11 @@
                          Foreground="{DynamicResource TextBrush}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1"
+                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5"
                          VirtualizingPanel.CacheLengthUnit="Page">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
+                            <Setter Property="Height" Value="{Binding BlockHeight}"/>
                             <Setter Property="Padding" Value="30,14,30,10"/>
                             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                             <Setter Property="Focusable" Value="False"/>
@@ -641,7 +596,7 @@
                                                         <Grid Grid.Column="1" VerticalAlignment="Center">
                                                             <TextBlock x:Name="IdxText" Text="{Binding AlbumIndexText}" FontSize="13"
                                                                        Foreground="{DynamicResource FaintBrush}"/>
-                                                            <Path x:Name="PlayMark" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" Data="M5 10v4M10 7v10M15 9v6M20 11v2" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="15" Height="15" Stretch="Uniform"/>
+                                                            <local:PlayingBars x:Name="PlayMark" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,0,0" IsPlaying="{Binding IsPlayingNow}"/>
                                                         </Grid>
                                                         <TextBlock x:Name="TitleText" Grid.Column="2" Text="{Binding Title}" FontSize="14"
                                                                    VerticalAlignment="Center" Margin="0,0,14,0"
@@ -687,7 +642,7 @@
             <ListBox x:Name="TrackList" Visibility="Collapsed" Background="Transparent" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Visible" Foreground="{DynamicResource TextBrush}"
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                      VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                     VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1" VirtualizingPanel.CacheLengthUnit="Page"
+                     VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
                      MouseDoubleClick="TrackList_MouseDoubleClick" KeyDown="TrackList_KeyDown"
                      MouseRightButtonUp="TrackList_MouseRightButtonUp"
                      SelectionMode="Extended" AllowDrop="True"
@@ -698,6 +653,7 @@
                      DragOver="TrackList_DragOver" DragLeave="TrackList_DragLeave" Drop="TrackList_Drop">
                 <ListBox.ItemContainerStyle>
                     <Style TargetType="ListBoxItem">
+                        <Setter Property="Height" Value="55"/>
                         <Setter Property="Padding" Value="28,0"/>
                         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                         <Setter Property="Template">
@@ -723,7 +679,7 @@
                             </Grid.ColumnDefinitions>
                             <Grid Grid.Column="0" VerticalAlignment="Center">
                                 <TextBlock x:Name="IdxText" Text="{Binding IndexText}" FontSize="13" Foreground="{DynamicResource FaintBrush}"/>
-                                <TextBlock x:Name="PlayMark" Text="▶" FontSize="11" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}"/>
+                                <local:PlayingBars x:Name="PlayMark" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,0,0" IsPlaying="{Binding IsPlayingNow}"/>
                             </Grid>
                             <Grid Grid.Column="1" Width="44" Height="44" VerticalAlignment="Center" HorizontalAlignment="Left">
                                 <Border CornerRadius="8" Background="{DynamicResource SelectedBrush}" ClipToBounds="True">
@@ -1136,8 +1092,7 @@
                                     </StackPanel>
                                     <TextBlock Grid.Column="2" Text="{Binding Track.DurationText}" FontSize="12"
                                                Foreground="{DynamicResource FaintBrush}" VerticalAlignment="Center"/>
-                                    <Path x:Name="QMark" Grid.Column="3" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Right"
-                                          Data="M8 5.5v13l11-6.5Z" Fill="{DynamicResource AccentBrush}" Width="13" Height="13" Stretch="Uniform"/>
+                                    <local:PlayingBars x:Name="QMark" Grid.Column="3" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,2,0" IsPlaying="{Binding Track.IsPlayingNow}"/>
                                 </Grid>
                             </Border>
                             <DataTemplate.Triggers>
@@ -1529,7 +1484,7 @@
                                         </Grid.ColumnDefinitions>
                                         <Grid Grid.Column="0" VerticalAlignment="Center">
                                             <TextBlock x:Name="QPos" Text="{Binding PosText}" FontSize="13" Foreground="{DynamicResource FaintBrush}"/>
-                                            <Path x:Name="QMark" Visibility="Collapsed" VerticalAlignment="Center" Data="M5 10v4M10 7v10M15 9v6M20 11v2" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="15" Height="15" Stretch="Uniform"/>
+                                            <local:PlayingBars x:Name="QMark" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,0,0" IsPlaying="{Binding Track.IsPlayingNow}"/>
                                         </Grid>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
                                             <TextBlock x:Name="QTitle" Text="{Binding Track.Title}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>

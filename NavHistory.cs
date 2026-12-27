@@ -312,12 +312,10 @@ public partial class MainWindow
         if (sv == null) return;
         double target = Math.Clamp(offset, 0,
             Math.Max(0, sv.ScrollableHeight));
+        // 先拆走平滑捲動 handler 先跳位：淨改 Active 旗標
+        // handler 仲喺度，下次滾輪會雙重推進跳格。
+        CancelSmoothScroll(sv);
         sv.ScrollToVerticalOffset(target);
-        if (_smoothScroll.TryGetValue(sv, out var smooth))
-        {
-            smooth.Target = target;
-            smooth.Active = false;
-        }
     }
 
     // ---------- 頂欄返回/前往/重新整理掣（照舊版位置） ----------

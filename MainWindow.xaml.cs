@@ -1721,7 +1721,7 @@ endlessNewRound = false;
                 $"UI 線程最長停頓：{_uiStallMaxMs:0} ms（探測每 250ms）\n" +
                 $"計時器 tick：平均 {(_tickCount > 0 ? _tickTotalMs / _tickCount : 0):0.0} ms，最長 {_tickMaxMs:0.0} ms\n" +
                 $"封面載入中：{CoverLoadingCount}，可見歌曲：{_visible.Count}，音樂庫：{_all.Count}\n" +
-                $"媒體鍵：系統媒體控制 {(_smtcOk ? "已註冊" : "未註冊")}，鍵盤後備 {(_mediaKeyHook.IsInstalled ? "已啟用" : "未啟用")}，最近 {_lastMediaKeyDiag}\n" +
+                $"媒體鍵：系統分派 {(_smtcOk ? "已註冊" : "未註冊")}（播放中才回應，無全域 hook），最近 {_lastMediaKeyDiag}\n" +
                 $"Discord 封面：{_discord.CoverDiag}";
         }
     }
@@ -1738,10 +1738,11 @@ endlessNewRound = false;
         if (++_smtcTick >= 150) // SMTC timeline 約每 5 秒同步（系統自己推算位置）
         {
             _smtcTick = 0;
-            if (_current != null)
-                _smtc.Update(_current,
-                    _output?.PlaybackState == PlaybackState.Playing,
-                    CurrentRelSecs(), CurrentRelDuration(), _smtcCoverPath);
+            // 無歌都要 Update：暫停／清走歌曲嗰陣
+            // 要停用工作階段，將媒體鍵放返俾其他程式。
+            _smtc.Update(_current,
+                _output?.PlaybackState == PlaybackState.Playing,
+                CurrentRelSecs(), CurrentRelDuration(), _smtcCoverPath);
         }
         if (_reader == null || _current == null) return;
         // 預載對照約 100ms 一次就夠；結尾觸發要密啲（33ms），

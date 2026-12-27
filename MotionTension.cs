@@ -110,13 +110,16 @@ public partial class MainWindow
         AnimateHover(NowPlayingScale, ScaleTransform.ScaleYProperty, 0.98, 90);
     }
 
-    // 撳底欄歌位開全螢幕、再撳熄返（舊版 toggleNow），箭嘴仔轉向
+    // 撳底欄歌位開全螢幕、再撳熄返（舊版 toggleNow），箭嘴仔轉向。
+    // 開邊頁跟右下全螢幕掣同一機制：記住上次離開全螢幕嗰頁
+    // （封面/歌詞/接下來播放），唔寫死封面；_fsPane 只存記憶體，
+    // 重開程式還原預設封面頁。
     internal void ToggleFullscreenFromBar()
     {
         AnimateHover(NowPlayingScale, ScaleTransform.ScaleXProperty, 1, 220, spring: true);
         AnimateHover(NowPlayingScale, ScaleTransform.ScaleYProperty, 1, 220, spring: true);
         if (_fullscreen) SetFullscreen(false);
-        else OpenFullscreen("cover");
+        else OpenFullscreen(_fsPane);
         SyncChevron();
     }
 

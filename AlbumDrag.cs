@@ -54,6 +54,8 @@ public partial class MainWindow
     private void AlbumList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _albumDragStart = e.GetPosition(AlbumList);
+        NoteBlankPress(e.OriginalSource as DependencyObject,
+            AlbumList, albumView: true, _albumDragStart);
         _albumDragBlock = FindAncestorButton(e.OriginalSource as DependencyObject) != null
             ? null
             : FindAlbumBlock(e.OriginalSource as DependencyObject);
@@ -84,8 +86,11 @@ public partial class MainWindow
 
     private void AlbumList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
+        bool wasDragging = _albumDragging;
         if (_albumDragging) FinishAlbumDrag(drop: true);
         _albumDragBlock = null;
+        // 撳空白位取消選取：拖完專輯嗰下放手唔清（wasDragging）
+        CompleteBlankPress(e.GetPosition(AlbumList), wasDragging);
     }
 
     private double AlbumBlockHeight(AlbumBlock b)

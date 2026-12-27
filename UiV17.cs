@@ -36,6 +36,14 @@ public sealed class AlbumBlock : INotifyPropertyChanged
     public List<Track> Tracks { get; init; } = new();
     public Track FirstTrack => Tracks[0];
 
+    // 區塊定高（照模板計）：容器上下 padding 24＋左欄封面
+    // 150+8+專輯名一行約 18＝176，或者右欄標題/歌手約 58＋
+    // 每首 39（38 行高＋1 分隔線），取大者。定高令虛擬化
+    // 實現嗰陣唔使逐個量度、高度唔會因封面載入/文字而變，
+    // 捲動 extent 修正同跳位少好多。
+    public double BlockHeight =>
+        24 + Math.Max(176, 58 + 39.0 * Tracks.Count);
+
     // 側欄四格拼貼：頭 4 首封面，唔夠就重用填滿四格
     public List<Track> CollageTracks
     {
@@ -328,12 +336,14 @@ public partial class MainWindow
                 : (string.IsNullOrWhiteSpace(t.Album) ? "未知專輯" : t.Album);
             string artist = _artistView ? "" : t.Artist;
             // 同名專輯唔分歌手拆組（合輯唔同歌手同一張專輯）；
+            // 但碟號分返開（DISC1/DISC2 兩組），鍵用 AlbumGroupKey
+            // 唔好用剝碟號嘅 NormalizeAlbum（嗰個係封面共用）。
             // 未知專輯先按歌手分，免全部未知歌併成一大組。
             string key = _artistView
                 ? "artist\n" + album.ToLowerInvariant()
                 : string.IsNullOrWhiteSpace(t.Album)
                     ? "unknown\n" + artist.ToLowerInvariant()
-                    : "album\n" + NormalizeAlbum(album);
+                    : "album\n" + AlbumGroupKey(album);
             if (!byKey.TryGetValue(key, out var block))
             {
                 block = new AlbumBlock
@@ -367,8 +377,8 @@ public partial class MainWindow
         foreach (var t in _all)
         {
             if (string.IsNullOrWhiteSpace(t.Album)) continue;
-            // 側欄同主區一致：同名專輯唔分歌手拆組
-            string key = "album\n" + NormalizeAlbum(t.Album);
+            // 側欄同主區一致：同名專輯唔分歌手拆組，碟號分返開
+            string key = "album\n" + AlbumGroupKey(t.Album);
             if (!byKey.TryGetValue(key, out var block))
             {
                 block = new AlbumBlock { Album = t.Album, Artist = t.Artist, Key = key };
@@ -411,6 +421,17 @@ public partial class MainWindow
             if (_albumCoverCache.TryGetValue(block.Key, out var hit))
                 block.CoverLarge = hit;
             if (_albumCoverMissing.Contains(block.Key)) return;
+            if (_albumCoverLoading.Contains(block.Key)) return;
+        }
+        // 捲動中途唔解碼 360px 大封面（同細封面同一理由）：
+        // 快取命中上面已顯示，未命中延到停低先載。
+        if (ListScrollActive)
+        {
+            DeferAlbumCover(block);
+            return;
+        }
+        lock (_albumCoverCache)
+        {
             if (!_albumCoverLoading.Add(block.Key)) return;
         }
         try
@@ -564,6 +585,8 @@ public partial class MainWindow
     }
 
     // ---------- 全螢幕分頁（舊版：封面／歌詞／接下來播放） ----------
+    // 上次全螢幕頁面只記喺今次執行期間（底欄歌位同右下全螢幕掣
+    // 共用），唔寫入設定檔；重開程式還原預設封面頁。
     private string _fsPane = "cover";
 
     private void FsTabCover_Click(object sender, RoutedEventArgs e) => SetFsPane("cover");

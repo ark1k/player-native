@@ -449,8 +449,15 @@ public partial class MainWindow
         if (insertAt < 0 || insertAt > _all.Count) insertAt = _all.Count;
         _all.InsertRange(insertAt, added);
         if (_sortBaseline != null)
-            _sortBaseline.AddRange(
-                added.Where(t => !_sortBaseline.Contains(t)));
+        {
+            // baseline 係自訂次序本體：新歌要插入 baseline 同一
+            // 位置，唔可以一律排尾，否則 ApplySavedSortMode
+            // 一還原就蓋走插入位置（拖入揀位冇反應根源）。
+            var fresh = added.Where(t => !_sortBaseline.Contains(t))
+                .ToList();
+            _sortBaseline.InsertRange(
+                Math.Clamp(insertAt, 0, _sortBaseline.Count), fresh);
+        }
         _byPath = null;
         bool ok = SaveNativeLibrary();
         BuildPlaylistNav();
@@ -1773,9 +1780,10 @@ public partial class MainWindow
         if (key == "uiScale") ApplyUiScale();
         if (key is "animations" or "animSpeed")
             Motion.ApplyToResources();
-        // 動態背景速度（同 animSpeed 乘埋）拖緊即時改 SpeedRatio，
-        // 唔等去抖、唔重砌背景層，漂移唔跳返起點。
-        if (key is "animatedBgSpeed" or "animSpeed")
+        // 動態背景速度拖緊即時 SetSpeedRatio 改行緊嘅 clock，
+        // 唔等去抖、唔重砌背景層，漂移唔跳返起點。照舊版
+        // 背景速度同 animSpeed 分開，animSpeed 唔影響背景。
+        if (key == "animatedBgSpeed")
             ApplyAnimatedBackgroundSpeedLive();
         switch (key)
         {
@@ -1889,11 +1897,11 @@ public partial class MainWindow
                 });
                 break;
             case "animatedBgSpeed":
-                // 上面已即時改 SpeedRatio；唔好行 ApplyAppearanceSettings
+                // 上面已即時 SetSpeedRatio；唔好行 ApplyAppearanceSettings
                 // 重砌背景層，唔係拖緊滑桿背景會跳返起點。
                 break;
             case "animSpeed":
-                // XAML 資源同背景漂移 SpeedRatio 已即時更新（上面）；
+                // XAML 資源已即時更新（上面，背景速度唔跟 animSpeed）；
                 // 封面旋轉時長直接重套，唔使重砌成個外觀/背景層。
                 UpdateCoverRotation();
                 break;

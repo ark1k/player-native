@@ -15,7 +15,7 @@ namespace MusicPlayerNative;
 // 專輯／歌手／讚好／播放清單導覽掣。所有行同一格線：圖示槽
 // 34 貼齊左邊、文字同一起點、數量貼齊右邊。
 // 背景照舊版：主題色漸變＋柔光暈，動態背景開住會慢慢漂移
-// （舊版 bgDrift 26s alternate）；右邊封面歌詞面板唔改、
+// （舊版 bgDrift：scale 1.05→1.13、translate -14/10、26s）；
 // 保持不透明。自訂背景圖片／純色贏過漸變層；ui_V2 用 XP 底。
 public partial class MainWindow
 {
@@ -271,6 +271,18 @@ public partial class MainWindow
             Name = "OverhaulBackgroundLayer",
             IsHitTestVisible = false,
             ClipToBounds = true,
+            // 舊版 #bgLayer inset:-30px：成層大過窗口，
+            // 推近/平移嗰陣唔會露出邊。
+            Margin = new Thickness(-30),
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = new TransformGroup
+            {
+                Children = new TransformCollection
+                {
+                    new ScaleTransform(1, 1),
+                    new TranslateTransform(0, 0),
+                },
+            },
         };
         _overhaulBgLayer.Children.Add(_bgGlowA);
         _overhaulBgLayer.Children.Add(_bgGlowB);
@@ -287,15 +299,6 @@ public partial class MainWindow
         Width = 560,
         Height = 560,
         IsHitTestVisible = false,
-        RenderTransformOrigin = new Point(0.5, 0.5),
-        RenderTransform = new TransformGroup
-        {
-            Children = new TransformCollection
-            {
-                new ScaleTransform(1, 1),
-                new TranslateTransform(0, 0),
-            },
-        },
     };
 
     private void PaintOverhaulBackground()
@@ -326,13 +329,13 @@ public partial class MainWindow
         {
             _bgGlowA.HorizontalAlignment = HorizontalAlignment.Left;
             _bgGlowA.VerticalAlignment = VerticalAlignment.Top;
-            _bgGlowA.Margin = new Thickness(-180, -220, 0, 0);
+            _bgGlowA.Margin = new Thickness(-150, -190, 0, 0); // 層 inset -30，補返保持原位
         }
         if (_bgGlowB != null)
         {
             _bgGlowB.HorizontalAlignment = HorizontalAlignment.Right;
             _bgGlowB.VerticalAlignment = VerticalAlignment.Bottom;
-            _bgGlowB.Margin = new Thickness(0, 0, -200, -240);
+            _bgGlowB.Margin = new Thickness(0, 0, -170, -210);
         }
     }
 
@@ -354,14 +357,22 @@ public partial class MainWindow
         glow.Fill = brush;
     }
 
-    // 動態背景速度滑桿／animSpeed 拖緊即時套用：只改兩邊
-    // storyboard 嘅 SpeedRatio（漸變光暈＋自訂背景圖片），
-    // 唔重砌背景層、唔重新 Begin，漂移位置唔跳返起點。
+    // 動態背景速度滑桿拖緊即時套用：兩邊 storyboard（漸變層
+    // ＋自訂背景圖片）都用 SetSpeedRatio 改行緊嘅 clock——
+    // 淨改 SpeedRatio 屬性唔影響已開始嘅 clock，之前拉滑桿
+    // 冇反應就係咁。唔重砌背景層、唔重新 Begin，唔跳起點。
     internal void ApplyAnimatedBackgroundSpeedLive()
     {
-        if (_bgDriftStoryboard != null && _bgDriftRunning)
-            _bgDriftStoryboard.SpeedRatio =
-                Motion.AnimatedBackgroundEffectiveSpeed;
+        if (_bgDriftStoryboard != null)
+        {
+            double ratio = Motion.AnimatedBackgroundEffectiveSpeed;
+            _bgDriftStoryboard.SpeedRatio = ratio;
+            if (_bgDriftRunning)
+            {
+                try { _bgDriftStoryboard.SetSpeedRatio(this, ratio); }
+                catch { /* 未 Begin/已停：屬性值下次 Begin 生效 */ }
+            }
+        }
         Appearance.ApplyAnimatedBackgroundSpeed();
     }
 
@@ -369,7 +380,7 @@ public partial class MainWindow
     {
         bool animated = AppSettings.Get("animatedBg") != "0"
             && Motion.Enabled;
-        if (!animated || _bgGlowA == null || _bgGlowB == null)
+        if (!animated || _overhaulBgLayer == null)
         {
             _bgDriftStoryboard?.Stop(this);
             _bgDriftRunning = false;
@@ -377,45 +388,46 @@ public partial class MainWindow
         }
         if (_bgDriftStoryboard == null)
         {
+            // 照舊版 bgDrift 原樣：成層背景（漸變＋光暈一齊）
+            // scale 1.05→1.13、translate (0,0)→(-14,10)，
+            // 26 秒 ease-in-out 來回。唔再兩粒光暈各郁各。
             _bgDriftStoryboard = new Storyboard();
-            AddDrift(_bgDriftStoryboard, _bgGlowA,
-                dx: 36, dy: 24, scale: 1.10, seconds: 26);
-            AddDrift(_bgDriftStoryboard, _bgGlowB,
-                dx: -30, dy: -20, scale: 1.08, seconds: 32);
+            AddDrift(_bgDriftStoryboard, _overhaulBgLayer);
         }
-        // storyboard 快取重用：速度改咗靠 SpeedRatio 即時跟，
-        // 唔使重砌。已經行緊就唔好再 Begin——重新 Begin 會將
-        // 漂移跳返起點（每次套用外觀都跳一次）。
-        _bgDriftStoryboard.SpeedRatio =
-            Motion.AnimatedBackgroundEffectiveSpeed;
+        // storyboard 快取重用：已經行緊就唔好再 Begin——重新
+        // Begin 會將漂移跳返起點（每次套用外觀都跳一次）；
+        // 速度同步用 SetSpeedRatio 改行緊嘅 clock。
+        double ratio = Motion.AnimatedBackgroundEffectiveSpeed;
+        _bgDriftStoryboard.SpeedRatio = ratio;
         if (!_bgDriftRunning)
         {
             _bgDriftStoryboard.Begin(this, isControllable: true);
             _bgDriftRunning = true;
         }
+        try { _bgDriftStoryboard.SetSpeedRatio(this, ratio); }
+        catch { /* 理論上啱啱 Begin 完唔會失敗，保底唔好爆 */ }
     }
 
-    private static void AddDrift(Storyboard sb, Ellipse glow,
-        double dx, double dy, double scale, double seconds)
+    private static void AddDrift(Storyboard sb, FrameworkElement layer)
     {
         var ease = new SineEase { EasingMode = EasingMode.EaseInOut };
-        void Anim(string property, double to)
+        void Anim(string property, double from, double to)
         {
-            var a = new DoubleAnimation(to,
-                TimeSpan.FromSeconds(seconds))
+            var a = new DoubleAnimation(from, to,
+                TimeSpan.FromSeconds(26))
             {
                 AutoReverse = true,
                 RepeatBehavior = RepeatBehavior.Forever,
                 EasingFunction = ease,
             };
-            Storyboard.SetTarget(a, glow);
+            Storyboard.SetTarget(a, layer);
             Storyboard.SetTargetProperty(a, new PropertyPath(property));
             sb.Children.Add(a);
         }
-        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)", dx);
-        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)", dy);
-        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)", scale);
-        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)", scale);
+        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)", 0, -14);
+        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)", 0, 10);
+        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)", 1.05, 1.13);
+        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)", 1.05, 1.13);
     }
 
     // ---------- 捲軸 motion（照舊版 mp-scrollbar） ----------
@@ -426,6 +438,29 @@ public partial class MainWindow
     {
         if (_scrollbarMotionHooked) return;
         _scrollbarMotionHooked = true;
+        // 粗幼淨係一個來源（code 同步），XAML 模板唔再用
+        // Enter/Exit Storyboard 改 Margin——兩邊一齊改，HoldEnd
+        // 殘留會令 thumb 卡粗/閃幼，唔 hover 都粗（怪怪地）。
+        // Class handler 覆蓋全部捲軸（清單/設定/佇列/彈出/
+        // 迷你窗），唔淨係下面逐個掛嗰啲 ScrollViewer。
+        EventManager.RegisterClassHandler(typeof(ScrollBar),
+            UIElement.MouseEnterEvent,
+            new MouseEventHandler((sender, _) =>
+            {
+                if (sender is ScrollBar bar) SyncScrollBarThumb(bar);
+            }));
+        EventManager.RegisterClassHandler(typeof(ScrollBar),
+            UIElement.MouseLeaveEvent,
+            new MouseEventHandler((sender, _) =>
+            {
+                if (sender is ScrollBar bar) SyncScrollBarThumb(bar);
+            }));
+        EventManager.RegisterClassHandler(typeof(ScrollBar),
+            FrameworkElement.LoadedEvent,
+            new RoutedEventHandler((sender, _) =>
+            {
+                if (sender is ScrollBar bar) SyncScrollBarThumb(bar);
+            }));
         foreach (var list in new FrameworkElement[]
                  { TrackList, AlbumList, QueueList, FsQueueList })
         {
@@ -464,7 +499,13 @@ public partial class MainWindow
             bool wasIdle = now - lastShowMs > 300;
             lastShowMs = now;
             // 已淡入緊/已顯示唔重起動畫，捲動逐像素唔打斷自己
-            if (wasIdle) AnimateScrollBarOpacity(viewer, 1, 200);
+            if (wasIdle)
+            {
+                AnimateScrollBarOpacity(viewer, 1, 200);
+                // 滾輪捲動唔等於 hover 捲軸：滑鼠唔喺捲軸上面
+                // 就保持幼，唔好因為捲緊就變粗/卡粗。
+                SyncScrollBarThumb(viewer);
+            }
             if (!fadeTimer.IsEnabled) fadeTimer.Start();
         }
         viewer.ScrollChanged += (_, e) =>
@@ -510,22 +551,24 @@ public partial class MainWindow
     // 狀態由目前粗幼平滑同步去目標值，唔跳唔震。
     private void HookScrollBarThumb(ScrollViewer viewer)
     {
-        var bar = FindVerticalScrollBar(viewer);
-        if (bar == null) return;
-        if (bar.Tag as string != "sbThumbMotion")
-        {
-            bar.Tag = "sbThumbMotion";
-            bar.MouseEnter += (_, _) => SyncScrollBarThumb(viewer);
-            bar.MouseLeave += (_, _) => SyncScrollBarThumb(viewer);
-            bar.Loaded += (_, _) => SyncScrollBarThumb(viewer);
-        }
+        // 入/出捲軸由 class handler 統一同步，呢度淨係即刻
+        // 按實際 hover 狀態校正一次（模板啱啱套用嗰陣）。
         SyncScrollBarThumb(viewer);
     }
 
     private void SyncScrollBarThumb(ScrollViewer viewer)
     {
         var bar = FindVerticalScrollBar(viewer);
-        if (bar?.Template?.FindName("PART_Track", bar)
+        if (bar != null) SyncScrollBarThumb(bar);
+    }
+
+    // 唯一粗幼規則：滑鼠喺捲軸上面先變粗（拖動中保持最粗，
+    // 滑鼠滑出槽都唔變幼，放手先按實際位置決定）；其餘情況
+    // 一律幼——hover 清單、滾輪捲動、啱啱顯示都唔變粗。
+    private void SyncScrollBarThumb(ScrollBar bar)
+    {
+        if (bar.Orientation != Orientation.Vertical) return;
+        if (bar.Template?.FindName("PART_Track", bar)
                 is not System.Windows.Controls.Primitives.Track track
             || FindThumb(track) is not Thumb thumb
             || thumb.Template?.FindName("ThumbBd", thumb)
@@ -535,15 +578,14 @@ public partial class MainWindow
         {
             thumb.Tag = "sbThumbMotion";
             thumb.DragStarted += (_, _) =>
-                SyncScrollBarThumb(viewer);
-            // 放手嗰刻 XAML IsDragging Exit 動畫會照去返
-            // 懸停粗幼，唔理滑鼠係咪已經離開捲軸；等佢
-            // 開始咗先再同步，code 動畫先至係最後嗰個，
-            // 喺捲軸外放手就會平滑變返幼，唔卡粗。
+                SyncScrollBarThumb(bar);
+            // 放手按實際位置同步：仲喺捲軸上面就粗，已經
+            // 離開就平滑變返幼，唔卡粗。延一拍等 IsDragging
+            // 同 IsMouseOver 都定咗先讀。
             thumb.DragCompleted += (_, _) =>
-                viewer.Dispatcher.BeginInvoke(
+                bar.Dispatcher.BeginInvoke(
                     DispatcherPriority.Background,
-                    () => SyncScrollBarThumb(viewer));
+                    () => SyncScrollBarThumb(bar));
         }
         double side = thumb.IsDragging ? 1
             : bar.IsMouseOver ? 1.5 : 4.5;

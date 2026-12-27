@@ -199,14 +199,38 @@ public partial class MainWindow
     }
 
     // ---------- 平滑滾輪捲動 ----------
+    // 捲動怪/跳格根源（影片逐幀量度：大跳一幀、跟住靜止幾幀）：
+    // 1. 舊版 dt 上限 50ms、一步行剩低距離約一半——專輯區塊
+    //    實現/封面解碼令幀遲到嗰陣，一幀就瞬移半程，睇落跳格。
+    //    改 dt 上限 33ms＋最高速度上限，遲到幀只行兩幀份量，
+    //    動畫拉長少少都唔瞬移。
+    // 2. 平滑動畫進行中拖捲軸/鍵盤/拖動邊緣捲動，舊動畫會拉返
+    //    去舊目標（橡筋跳返）。外部捲動一出現即取消平滑動畫；
+    //    還原捲動位置亦要真正拆走 handler，唔好留低同新動畫
+    //    雙重推進。
+    // 3. 捲動中途每行回收都觸發封面讀檔/解碼（專輯大封面
+    //    360px），同實現新行爭 UI 幀。快取命中即顯示照舊，
+    //    未命中延到捲動停低先載，唔再邊捲邊解碼。
     private sealed class SmoothScrollState
     {
         public double Target;
         public bool Active;
+        public bool Applying;
+        public double LastOffset;
         public long LastTickMs;
+        public EventHandler? Handler;
     }
 
     private readonly Dictionary<ScrollViewer, SmoothScrollState> _smoothScroll = new();
+    private readonly HashSet<ScrollViewer> _scrollStampHooked = new();
+    private long _lastListScrollMs;
+    private readonly HashSet<Track> _deferredTrackCovers = new();
+    private readonly HashSet<AlbumBlock> _deferredAlbumCovers = new();
+    private System.Windows.Threading.DispatcherTimer? _deferredCoverTimer;
+
+    private bool ListScrollActive =>
+        _lastListScrollMs > 0
+        && Environment.TickCount64 - _lastListScrollMs < 180;
 
     private void InitSmoothScroll()
     {
@@ -214,7 +238,80 @@ public partial class MainWindow
                  { AlbumList, TrackList, AlbumNavList, FsQueueList, QueueList })
         {
             list.PreviewMouseWheel += SmoothWheel_Handler;
+            // 模板未套用嗰陣搵唔到 ScrollViewer，Loaded 再掛；
+            // 即刻試一次，已經載入嘅唔使等。
+            HookScrollStamp(FindScrollViewer(list));
+            list.Loaded += (_, _) =>
+                HookScrollStamp(FindScrollViewer(list));
         }
+    }
+
+    private void HookScrollStamp(ScrollViewer? sv)
+    {
+        if (sv == null || !_scrollStampHooked.Add(sv)) return;
+        sv.ScrollChanged += (_, e) =>
+        {
+            if (Math.Abs(e.VerticalChange) < 0.01) return;
+            _lastListScrollMs = Environment.TickCount64;
+            // 外部捲動（拖捲軸/鍵盤/程式跳位）同平滑動畫打架：
+            // 唔係我哋自己推嘅 offset 變化，一出現即取消動畫，
+            // 唔好俾舊目標拉返轉頭。
+            if (_smoothScroll.TryGetValue(sv, out var st)
+                && st.Active && !st.Applying
+                && Math.Abs(e.VerticalOffset - st.LastOffset) > 3)
+                CancelSmoothScroll(sv);
+        };
+    }
+
+    private void CancelSmoothScroll(ScrollViewer sv)
+    {
+        if (!_smoothScroll.TryGetValue(sv, out var st)) return;
+        st.Active = false;
+        st.Target = sv.VerticalOffset;
+        st.LastOffset = sv.VerticalOffset;
+        if (st.Handler != null)
+        {
+            CompositionTarget.Rendering -= st.Handler;
+            st.Handler = null;
+        }
+    }
+
+    private void DeferTrackCover(Track track)
+    {
+        _deferredTrackCovers.Add(track);
+        ScheduleDeferredCovers();
+    }
+
+    private void DeferAlbumCover(AlbumBlock block)
+    {
+        _deferredAlbumCovers.Add(block);
+        ScheduleDeferredCovers();
+    }
+
+    private void ScheduleDeferredCovers()
+    {
+        if (_deferredCoverTimer == null)
+        {
+            _deferredCoverTimer =
+                new System.Windows.Threading.DispatcherTimer
+                {
+                    Interval = TimeSpan.FromMilliseconds(90),
+                };
+            _deferredCoverTimer.Tick += (_, _) =>
+            {
+                // 仲捲緊就再等，停低先一次過載返可見嗰啲。
+                if (ListScrollActive) return;
+                _deferredCoverTimer!.Stop();
+                var tracks = _deferredTrackCovers.ToList();
+                var albums = _deferredAlbumCovers.ToList();
+                _deferredTrackCovers.Clear();
+                _deferredAlbumCovers.Clear();
+                foreach (var t in tracks) _ = EnsureCoverAsync(t);
+                foreach (var b in albums) _ = EnsureAlbumCoverAsync(b);
+            };
+        }
+        _deferredCoverTimer.Stop();
+        _deferredCoverTimer.Start();
     }
 
     private void SmoothWheel_Handler(object sender, MouseWheelEventArgs e)
@@ -226,31 +323,39 @@ public partial class MainWindow
         var sv = FindScrollViewer(root);
         if (sv == null || sv.ScrollableHeight <= 0) return;
         e.Handled = true;
+        HookScrollStamp(sv);
         if (!_smoothScroll.TryGetValue(sv, out var st))
         {
             st = new SmoothScrollState { Target = sv.VerticalOffset };
             _smoothScroll[sv] = st;
         }
         if (!st.Active) st.Target = sv.VerticalOffset;
-        // 一格滾輪約 120px（舊版手感），累積目標連續滾唔跳
+        // 一格滾輪約 120px（舊版手感），累積目標連續滾唔跳；
+        // 自由飛輪一次過累積太遠會滑行好耐先停，目標夾喺
+        // 目前位置上下約兩版半之內，停得切又唔失控。
+        double cur0 = sv.VerticalOffset;
+        double maxDist = Math.Max(600, sv.ViewportHeight * 2.5);
         st.Target = Math.Clamp(st.Target - e.Delta * 1.0,
-            0, sv.ScrollableHeight);
+            Math.Max(0, cur0 - maxDist),
+            Math.Min(sv.ScrollableHeight, cur0 + maxDist));
         if (st.Active) return;
         st.Active = true;
+        st.LastOffset = cur0;
         st.LastTickMs = Environment.TickCount64;
         EventHandler? handler = null;
         handler = (_, _) =>
         {
             long now = Environment.TickCount64;
-            double dt = Math.Clamp(now - st.LastTickMs, 1, 50);
+            // dt 上限 33ms：幀遲到（實現新行/解碼）嗰陣唔好
+            // 一步補返成段距離，嗰下就係瞬移跳格。
+            double dt = Math.Clamp(now - st.LastTickMs, 1, 33);
             st.LastTickMs = now;
             double cur = sv.VerticalOffset;
             double diff = st.Target - cur;
             if (Math.Abs(diff) < 1.0)
             {
-                sv.ScrollToVerticalOffset(Math.Round(st.Target));
-                st.Active = false;
-                CompositionTarget.Rendering -= handler;
+                ApplySmoothOffset(sv, st, Math.Round(st.Target));
+                CancelSmoothScroll(sv);
                 return;
             }
             // 時間基準指數趨近（時間常數約 70ms）：幀率唔同
@@ -258,12 +363,31 @@ public partial class MainWindow
             // 重新光柵化，唔再震下震下。animSpeed 縮放時間常數。
             double step = diff * (1 - Math.Exp(
                 -dt / (70.0 / Motion.Speed)));
+            // 最高速度上限：目標再遠都逐幀行，唔一幀跳半版。
+            double maxStep = Math.Max(18,
+                2400 * Motion.Speed * dt / 1000.0);
+            step = Math.Clamp(step, -maxStep, maxStep);
             double next = Math.Round(cur + step);
             if (Math.Abs(next - cur) < 1)
                 next = cur + Math.Sign(diff);
-            sv.ScrollToVerticalOffset(next);
+            ApplySmoothOffset(sv, st, next);
         };
+        st.Handler = handler;
         CompositionTarget.Rendering += handler;
+    }
+
+    private static void ApplySmoothOffset(
+        ScrollViewer sv, SmoothScrollState st, double offset)
+    {
+        st.Applying = true;
+        try { sv.ScrollToVerticalOffset(offset); }
+        finally
+        {
+            st.Applying = false;
+            // 讀返實際 offset：虛擬化 extent 修正可能令實際
+            // 位置同要求唔同，外部捲動判斷要以實際為準。
+            st.LastOffset = sv.VerticalOffset;
+        }
     }
 
     // ---------- 四格封面拼貼（舊版 playlist collage） ----------

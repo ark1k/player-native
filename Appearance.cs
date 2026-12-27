@@ -574,18 +574,25 @@ public static class Appearance
         return themeBrush;
     }
 
-    // 自訂背景圖片漂移 storyboard（可控）：速度滑桿拖緊靠改
-    // SpeedRatio 即時跟，唔使重砌背景層、唔跳返起點。舊版用
-    // BeginAnimation 逐條起，時長寫死 34/animSpeed，改速度要
-    // 重砌成層先跟到。
+    // 自訂背景圖片漂移 storyboard（可控）：速度滑桿拖緊靠
+    // SetSpeedRatio 即時跟，唔使重砌背景層、唔跳返起點。
     private static Storyboard? _bgImageDriftStoryboard;
     private static FrameworkElement? _bgImageDriftHost;
 
     public static void ApplyAnimatedBackgroundSpeed()
     {
-        if (_bgImageDriftStoryboard != null)
-            _bgImageDriftStoryboard.SpeedRatio =
-                Motion.AnimatedBackgroundEffectiveSpeed;
+        if (_bgImageDriftStoryboard == null) return;
+        double ratio = Motion.AnimatedBackgroundEffectiveSpeed;
+        _bgImageDriftStoryboard.SpeedRatio = ratio;
+        // 行緊嘅 storyboard 改 SpeedRatio 屬性唔會影響已開始
+        // 嘅 clock（之前拉速度滑桿冇反應就係咁）；要用
+        // SetSpeedRatio(containingObject, ratio) 先真係即時變速，
+        // 而且唔跳返起點。
+        if (_bgImageDriftHost != null)
+        {
+            try { _bgImageDriftStoryboard.SetSpeedRatio(_bgImageDriftHost, ratio); }
+            catch { /* 未 Begin/已停：屬性值會喺下次 Begin 生效 */ }
+        }
     }
 
     private static void StopAnimatedBackgroundDrift()
@@ -631,22 +638,24 @@ public static class Appearance
                     // 模糊會令邊緣變淡，放大少少遮住淡邊；動態背景
                     // 慢速推近/平移都要預留邊，唔好露出底色。
                     Margin = new Thickness(
-                        -(blur * 1.2 + (animated ? 28 : 0))),
+                        -(blur * 1.2 + (animated ? 30 : 0))),
                     RenderTransformOrigin = new Point(0.5, 0.5),
                 };
                 if (animated)
                 {
-                    // 舊版動態背景：背景圖慢慢推近加輕微平移，來回唔跳。
+                    // 舊版動態背景原樣（bgDrift）：成層背景
+                    // scale 1.05→1.13、translate (0,0)→(-14,10)，
+                    // 26 秒 ease-in-out 來回；inset -30 預留邊。
                     // 設定「動態背景」可開關；只郁 transform，唔重排。
-                    var scale = new ScaleTransform(1.04, 1.04);
-                    var move = new TranslateTransform(-10, -6);
+                    var scale = new ScaleTransform(1.05, 1.05);
+                    var move = new TranslateTransform(0, 0);
                     image.RenderTransform = new TransformGroup
                     { Children = new TransformCollection { scale, move } };
                     var ease = new SineEase
                     { EasingMode = EasingMode.EaseInOut };
-                    // 基本時長 34 秒，實際速度由 storyboard
-                    // SpeedRatio 控制（animSpeed × 動態背景速度，
-                    // 預設 1×1 即舊版 34 秒一程）。
+                    // 基本時長 26 秒（舊版原值），實際速度由
+                    // storyboard SpeedRatio 控制（淨動態背景速度，
+                    // 100% 即 26 秒一程，300% 即約 8.7 秒）。
                     var sb = new Storyboard
                     {
                         SpeedRatio =
@@ -656,7 +665,7 @@ public static class Appearance
                         Animatable target)
                     {
                         var a = new DoubleAnimation(from, to,
-                            TimeSpan.FromSeconds(34))
+                            TimeSpan.FromSeconds(26))
                         {
                             AutoReverse = true,
                             RepeatBehavior = RepeatBehavior.Forever,
@@ -667,10 +676,10 @@ public static class Appearance
                             a, new PropertyPath(prop));
                         sb.Children.Add(a);
                     }
-                    Drift(ScaleTransform.ScaleXProperty, 1.04, 1.12, scale);
-                    Drift(ScaleTransform.ScaleYProperty, 1.04, 1.12, scale);
-                    Drift(TranslateTransform.XProperty, -10, 10, move);
-                    Drift(TranslateTransform.YProperty, -6, 8, move);
+                    Drift(ScaleTransform.ScaleXProperty, 1.05, 1.13, scale);
+                    Drift(ScaleTransform.ScaleYProperty, 1.05, 1.13, scale);
+                    Drift(TranslateTransform.XProperty, 0, -14, move);
+                    Drift(TranslateTransform.YProperty, 0, 10, move);
                     _bgImageDriftStoryboard = sb;
                     _bgImageDriftHost = image;
                     sb.Begin(image, isControllable: true);

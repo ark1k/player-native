@@ -10,7 +10,6 @@ public partial class MainWindow
 {
     private readonly DiscordPresence _discord = new();
     private readonly SmtcControls _smtc = new();
-    private readonly MediaKeyHook _mediaKeyHook = new();
     private Hardcodet.Wpf.TaskbarNotification.TaskbarIcon? _trayIcon;
     private MiniWindow? _mini;
     private int _smtcTick;
@@ -40,17 +39,14 @@ public partial class MainWindow
         });
         bool smtcOk = _smtc.Init(hwnd);
         _smtcOk = smtcOk;
-        // 低階 hook 後備：只截 VK_MEDIA_*，背景前景都收到。
-        _mediaKeyHook.MediaKeyPressed += action =>
-            Dispatcher.BeginInvoke(() => HandleMediaKey(action, "鍵盤後備"));
-        bool hookOk = _mediaKeyHook.Install();
-        // 診斷：初始化結果顯示喺狀態列，截圖可判斷邊條路通。
+        // 唔用全域鍵盤 hook 搶媒體鍵：背景交俾 Windows SMTC 按
+        // 目前播放工作階段分派，工作階段淨係播放中先啟用
+        // （見 SmtcControls），唔會搶其他程式嘅媒體鍵。
         StatusText.Text = smtcOk
-            ? $"媒體鍵：系統媒體控制已註冊{(hookOk ? "＋鍵盤後備" : $"（{_mediaKeyHook.LastError}）")}"
-            : $"媒體鍵：{_smtc.LastError}{(hookOk ? "，鍵盤後備已啟用" : $"，{_mediaKeyHook.LastError}")}";
-        // 後備：WM_APPCOMMAND。鍵盤媒體鍵會先送去前景視窗，
-        // SMTC session 出問題嗰陣呢條路都停到歌；同 SMTC 同時
-        // 觸發嗰陣靠 HandleMediaKey 去重，唔會撳一次跳兩次。
+            ? "媒體鍵：由系統分派，播放中才回應"
+            : $"媒體鍵：{_smtc.LastError}";
+        // WM_APPCOMMAND 只送去前景視窗：用戶正用緊本程式嗰陣先收到，
+        // 唔係全域搶鍵；同 SMTC 同時觸發靠 HandleMediaKey 去重。
         HookAppCommand(this);
         InitTrayIcon();
     }
@@ -87,7 +83,7 @@ public partial class MainWindow
 
     private void HandleMediaKey(string action, string source)
     {
-        // 去重：同一吓鍵可能 SMTC＋WM_APPCOMMAND＋hook 幾邊都到，
+        // 去重：同一吓鍵可能 SMTC＋WM_APPCOMMAND 兩邊都到，
         // 400ms 內唔同來源嘅同類動作只做一次，唔係暫停完即刻播返。
         // 同一來源連撳（連續下一首）係真操作，唔好俾去重食咗。
         string group = action is "play" or "pause" or "playpause" or "stop"
@@ -275,7 +271,7 @@ public partial class MainWindow
     private void DisposeIntegrations()
     {
         try { _discord.Dispose(); } catch { }
-        try { _mediaKeyHook.Dispose(); } catch { }
+        try { _smtc.Disable(); } catch { }
         try
         {
             if (_trayIcon != null)

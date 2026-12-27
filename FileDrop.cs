@@ -1,8 +1,10 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace MusicPlayerNative;
@@ -16,7 +18,12 @@ namespace MusicPlayerNative;
 // 收到事件之前先處理 FileDrop：
 //   - 拖去側欄清單行 → 入庫 + 入嗰個清單；讚好行 → 入庫 + 讚好。
 //   - 清單頁拖去主清單 → 入目前清單；讚好頁拖去主清單 → 入讚好；
-//     其餘頁拖去主清單 → 入庫（保留落點插入位置）。
+//     其餘頁拖去主清單 → 入庫。主清單（讚好頁除外）照舊版揀
+//     插入位置：清單逐首上下半判定、專輯分組貼專輯組邊界
+//     （未知專輯/歌手逐首）、插入線+錨點讓開±4px、中線±7px
+//     死區、邊緣56px自動捲（2–14px/幀按深入程度加速）；
+//     放手新歌同已在庫嘅拖入歌一齊搬去落點並存檔。讚好照
+//     舊版唔行落點插入，一律加到尾。
 //   - 其他任何位置（包括搜尋框/設定輸入框上面）→ 入庫，路徑唔會
 //     塞入文字框（Preview 已 Handled，文字框收唔到）。
 // 內部拖歌排序用 List<Track>、冇 FileDrop，呢度完全唔攔，
@@ -48,6 +55,30 @@ public partial class MainWindow
         public FrameworkElement? Highlight; // null = 成個視窗
         public bool FromMainList;
     }
+
+    // 拖入落點（舊版 __dropInsert）：錨點歌路徑 + 之前/之後。
+    private sealed class FileDropInsert
+    {
+        public string AnchorPath = "";
+        public bool After;
+        public double LineY;
+        public double LineLeft = -1;
+        public double LineRight = -1;
+        public FrameworkElement? AnchorEl;
+        public string AnchorKey = ""; // 讓開元素身份（回收核對）
+        public double AnchorShift;
+    }
+
+    private FileDropInsert? _fileDropInsert;
+    private DragInsertAdorner? _fileDropAdorner;
+    private ListBox? _fileDropAdornerList;
+    private double _fileDropLineShown = double.NaN;
+    private DispatcherTimer? _fileDropTimer;
+    private ListBox? _fileDropList;
+    private Point _fileDropPos;
+    private FrameworkElement? _fileDropShiftEl;
+    private string _fileDropShiftKey = "";
+    private double _fileDropShift;
 
     private void InitFileDrop()
     {
@@ -202,12 +233,15 @@ public partial class MainWindow
         }
         RestoreFileDropStatusHint();
         e.Effects = DragDropEffects.Copy;
-        ShowFileDropHighlight(ResolveFileDropTarget(e));
+        var target = ResolveFileDropTarget(e);
+        ShowFileDropHighlight(target);
+        UpdateFileDropInsert(e, target);
     }
 
     private void FileDrop_PreviewDragLeave(object sender, DragEventArgs e)
     {
         if (!TryGetFileDropPaths(e, out _)) return;
+        _fileDropTimer?.Stop(); // 離開/取消唔好再邊緣捲，DragOver 會重啟
         // 入子元素都會觸發 DragLeave（tunnel 逐層），唔可以即刻收
         // 高亮，否則逐行閃爍。真係離開視窗即刻收；喺視窗入面就
         // 延遲收，期間有 DragOver（轉子元素/郁動）即取消——撳 Esc
@@ -241,11 +275,11 @@ public partial class MainWindow
             return; // 內部拖歌：交返 TrackList_Drop
         e.Handled = true;
         _fileDropClearTimer?.Stop();
-        // 目標同落點喺 await 前定好（之後版面/導覽可能已變）。
+        // 目標同落點喺 await 前定好（之後版面/導覽可能已變）；
+        // 放手座標作準，覆蓋最後一次 DragOver（照舊版）。
         var target = ResolveFileDropTarget(e);
-        int insertAt = target.Kind == "library" && target.FromMainList
-            ? FileDropInsertIndex(e)
-            : -1;
+        UpdateFileDropInsert(e, target);
+        var insert = _fileDropInsert;
         ClearFileDropHighlight(restoreStatus: true);
         var (candidates, folders, ignored) =
             ClassifyFileDropPaths(paths);
@@ -269,13 +303,18 @@ public partial class MainWindow
             {
                 case "playlist" when target.PlaylistId != null:
                     await AddPathsToPlaylistAsync(
-                        target.PlaylistId, candidates.ToArray());
+                        target.PlaylistId, candidates.ToArray(),
+                        insert?.AnchorPath, insert?.After ?? false);
                     break;
                 case "liked":
                     await AddPathsToLikedAsync(candidates.ToArray());
                     break;
                 default:
-                    await AddPathsToLibraryAsync(candidates, insertAt);
+                    var beforePaths = LibraryPathSnapshot();
+                    await AddPathsToLibraryAsync(candidates);
+                    if (insert != null)
+                        ApplyFileDropInsertToLibrary(
+                            candidates, beforePaths, insert);
                     break;
             }
         }
@@ -295,30 +334,406 @@ public partial class MainWindow
                 "沒有新歌曲加入（已在音樂庫中，或資料夾內沒有音樂檔案）";
     }
 
-    // 主清單入庫落點：拖去邊首就插喺佢前面（專輯分組拖去專輯
-    // 區塊就插喺該專輯第一首前面）；空白位就加到尾。
-    private int FileDropInsertIndex(DragEventArgs e)
+    // ---------- 拖入落點（照舊版 computeDropInsert） ----------
+    // 主清單先有落點；讚好頁照舊版唔行（加到尾）。清單逐首：
+    // 指標喺行上半插之前、下半插之後；專輯分組貼組邊界（組
+    // 上半成組之前、下半之後，插入線橫跨成組），未知專輯/歌手
+    // 唔係真組，逐首對位。指標喺行/組之間空隙搵最近嗰行/組
+    // 貼邊，唔當放最尾；清單空白尾段就錨最後一行之後。
+    private void UpdateFileDropInsert(DragEventArgs e,
+        FileDropTarget target)
     {
-        DependencyObject? cur = e.OriginalSource as DependencyObject;
-        while (cur != null && cur != this)
+        if (!target.FromMainList || target.Kind == "liked"
+            || target.Highlight is not ListBox list)
         {
-            if (cur is FrameworkElement fe)
+            ClearFileDropInsert();
+            return;
+        }
+        _fileDropList = list;
+        _fileDropPos = e.GetPosition(list);
+        ComputeFileDropInsert(snapLine: false);
+        _fileDropTimer ??= new DispatcherTimer(
+            TimeSpan.FromMilliseconds(16), DispatcherPriority.Render,
+            (_, _) => FileDropTimer_Tick(), Dispatcher);
+        _fileDropTimer.Start();
+    }
+
+    // 邊緣自動捲（舊版 updateDropInsert）：入 56px 邊緣按深入
+    // 程度 2–14px/幀加速，唔好一入邊緣就高速捲令落點不停換。
+    // DragOver 停低唔觸發都要捲，所以用 timer 逐幀行；捲動後
+    // 容器回收/新實現，落點同插入線即時跟內容，唔平滑追趕。
+    private void FileDropTimer_Tick()
+    {
+        if (_fileDropList == null || _fileDropInsert == null)
+        {
+            _fileDropTimer?.Stop();
+            return;
+        }
+        bool scrolled = false;
+        var sv = FindScrollViewer(_fileDropList);
+        if (sv != null && sv.ScrollableHeight > 0)
+        {
+            double dy = 0;
+            if (_fileDropPos.Y < 56)
+                dy = -Math.Clamp((56 - _fileDropPos.Y) / 4, 2, 14);
+            else if (_fileDropPos.Y > _fileDropList.ActualHeight - 56)
+                dy = Math.Clamp(
+                    (_fileDropPos.Y - (_fileDropList.ActualHeight - 56)) / 4,
+                    2, 14);
+            if (dy != 0)
             {
-                if (fe.DataContext is Track t)
+                double next = Math.Clamp(sv.VerticalOffset + dy,
+                    0, sv.ScrollableHeight);
+                if (Math.Abs(next - sv.VerticalOffset) > 0.01)
                 {
-                    int i = _all.IndexOf(t);
-                    if (i >= 0) return i;
-                }
-                else if (fe.DataContext is AlbumBlock block
-                    && block.Tracks.Count > 0)
-                {
-                    int i = _all.IndexOf(block.Tracks[0]);
-                    if (i >= 0) return i;
+                    sv.ScrollToVerticalOffset(next);
+                    scrolled = true;
                 }
             }
-            cur = VisualTreeHelper.GetParent(cur);
         }
-        return _all.Count;
+        ComputeFileDropInsert(snapLine: scrolled);
+        if (_fileDropInsert == null || _fileDropAdorner == null) return;
+        _fileDropLineShown = double.IsNaN(_fileDropLineShown) || scrolled
+            ? _fileDropInsert.LineY
+            : _fileDropLineShown
+                + (_fileDropInsert.LineY - _fileDropLineShown)
+                    * Motion.FrameLerp(0.5);
+        _fileDropAdorner.LineY = _fileDropLineShown;
+        _fileDropAdorner.LineLeft = _fileDropInsert.LineLeft;
+        _fileDropAdorner.LineRight = _fileDropInsert.LineRight;
+        _fileDropAdorner.Progress = 1;
+        _fileDropAdorner.InvalidateVisual();
+    }
+
+    private void ComputeFileDropInsert(bool snapLine)
+    {
+        var list = _fileDropList;
+        if (list == null) { ClearFileDropInsert(); return; }
+        var insert = list == AlbumList
+            ? ComputeAlbumFileDropInsert(list, _fileDropPos)
+            : ComputeTrackFileDropInsert(list, _fileDropPos);
+        if (insert == null) { ClearFileDropInsert(); return; }
+        _fileDropInsert = insert;
+        ApplyFileDropAnchorShift(insert);
+        EnsureFileDropAdorner(list);
+        if (snapLine || double.IsNaN(_fileDropLineShown))
+            _fileDropLineShown = insert.LineY;
+        if (_fileDropAdorner != null)
+        {
+            _fileDropAdorner.LineY = _fileDropLineShown;
+            _fileDropAdorner.LineLeft = insert.LineLeft;
+            _fileDropAdorner.LineRight = insert.LineRight;
+            _fileDropAdorner.Progress = 1;
+            _fileDropAdorner.InvalidateVisual();
+        }
+    }
+
+    // 已實現容器（虛擬化淨實現視窗附近）：逐個量實際位置，
+    // 唔用 offset+估高累計（專輯拖動偏移根源）。
+    private static List<(ListBoxItem Item, double Top, double Height)>
+        RealizedItems(ListBox list)
+    {
+        var result = new List<(ListBoxItem, double, double)>();
+        void Walk(DependencyObject node)
+        {
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(node, i);
+                if (child is ListBoxItem item && item.IsLoaded
+                    && item.ActualHeight > 0)
+                {
+                    try
+                    {
+                        double top = item.TranslatePoint(
+                            new Point(0, 0), list).Y;
+                        result.Add((item, top, item.ActualHeight));
+                    }
+                    catch { /* 容器啱啱回收，跳過 */ }
+                }
+                Walk(child);
+            }
+        }
+        Walk(list);
+        result.Sort((a, b) => a.Top.CompareTo(b.Top));
+        return result;
+    }
+
+    // 錨點讓開咗 ±4px：計落點扣返，免指標停中線附近來回跳。
+    private double UnshiftedTop(FrameworkElement el, double top,
+        string key)
+        => el == _fileDropShiftEl && key == _fileDropShiftKey
+            ? top - _fileDropShift
+            : top;
+
+    private bool FileDropAfter(double y, double top, double height,
+        string anchorKey)
+    {
+        bool after = y > top + height / 2;
+        // 中線 ±7px 死區：同一錨點保持上一邊，免震盪（舊版；
+        // 專輯組以組為單位，唔好因錨點歌換咗就跳邊）。
+        if (_fileDropInsert != null
+            && _fileDropInsert.AnchorKey == anchorKey
+            && Math.Abs(y - (top + height / 2)) <= 7)
+            after = _fileDropInsert.After;
+        return after;
+    }
+
+    private FileDropInsert? ComputeTrackFileDropInsert(
+        ListBox list, Point pos)
+    {
+        var items = RealizedItems(list);
+        (ListBoxItem Item, double Top, double Height)? hit = null;
+        foreach (var it in items)
+        {
+            if (it.Item.DataContext is not Track) continue;
+            hit = it;
+            if (it.Top + it.Height >= pos.Y) break;
+        }
+        if (hit == null) return null;
+        var (item, rawTop, height) = hit.Value;
+        var track = (Track)item.DataContext;
+        double top = UnshiftedTop(item, rawTop, track.Path);
+        bool after = FileDropAfter(pos.Y, top, height, track.Path);
+        return new FileDropInsert
+        {
+            AnchorPath = track.Path,
+            After = after,
+            LineY = after ? top + height : top,
+            AnchorEl = item,
+            AnchorKey = track.Path,
+            AnchorShift = after ? -4 : 4,
+        };
+    }
+
+    private FileDropInsert? ComputeAlbumFileDropInsert(
+        ListBox list, Point pos)
+    {
+        var items = RealizedItems(list);
+        (ListBoxItem Item, double Top, double Height)? hit = null;
+        foreach (var it in items)
+        {
+            if (it.Item.DataContext is not AlbumBlock) continue;
+            hit = it;
+            // 組與組之間空隙容差 9px 貼最近嗰組（舊版）
+            if (it.Top + it.Height >= pos.Y - 9) break;
+        }
+        if (hit == null) return null;
+        var (item, rawTop, height) = hit.Value;
+        var block = (AlbumBlock)item.DataContext;
+        if (block.Tracks.Count == 0) return null;
+        bool realGroup = _artistView
+            ? block.Album != "未知歌手"
+            : !string.IsNullOrWhiteSpace(block.Album)
+                && block.Album != "未知專輯";
+        if (realGroup)
+        {
+            double top = UnshiftedTop(item, rawTop, block.Key);
+            bool after = FileDropAfter(pos.Y, top, height, block.Key);
+            var anchor = after ? block.Tracks[^1] : block.Tracks[0];
+            return new FileDropInsert
+            {
+                AnchorPath = anchor.Path,
+                After = after,
+                LineY = after ? top + height : top,
+                AnchorEl = item,
+                AnchorKey = block.Key,
+                AnchorShift = after ? -4 : 4,
+            };
+        }
+        // 未知專輯/歌手：逐首對位，插入線跟曲目行闊度（舊版）
+        var rows = new List<(Border Row, Track Track, Rect Bounds)>();
+        void Walk(DependencyObject node)
+        {
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(node, i);
+                if (child is Border row
+                    && row.DataContext is Track t
+                    && row.ActualWidth > 200
+                    && row.ActualHeight is >= 35 and <= 45)
+                {
+                    try
+                    {
+                        var tl = row.TranslatePoint(new Point(0, 0), list);
+                        rows.Add((row, t, new Rect(tl.X, tl.Y,
+                            row.ActualWidth, row.ActualHeight)));
+                    }
+                    catch { }
+                }
+                Walk(child);
+            }
+        }
+        Walk(item);
+        if (rows.Count == 0) return null;
+        rows.Sort((a, b) => a.Bounds.Top.CompareTo(b.Bounds.Top));
+        var hitRow = rows[^1];
+        foreach (var r in rows)
+        {
+            hitRow = r;
+            if (r.Bounds.Bottom >= pos.Y) break;
+        }
+        double rowTop = UnshiftedTop(hitRow.Row, hitRow.Bounds.Top,
+            hitRow.Track.Path);
+        bool rowAfter = FileDropAfter(pos.Y, rowTop,
+            hitRow.Bounds.Height, hitRow.Track.Path);
+        return new FileDropInsert
+        {
+            AnchorPath = hitRow.Track.Path,
+            After = rowAfter,
+            LineY = rowAfter ? rowTop + hitRow.Bounds.Height : rowTop,
+            LineLeft = hitRow.Bounds.Left,
+            LineRight = hitRow.Bounds.Right,
+            AnchorEl = hitRow.Row,
+            AnchorKey = hitRow.Track.Path,
+            AnchorShift = rowAfter ? -4 : 4,
+        };
+    }
+
+    // 錨點行/組輕輕讓開（舊版 drop-anchor ±4px，0.18 秒滑動）
+    private void ApplyFileDropAnchorShift(FileDropInsert insert)
+    {
+        if (insert.AnchorEl == _fileDropShiftEl
+            && insert.AnchorKey == _fileDropShiftKey
+            && Math.Abs(insert.AnchorShift - _fileDropShift) < 0.01)
+            return;
+        ClearFileDropAnchorShift(animate: true);
+        if (insert.AnchorEl == null) return;
+        _fileDropShiftEl = insert.AnchorEl;
+        _fileDropShiftKey = insert.AnchorKey;
+        _fileDropShift = insert.AnchorShift;
+        if (_fileDropShiftEl.RenderTransform is not TranslateTransform tt)
+        {
+            tt = new TranslateTransform();
+            _fileDropShiftEl.RenderTransform = tt;
+        }
+        Motion.AnimateDouble(tt, TranslateTransform.YProperty,
+            null, _fileDropShift, 180,
+            new CubicEase { EasingMode = EasingMode.EaseOut });
+    }
+
+    private void ClearFileDropAnchorShift(bool animate)
+    {
+        if (_fileDropShiftEl?.RenderTransform is TranslateTransform tt)
+        {
+            if (animate && Math.Abs(tt.Y) > 0.01)
+                Motion.AnimateDouble(tt, TranslateTransform.YProperty,
+                    null, 0, 180,
+                    new CubicEase { EasingMode = EasingMode.EaseOut });
+            else
+            {
+                tt.BeginAnimation(TranslateTransform.YProperty, null);
+                tt.Y = 0;
+            }
+        }
+        _fileDropShiftEl = null;
+        _fileDropShiftKey = "";
+        _fileDropShift = 0;
+    }
+
+    private void EnsureFileDropAdorner(ListBox list)
+    {
+        if (_fileDropAdorner != null && _fileDropAdornerList == list)
+            return;
+        RemoveFileDropAdorner();
+        var layer = AdornerLayer.GetAdornerLayer(list);
+        if (layer == null) return;
+        _fileDropAdorner = new DragInsertAdorner(list)
+        {
+            Moving = new List<Track>(), // 淨插入線，唔畫幽靈卡
+            AccentBrush2 = DragResource("AccentBrush", Brushes.OrangeRed),
+        };
+        _fileDropAdornerList = list;
+        layer.Add(_fileDropAdorner);
+    }
+
+    private void RemoveFileDropAdorner()
+    {
+        if (_fileDropAdorner != null && _fileDropAdornerList != null)
+            AdornerLayer.GetAdornerLayer(_fileDropAdornerList)
+                ?.Remove(_fileDropAdorner);
+        _fileDropAdorner = null;
+        _fileDropAdornerList = null;
+        _fileDropLineShown = double.NaN;
+    }
+
+    private void ClearFileDropInsert()
+    {
+        _fileDropInsert = null;
+        _fileDropList = null;
+        _fileDropTimer?.Stop();
+        ClearFileDropAnchorShift(animate: false);
+        RemoveFileDropAdorner();
+    }
+
+    // 舊版 applyDropInsert 核心：拖入嘅歌（新入庫+已在清單嘅）
+    // 成批搬去錨點之前/之後；錨點本身係拖入歌就改錨去之後
+    // 第一首唔係拖入嘅歌之前，冇就排尾。
+    private static void MovePathsToAnchor(List<string> order,
+        List<string> movingPaths, string anchorPath, bool after)
+    {
+        var moving = new HashSet<string>(movingPaths,
+            StringComparer.OrdinalIgnoreCase);
+        if (moving.Count == 0) return;
+        int anchorAt = order.FindIndex(p => string.Equals(p,
+            anchorPath, StringComparison.OrdinalIgnoreCase));
+        string? target = null;
+        bool targetAfter = false;
+        if (anchorAt >= 0)
+        {
+            if (after && !moving.Contains(order[anchorAt]))
+            {
+                target = order[anchorAt];
+                targetAfter = true;
+            }
+            else
+            {
+                for (int i = anchorAt; i < order.Count; i++)
+                    if (!moving.Contains(order[i]))
+                    { target = order[i]; break; }
+            }
+        }
+        var movingInOrder = order.Where(moving.Contains).ToList();
+        order.RemoveAll(moving.Contains);
+        int at = target == null ? -1 : order.FindIndex(p =>
+            string.Equals(p, target, StringComparison.OrdinalIgnoreCase));
+        if (at < 0) order.AddRange(movingInOrder);
+        else order.InsertRange(at + (targetAfter ? 1 : 0), movingInOrder);
+    }
+
+    // 入庫落點：搬 baseline（自訂次序本體）再套排序方式顯示；
+    // 排序開住嗰陣顯示跟排序，返自訂順序就見到落點次序（舊版
+    // 排序係檢視排序，落點改嘅係底層次序）。
+    private void ApplyFileDropInsertToLibrary(
+        List<string> candidates, HashSet<string> beforePaths,
+        FileDropInsert insert)
+    {
+        var dropped = TracksMatchingPaths(
+            candidates.ToArray(), beforePaths);
+        if (dropped.Count == 0) return;
+        _sortBaseline ??= new List<Track>(_all);
+        var order = _sortBaseline.Select(t => t.Path).ToList();
+        MovePathsToAnchor(order,
+            dropped.Select(t => t.Path).ToList(),
+            insert.AnchorPath, insert.After);
+        var byPath = new Dictionary<string, Track>(
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var t in _sortBaseline) byPath.TryAdd(t.Path, t);
+        var reordered = order.Where(byPath.ContainsKey)
+            .Select(p => byPath[p]).ToList();
+        // baseline 有而 order 冇嘅（唔應該發生）排尾，唔好唔見歌
+        reordered.AddRange(_sortBaseline.Where(t => !reordered.Contains(t)));
+        _sortBaseline = reordered;
+        ApplySavedSortMode();
+        SaveNativeLibrary();
+        SaveCustomOrder();
+        int newCount = dropped.Count(
+            t => !beforePaths.Contains(t.Path));
+        ApplyFilter(); // 會覆寫狀態列，下面再寫返
+        StatusText.Text = newCount > 0
+            ? $"已加入 {newCount} 首歌曲"
+            : $"已將 {dropped.Count} 首歌曲移到指定位置";
     }
 
     // ---------- 拖動高亮（overlay，唔改版面尺寸） ----------
@@ -428,6 +843,7 @@ public partial class MainWindow
 
     private void ClearFileDropHighlight(bool restoreStatus)
     {
+        ClearFileDropInsert();
         _fileDropHighlightKey = "";
         if (_fileDropOverlay != null)
             _fileDropOverlay.Visibility = Visibility.Collapsed;

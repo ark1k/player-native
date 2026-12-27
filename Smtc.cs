@@ -7,6 +7,8 @@ using Windows.Storage.Streams;
 namespace MusicPlayerNative;
 
 // Windows SMTC 媒體鍵：系統按目前播放工作階段分派，唔全域搶鍵。
+// 工作階段淨係播放中先啟用；暫停、未播過、無歌嗰陣即停用，
+// 將媒體鍵放返俾其他程式，返嚟再播先重新啟用，唔霸住系統。
 // 桌面程式要經 ISystemMediaTransportControlsInterop::GetForWindow(hwnd)
 // 攞 controls（GetForCurrentView 只限 UWP）。失敗靜默，唔阻啟動。
 public sealed class SmtcControls
@@ -37,7 +39,7 @@ public sealed class SmtcControls
     private SystemMediaTransportControls? _controls;
     private string _lastMetaKey = "";
     private bool? _lastPlaying;
-    private bool _buttonsEnabled;
+    private bool _sessionEnabled;
 
     // 診斷：Init 失敗原因唔再靜默吞，俾狀態列顯示截圖判斷。
     public bool IsInitialized => _controls != null;
@@ -89,24 +91,10 @@ public sealed class SmtcControls
             finally { WindowsDeleteString(hstr); }
 
             var c = _controls!;
-            // 即刻啟用工作階段：之前未播歌 IsEnabled=false，系統可能
-            // 根本未建立 session，媒體鍵派唔到嚟。啟用＋基本 metadata
-            // 先令 session 存在，播歌時再更新歌名/狀態。
-            c.IsPlayEnabled = true;
-            c.IsPauseEnabled = true;
-            c.IsNextEnabled = true;
-            c.IsPreviousEnabled = true;
-            c.IsStopEnabled = true;
-            c.IsEnabled = true;
-            c.PlaybackStatus = MediaPlaybackStatus.Stopped;
-            try
-            {
-                var updater = c.DisplayUpdater;
-                updater.Type = MediaPlaybackType.Music;
-                updater.MusicProperties.Title = "Music Player Native";
-                updater.Update();
-            }
-            catch { /* metadata 失敗唔影響按鍵 */ }
+            // 開程式唔好即刻啟用工作階段霸住媒體鍵：未播歌之前停用，
+            // 等真係播放（Update playing=true）先啟用俾系統分派。
+            _sessionEnabled = true; // 令 SetSessionEnabled 真係寫入停用狀態
+            SetSessionEnabled(c, false);
             c.ButtonPressed += (_, args) =>
             {
                 string? action = args.Button switch
@@ -121,7 +109,9 @@ public sealed class SmtcControls
                 if (action != null) ButtonPressed?.Invoke(action);
             };
             c.PlaybackPositionChangeRequested += (_, args) =>
+            {
                 SeekRequested?.Invoke(args.RequestedPlaybackPosition.TotalSeconds);
+            };
             LastError = "";
             return true;
         }
@@ -160,18 +150,16 @@ public sealed class SmtcControls
         if (c == null) return;
         try
         {
-            if (track == null)
+            if (track == null || !playing)
             {
-                // 保持 session 啟用，唔好熄咗令媒體鍵派唔到。
-                c.IsEnabled = true;
-                if (_lastPlaying != null)
-                {
-                    _lastPlaying = null;
-                    c.PlaybackStatus = MediaPlaybackStatus.Stopped;
-                }
-                _lastMetaKey = "";
+                // 淨係播緊先回應：暫停／無歌即停用工作階段，媒體鍵
+                // 交返系統派俾其他 media；返嚟再播 Update 會重新啟用。
+                SetSessionEnabled(c, false);
+                _lastPlaying = null;
+                if (track == null) _lastMetaKey = "";
                 return;
             }
+            SetSessionEnabled(c, true);
             // metaKey 要包埋標籤同封面檔版本：重新整理改咗標籤、
             // 釘選換咗同路徑封面內容，舊版 key 冇變唔更新 SMTC。
             string coverStamp = "";
@@ -219,26 +207,35 @@ public sealed class SmtcControls
                 };
                 c.UpdateTimelineProperties(props);
             }
-            // 按鍵啟用同播放狀態只喺改變嗰陣先寫，唔好每次更新
-            // 同步寫一堆 WinRT 屬性阻塞 UI 線程。PlaybackStatus 正確
-            // 報 Playing 係系統選中呢個 session 派背景媒體鍵嘅關鍵。
-            if (!_buttonsEnabled)
+            if (_lastPlaying != true)
             {
-                _buttonsEnabled = true;
-                c.IsPlayEnabled = true;
-                c.IsPauseEnabled = true;
-                c.IsNextEnabled = true;
-                c.IsPreviousEnabled = true;
-                c.IsStopEnabled = true;
-                c.IsEnabled = true;
-            }
-            if (_lastPlaying != playing)
-            {
-                _lastPlaying = playing;
-                c.PlaybackStatus = playing
-                    ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
+                _lastPlaying = true;
+                c.PlaybackStatus = MediaPlaybackStatus.Playing;
             }
         }
         catch { /* SMTC 更新失敗唔阻播放 */ }
+    }
+
+    private void SetSessionEnabled(SystemMediaTransportControls c, bool enabled)
+    {
+        if (_sessionEnabled == enabled) return;
+        _sessionEnabled = enabled;
+        c.IsPlayEnabled = enabled;
+        c.IsPauseEnabled = enabled;
+        c.IsNextEnabled = enabled;
+        c.IsPreviousEnabled = enabled;
+        c.IsStopEnabled = enabled;
+        c.IsEnabled = enabled;
+        if (!enabled)
+            c.PlaybackStatus = MediaPlaybackStatus.Closed;
+    }
+
+    // 結束程式／釋放整合嗰陣即刻放返媒體鍵俾系統。
+    public void Disable()
+    {
+        var c = _controls;
+        if (c == null) return;
+        try { SetSessionEnabled(c, false); } catch { }
+        _lastPlaying = null;
     }
 }
