@@ -211,11 +211,46 @@ public partial class MainWindow
             }
             catch { return; }
             if (!hidden) return;
+            TrimMemoryNow();
+        });
+    }
+
+    private static void TrimMemoryNow()
+    {
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Aggressive,
+                blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(2, GCCollectionMode.Aggressive,
+                blocking: true, compacting: true);
+        }
+        catch { /* 回收失敗唔影響任何功能 */ }
+    }
+
+    // 重新整理完成後自動清 RAM 快取+還 heap（後台，唔卡介面）：
+    // 批量重讀標籤嘅短命大陣列（封面/歌詞）令工作集升到
+    // 400MB+，GC 平時唔還俾 OS。延 1.5 秒等 UI 套用完先背景
+    // 做；連撳刷新淨係最後一次生效（generation 合併），唔疊加
+    // 回收。清嘅係可重載快取：512 封面 bytes（Discord/大封面
+    // 用，唔清畫面縮圖免重載風暴）、folder 圖清單；之後單次
+    // aggressive GC 還 heap（舊版做兩次+等 finalizer，停頓雙倍）。
+    // heap 細嗰陣淨清快取唔 GC，免無謂停頓。
+    private int _refreshTrimGen;
+    internal void ScheduleMemoryTrimAfterRefresh()
+    {
+        int gen = System.Threading.Interlocked.Increment(
+            ref _refreshTrimGen);
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            await System.Threading.Tasks.Task.Delay(1500);
+            if (gen != System.Threading.Volatile.Read(
+                    ref _refreshTrimGen)) return;
+            lock (_cover512Cache) _cover512Cache.Clear();
+            lock (_folderImagesCache) _folderImagesCache.Clear();
+            if (GC.GetTotalMemory(false) < 120L * 1048576) return;
             try
             {
-                GC.Collect(2, GCCollectionMode.Aggressive,
-                    blocking: true, compacting: true);
-                GC.WaitForPendingFinalizers();
                 GC.Collect(2, GCCollectionMode.Aggressive,
                     blocking: true, compacting: true);
             }

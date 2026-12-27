@@ -52,6 +52,8 @@ public sealed record LibTrack
     public string? LyricsText { get; init; }
     public double? LyricsOffset { get; init; }
     public bool HasEmbeddedCover { get; init; }
+    /// <summary>Refresh 增量指紋，見 Track.SourceStamp。</summary>
+    public string? SourceStamp { get; init; }
     public int SampleRateHz { get; init; }
     public int BitDepth { get; init; }
     public int BitrateKbps { get; init; }
@@ -83,6 +85,7 @@ public sealed record LibTrack
         PinnedCover = PinnedCover,
         LyricsText = LyricsText,
         LyricsOffset = LyricsOffset,
+        SourceStamp = SourceStamp,
         IsMissing = IsMissing || !File.Exists(RealPath),
     };
 }
@@ -577,6 +580,13 @@ public static class LibraryMgmt
         ConcurrentDictionary<string, CueFolderIndex> cache)
     {
         var (baseTrack, embeddedCue, tagOk) = ReadBaseMeta(path);
+        // 掃描/加入嗰陣即建立指紋（分曲經 with 複製跟住），
+        // 之後 Refresh 未變就唔使再逐首重讀。
+        if (tagOk)
+            baseTrack = baseTrack with
+            {
+                SourceStamp = ComputeSourceStamp(path, options),
+            };
         if (!options.CueEnabled)
             return new ReadResult(new List<LibTrack> { baseTrack }, tagOk);
         string dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
@@ -633,8 +643,9 @@ public static class LibraryMgmt
                 discNo = tag.Disc;
                 year = tag.Year;
                 lyrics = CleanLyrics(tag.Lyrics);
-                hasCover = tag.Pictures != null
-                    && tag.Pictures.Any(p => p?.Data != null && p.Data.Count > 0);
+                // 淨睇有冇圖，唔掂 Data：逐首掂成張封面 bytes
+                // 係刷新 RAM churn 來源之一。
+                hasCover = tag.Pictures is { Length: > 0 };
             }
             var props = file.Properties;
             if (props != null)
@@ -1482,7 +1493,70 @@ public static class LibraryMgmt
         return removed;
     }
 
-    /// <summary>重新整理：逐個真檔案重掃標籤/CUE，跟返檔案而家嘅狀態。
+    // 來源指紋 = 音訊檔大小+修改時間、同資料夾全部 .cue 嘅
+    // 大小+修改時間、同名 .lrc/.txt 大小+修改時間、CUE 開關
+    // 狀態。任何一樣變咗先重讀標籤；全部未變 Refresh 跳過
+    // TagLib——舊版每次刷新逐首開檔讀標籤/封面/歌詞，千首
+    // 大陣列 churn 令 RAM 升到 400MB+ 唔還。計算失敗回 null
+    // （唔跳過、唔存，免指紋永遠對唔上/永遠誤判未變）。
+    private static string? ComputeSourceStamp(string realPath,
+        ScanOptions options,
+        Dictionary<string, string>? cueStampCache = null)
+    {
+        var sb = new StringBuilder();
+        sb.Append(options.CueEnabled ? '1' : '0')
+          .Append(options.CueAutoSplitOld ? '1' : '0');
+        try
+        {
+            var fi = new FileInfo(realPath);
+            if (!fi.Exists) return null;
+            sb.Append('|').Append(fi.Length).Append(':')
+              .Append(fi.LastWriteTimeUtc.Ticks);
+        }
+        catch { return null; }
+        string dir = Path.GetDirectoryName(
+            Path.GetFullPath(realPath)) ?? "";
+        string? cueStamp = null;
+        if (cueStampCache == null
+            || !cueStampCache.TryGetValue(dir, out cueStamp))
+        {
+            var csb = new StringBuilder();
+            try
+            {
+                foreach (string cue in Directory.GetFiles(dir)
+                             .Where(IsCuePath)
+                             .OrderBy(p => p,
+                                 StringComparer.OrdinalIgnoreCase))
+                {
+                    var cfi = new FileInfo(cue);
+                    csb.Append('|').Append(Path.GetFileName(cue))
+                       .Append(':').Append(cfi.Length).Append(':')
+                       .Append(cfi.LastWriteTimeUtc.Ticks);
+                }
+            }
+            catch { return null; }
+            cueStamp = csb.ToString();
+            if (cueStampCache != null) cueStampCache[dir] = cueStamp;
+        }
+        sb.Append(cueStamp);
+        foreach (string ext in new[] { ".lrc", ".txt" })
+        {
+            try
+            {
+                var sfi = new FileInfo(
+                    Path.ChangeExtension(realPath, ext));
+                if (sfi.Exists)
+                    sb.Append('|').Append(ext).Append(':')
+                      .Append(sfi.Length).Append(':')
+                      .Append(sfi.LastWriteTimeUtc.Ticks);
+            }
+            catch { /* 讀唔到當冇 sidecar */ }
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>重新整理：來源指紋變咗嘅真檔案先重掃標籤/CUE，
+    /// 未變跳過（增量，唔逐首開 TagLib 令 RAM 漲）。
     /// - 標籤/時長/CUE 邊界更新；用戶欄位（釘選封面、已存歌詞、歌詞
     ///   偏移、加入時間）保留，唔俾掃描沖走。
     /// - 成個檔而家有 CUE 可拆：原位展開成分曲，播放清單/讚好入面
@@ -1515,6 +1589,8 @@ public static class LibraryMgmt
 
         var cache = new ConcurrentDictionary<string, CueFolderIndex>(
             StringComparer.OrdinalIgnoreCase);
+        var cueStampCache = new Dictionary<string, string>(
+            StringComparer.OrdinalIgnoreCase);
         var newTracks = new List<LibTrack>(data.Tracks.Count);
         // 舊路徑鍵 -> 新路徑清單（俾播放清單/讚好重映射）。
         var remap = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -1535,6 +1611,21 @@ public static class LibraryMgmt
                     newTracks.Add(old with { IsMissing = true });
                     remap[NormalizePathKey(old.Path)] = new List<string> { old.Path };
                     missing++;
+                }
+                continue;
+            }
+
+            string? stamp = ComputeSourceStamp(
+                realPath, options, cueStampCache);
+            if (stamp != null
+                && group.All(t => t.SourceStamp == stamp))
+            {
+                // 來源全部未變：保留舊記錄，唔開 TagLib。
+                foreach (var old in group)
+                {
+                    newTracks.Add(old with { IsMissing = false });
+                    remap[NormalizePathKey(old.Path)] =
+                        new List<string> { old.Path };
                 }
                 continue;
             }
@@ -1578,6 +1669,7 @@ public static class LibraryMgmt
                     // 記錄就用掃描嗰份（分曲掃描嗰份係 null）。
                     LyricsText = oldExact?.LyricsText ?? f.LyricsText,
                     LyricsOffset = oldExact?.LyricsOffset,
+                    SourceStamp = stamp,
                     IsMissing = false,
                 };
                 newTracks.Add(merged);

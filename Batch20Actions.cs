@@ -63,30 +63,144 @@ public partial class MainWindow
         }
     }
 
-    private bool SaveNativeLibrary()
-    {
-        var rows = _all.Select(t => new
+    // 背景存檔（重新整理用）：UI 線程淨定格快照，序列化+寫檔
+    // 入定序佇列喺背景做，唔卡介面。每份快照拎序號，同步存檔
+    // （用戶即時操作）序號較新，背景舊快照寫之前會核對，唔會
+    // 蓋走新狀態；實際寫檔同同步版共用同一把鎖，唔會並發互寫。
+    private readonly object _nativeSaveLock = new();
+    private long _nativeSaveSeq;
+    private long _libraryWrittenSeq;
+    private long _playlistsWrittenSeq;
+    private System.Threading.Tasks.Task _nativeSaveChain =
+        System.Threading.Tasks.Task.CompletedTask;
+
+    private string CaptureNativeLibraryJson() =>
+        JsonSerializer.Serialize(new
         {
-            t.Path, t.Title, t.Artist, t.Album, t.DurationSecs,
-            t.CueStartSecs, t.CueEndSecs, t.CoverPath, t.PinnedCover,
-        });
-        return WriteJsonAtomic(NativeLibraryPath, JsonSerializer.Serialize(new
-        {
-            tracks = rows,
+            tracks = _all.Select(t => new
+            {
+                t.Path, t.Title, t.Artist, t.Album, t.DurationSecs,
+                t.CueStartSecs, t.CueEndSecs, t.CoverPath,
+                t.PinnedCover, t.SourceStamp,
+            }).ToArray(),
             removedPaths = _removedPaths.OrderBy(p => p).ToArray(),
             pinnedCoverCleared =
                 _pinnedCoverCleared.OrderBy(p => p).ToArray(),
-        }));
+        });
+
+    private string CaptureNativePlaylistsJson() =>
+        JsonSerializer.Serialize(new
+        {
+            playlists = _playlists.Select(p => new
+            {
+                p.Id, p.Name, Paths = p.Paths.ToArray(),
+            }).ToArray(),
+            deletedIds = _deletedPlaylistIds.OrderBy(p => p).ToArray(),
+        });
+
+    private bool SaveNativeLibrary()
+    {
+        long seq = System.Threading.Interlocked.Increment(
+            ref _nativeSaveSeq);
+        string json = CaptureNativeLibraryJson();
+        lock (_nativeSaveLock)
+        {
+            if (seq < _libraryWrittenSeq) return true;
+            bool ok = WriteJsonAtomic(NativeLibraryPath, json);
+            if (ok) _libraryWrittenSeq = Math.Max(_libraryWrittenSeq, seq);
+            return ok;
+        }
     }
 
     private bool SaveNativePlaylists()
     {
-        var rows = _playlists.Select(p => new { p.Id, p.Name, p.Paths });
-        return WriteJsonAtomic(NativePlaylistsPath, JsonSerializer.Serialize(new
+        long seq = System.Threading.Interlocked.Increment(
+            ref _nativeSaveSeq);
+        string json = CaptureNativePlaylistsJson();
+        lock (_nativeSaveLock)
         {
-            playlists = rows,
-            deletedIds = _deletedPlaylistIds.OrderBy(p => p).ToArray(),
-        }));
+            if (seq < _playlistsWrittenSeq) return true;
+            bool ok = WriteJsonAtomic(NativePlaylistsPath, json);
+            if (ok)
+                _playlistsWrittenSeq = Math.Max(_playlistsWrittenSeq, seq);
+            return ok;
+        }
+    }
+
+    // 快照喺 UI 線程定格（淨複製字串引用/陣列，千首都係毫秒級），
+    // 序列化同寫檔去背景定序佇列；失敗出聲，唔靜默。
+    private void QueueNativeSaveInBackground(
+        Func<object> captureJson, string path, bool isLibrary)
+    {
+        long seq = System.Threading.Interlocked.Increment(
+            ref _nativeSaveSeq);
+        // 定格資料行（唔好背景讀 _all/_playlists，嗰陣可能已變）：
+        // captureJson 喺呢度同步行淨係複製引用，序列化留背景。
+        object snapshot = captureJson();
+        lock (_nativeSaveLock)
+        {
+            _nativeSaveChain = _nativeSaveChain.ContinueWith(_ =>
+            {
+                string json = JsonSerializer.Serialize(snapshot);
+                bool ok;
+                lock (_nativeSaveLock)
+                {
+                    long written = isLibrary
+                        ? _libraryWrittenSeq : _playlistsWrittenSeq;
+                    if (seq < written) return; // 已有更新狀態寫咗
+                    ok = WriteJsonAtomic(path, json);
+                    if (ok && isLibrary) _libraryWrittenSeq = seq;
+                    if (ok && !isLibrary) _playlistsWrittenSeq = seq;
+                }
+                if (!ok)
+                {
+                    string error = _lastSaveError;
+                    Dispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        () => StatusText.Text =
+                            $"存檔失敗（重新開啟後本次變更將不會保留）：{error}");
+                }
+            }, System.Threading.Tasks.TaskScheduler.Default);
+        }
+    }
+
+    private void SaveNativeLibraryInBackground() =>
+        QueueNativeSaveInBackground(
+            () => new
+            {
+                tracks = _all.Select(t => new
+                {
+                    t.Path, t.Title, t.Artist, t.Album, t.DurationSecs,
+                    t.CueStartSecs, t.CueEndSecs, t.CoverPath,
+                    t.PinnedCover, t.SourceStamp,
+                }).ToArray(),
+                removedPaths = _removedPaths.OrderBy(p => p).ToArray(),
+                pinnedCoverCleared =
+                    _pinnedCoverCleared.OrderBy(p => p).ToArray(),
+            },
+            NativeLibraryPath, isLibrary: true);
+
+    private void SaveNativePlaylistsInBackground() =>
+        QueueNativeSaveInBackground(
+            () => new
+            {
+                playlists = _playlists.Select(p => new
+                {
+                    p.Id, p.Name, Paths = p.Paths.ToArray(),
+                }).ToArray(),
+                deletedIds =
+                    _deletedPlaylistIds.OrderBy(p => p).ToArray(),
+            },
+            NativePlaylistsPath, isLibrary: false);
+
+    // 閂程式前等背景存檔寫完（同讚好 flush 一樣），唔好刷新完
+    // 即閂就唔見指紋/變更。
+    internal void FlushNativeSaves()
+    {
+        System.Threading.Tasks.Task chain;
+        lock (_nativeSaveLock) chain = _nativeSaveChain;
+        try { chain.Wait(TimeSpan.FromSeconds(5)); }
+        catch { }
     }
 
     // 存檔失敗要出聲：舊版全吞，用戶以為存咗，重開唔見先知。
@@ -144,7 +258,7 @@ public partial class MainWindow
             RequireJsonKind(el, JsonValueKind.Object);
             foreach (string n in new[]
                      { "Path", "Title", "Artist", "Album",
-                       "CoverPath", "PinnedCover" })
+                       "CoverPath", "PinnedCover", "SourceStamp" })
                 if (el.TryGetProperty(n, out var v))
                     RequireJsonKind(v, JsonValueKind.String,
                         JsonValueKind.Null);
@@ -235,6 +349,8 @@ public partial class MainWindow
                                     existing.PinnedCover = null;
                                 else if (S("PinnedCover") is { Length: > 0 } pinned)
                                     existing.PinnedCover = pinned;
+                                if (S("SourceStamp") is { Length: > 0 } stamp)
+                                    existing.SourceStamp = stamp;
                             }
                             continue;
                         }
@@ -250,6 +366,7 @@ public partial class MainWindow
                             CueStartSecs = Dn("CueStartSecs"), CueEndSecs = Dn("CueEndSecs"),
                             CoverPath = S("CoverPath") is { Length: > 0 } c ? c : null,
                             PinnedCover = S("PinnedCover") is { Length: > 0 } pc ? pc : null,
+                            SourceStamp = S("SourceStamp") is { Length: > 0 } ss ? ss : null,
                             SearchText = NormalizeForSearch($"{S("Title")} {S("Artist")} {S("Album")}"),
                             IsMissing = !File.Exists(path.Split("#cue:")[0]),
                         });
@@ -459,7 +576,11 @@ public partial class MainWindow
                 Math.Clamp(insertAt, 0, _sortBaseline.Count), fresh);
         }
         _byPath = null;
-        bool ok = SaveNativeLibrary();
+        // 重新整理自動掃描（respectRemoved）存檔去背景唔卡介面，
+        // 失敗會由背景存檔出聲；用戶明確加入就同步存即時報結果。
+        bool ok = true;
+        if (respectRemoved) SaveNativeLibraryInBackground();
+        else ok = SaveNativeLibrary();
         BuildPlaylistNav();
         ApplySavedSortMode(); // 排序方式開住嗰陣新歌即刻入啱位，唔等重開
         ApplyFilter();
@@ -519,6 +640,11 @@ public partial class MainWindow
         _refreshingLibrary = true;
         try
         {
+            // 成個刷新後台行：撳掣即刻出狀態、讓路俾介面畫一幀，
+            // 掃描/重讀/存檔/清 RAM 全部背景，淨套用結果返 UI。
+            StatusText.Text = "重新整理中…";
+            await Dispatcher.Yield(
+                System.Windows.Threading.DispatcherPriority.Background);
             // 自動掃描開關（預設關）開咗先掃已知資料夾；舊版無條件掃，
             // 關閉狀態下重新整理都會自動加新歌，違反舊版預設行為。
             await AutoScanKnownFoldersAsync();
@@ -526,7 +652,6 @@ public partial class MainWindow
             // 標籤/封面/時長永遠唔更新。逐檔重掃喺背景做（千首唔凍
             // UI），用戶欄位（釘選封面/已存歌詞/偏移）由
             // LibraryMgmt.Refresh 保留，CUE 拆/收引用一齊 remap。
-            StatusText.Text = "重新整理中…";
             var data = new LibraryData
             {
                 Tracks = _all.Select(t => new LibTrack
@@ -537,6 +662,7 @@ public partial class MainWindow
                     CueTrackNo = LibraryMgmt.CueTrackNoOf(t.Path),
                     CoverPath = t.CoverPath, PinnedCover = t.PinnedCover,
                     LyricsText = t.LyricsText, LyricsOffset = t.LyricsOffset,
+                    SourceStamp = t.SourceStamp,
                     IsMissing = t.IsMissing,
                 }).ToList(),
                 Playlists = _playlists.Select(pl => new LibPlaylist
@@ -559,12 +685,18 @@ public partial class MainWindow
                     Progress = (done, total, _) =>
                     {
                         if (done % 100 == 0 || done == total)
-                            Dispatcher.BeginInvoke(() =>
-                                StatusText.Text =
+                            Dispatcher.BeginInvoke(
+                                System.Windows.Threading.DispatcherPriority.Background,
+                                () => StatusText.Text =
                                     $"重新整理中… {done}/{total}");
                     },
                 }));
-            // 套返 UI 狀態：封面縮圖/讚好標記按路徑保留，唔好成批閃空白
+            await Dispatcher.Yield(
+                System.Windows.Threading.DispatcherPriority.Background);
+            // 套返 UI 狀態：資料未變嘅歌重用舊 Track 物件（連封面
+            // 縮圖/選取/歷史引用一齊保留），唔好每次刷新成庫換新
+            // 物件——舊物件俾歷史/選取/封面分組留住、負快取俾清走
+            // 重掃，係刷新後 RAM 漲嘅另一半根源。
             var oldByPath = new Dictionary<string, Track>(
                 StringComparer.OrdinalIgnoreCase);
             foreach (var t in _all) oldByPath.TryAdd(t.Path, t);
@@ -572,62 +704,147 @@ public partial class MainWindow
                 .Where(t => !removed.Contains(t.Path))
                 .Select(t =>
                 {
+                    if (oldByPath.TryGetValue(t.Path, out var old)
+                        && old.Title == t.Title
+                        && old.Artist == t.Artist
+                        && old.Album == t.Album
+                        && old.DurationSecs == t.DurationSecs
+                        && old.CueStartSecs == t.CueStartSecs
+                        && old.CueEndSecs == t.CueEndSecs
+                        && old.CoverPath == t.CoverPath
+                        && old.PinnedCover == t.PinnedCover
+                        && old.LyricsText == t.LyricsText
+                        && old.LyricsOffset == t.LyricsOffset
+                        // IsMissing 已由背景 Refresh 逐檔核對，
+                        // 唔好喺 UI 線程再逐首 File.Exists 卡介面。
+                        && old.IsMissing == t.IsMissing)
+                    {
+                        old.SourceStamp = t.SourceStamp;
+                        return old;
+                    }
                     var track = t.ToTrack();
-                    if (oldByPath.TryGetValue(t.Path, out var old))
+                    if (old != null)
                     {
                         track.CoverThumb = old.CoverThumb;
                         track.IsLiked = old.IsLiked;
                     }
                     return track;
                 }).ToList();
-            var freshByPath = new Dictionary<string, Track>(
-                StringComparer.OrdinalIgnoreCase);
-            foreach (var t in fresh) freshByPath.TryAdd(t.Path, t);
-            string? currentPath = _current?.Path;
-            string? currentReal = _current?.RealPath;
-            _all.Clear();
-            _all.AddRange(fresh);
-            _sortBaseline = new List<Track>(_all);
-            _byPath = null;
-            _playlists.Clear();
-            foreach (var pl in data.Playlists)
-                _playlists.Add((pl.Id, pl.Name,
-                    pl.Paths.Where(p => !removed.Contains(p)).ToList()));
-            _likedOrder = data.LikedPaths
+            var newPlaylists = data.Playlists
+                .Select(pl => (pl.Id, pl.Name,
+                    Paths: pl.Paths
+                        .Where(p => !removed.Contains(p)).ToList()))
+                .ToList();
+            var newLiked = data.LikedPaths
                 .Where(p => !removed.Contains(p)).ToList();
-            var likedSet = new HashSet<string>(_likedOrder,
-                StringComparer.OrdinalIgnoreCase);
-            foreach (var t in _all) t.IsLiked = likedSet.Contains(t.Path);
-            _likedAdded.Clear();
-            foreach (string p in _likedOrder) _likedAdded.Add(p);
-            _likedRemoved.RemoveWhere(p => likedSet.Contains(p));
-            if (_current != null)
+            bool unchanged = fresh.Count == _all.Count
+                && fresh.SequenceEqual(_all)
+                && newLiked.SequenceEqual(_likedOrder)
+                && newPlaylists.Count == _playlists.Count
+                && newPlaylists.Zip(_playlists).All(pair =>
+                    pair.First.Id == pair.Second.Id
+                    && pair.First.Name == pair.Second.Name
+                    && pair.First.Paths.SequenceEqual(pair.Second.Paths));
+            if (unchanged)
             {
-                _current = currentPath != null
-                        && freshByPath.TryGetValue(currentPath, out var cur)
-                    ? cur
-                    : _all.FirstOrDefault(t => t.RealPath.Equals(
-                        currentReal, StringComparison.OrdinalIgnoreCase))
-                      ?? _current;
-                _current.IsCurrent = true;
+                // 全庫未變：淨存指紋（首次刷新建立），唔重建清單/
+                // 專輯區塊/封面分組，RAM 唔郁。存檔去背景。
+                SaveNativeLibraryInBackground();
             }
-            _queue = _queue
-                .Select(t => freshByPath.TryGetValue(t.Path, out var q)
-                    ? q : null)
-                .Where(t => t != null).Cast<Track>().ToList();
-            if (_navOrder != null)
-                _navOrder = _navOrder
-                    .Where(p => freshByPath.ContainsKey(p)).ToList();
-            SaveNativeLibrary();
-            SaveNativePlaylists();
-            SaveLikedFiles();
-            ApplySavedSortMode();
-            BuildPlaylistNav();
-            ApplyFilter();
+            else
+            {
+                var freshByPath = new Dictionary<string, Track>(
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (var t in fresh) freshByPath.TryAdd(t.Path, t);
+                string? currentPath = _current?.Path;
+                string? currentReal = _current?.RealPath;
+                _all.Clear();
+                _all.AddRange(fresh);
+                _sortBaseline = new List<Track>(_all);
+                _byPath = null;
+                _playlists.Clear();
+                _playlists.AddRange(newPlaylists);
+                _likedOrder = newLiked;
+                var likedSet = new HashSet<string>(_likedOrder,
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (var t in _all)
+                    t.IsLiked = likedSet.Contains(t.Path);
+                _likedAdded.Clear();
+                foreach (string pth in _likedOrder) _likedAdded.Add(pth);
+                _likedRemoved.RemoveWhere(pth => likedSet.Contains(pth));
+                if (_current != null)
+                {
+                    _current = currentPath != null
+                            && freshByPath.TryGetValue(currentPath,
+                                out var cur)
+                        ? cur
+                        : _all.FirstOrDefault(t => t.RealPath.Equals(
+                            currentReal,
+                            StringComparison.OrdinalIgnoreCase))
+                          ?? _current;
+                    _current.IsCurrent = true;
+                }
+                // 全部持有舊 Track 嘅清單一齊 remap，唔好留住舊
+                // 物件（歷史上限 500 首，唔 remap 即成批舊 Track
+                // 連封面引用長駐）。
+                List<Track> RemapTracks(List<Track> list) => list
+                    .Select(t => freshByPath.TryGetValue(t.Path,
+                        out var q) ? q : null)
+                    .Where(t => t != null).Cast<Track>().ToList();
+                _queue = RemapTracks(_queue);
+                _shuffleQueue = RemapTracks(_shuffleQueue);
+                var manual = RemapTracks(_manualQueue);
+                _manualQueue.Clear();
+                _manualQueue.AddRange(manual);
+                _pendingRandomNext = _pendingRandomNext != null
+                    && freshByPath.TryGetValue(
+                        _pendingRandomNext.Path, out var prn)
+                    ? prn : null;
+                int removedBeforePos = 0;
+                for (int i = 0; i < _history.Count; i++)
+                {
+                    if (freshByPath.TryGetValue(_history[i].Path,
+                            out var h))
+                        _history[i] = h;
+                    else
+                    {
+                        if (i <= _historyPos) removedBeforePos++;
+                        _history[i] = null!;
+                    }
+                }
+                _history.RemoveAll(t => t == null);
+                _historyPos = Math.Clamp(
+                    _historyPos - removedBeforePos,
+                    _history.Count == 0 ? -1 : 0, _history.Count - 1);
+                if (_selectionAnchor != null)
+                    _selectionAnchor = freshByPath.TryGetValue(
+                        _selectionAnchor.Path, out var anchor)
+                        ? anchor : null;
+                if (_contextTrack != null)
+                    _contextTrack = freshByPath.TryGetValue(
+                        _contextTrack.Path, out var ctx) ? ctx : null;
+                if (_largeCoverTrack != null)
+                    _largeCoverTrack = freshByPath.TryGetValue(
+                        _largeCoverTrack.Path, out var large)
+                        ? large : null;
+                if (_navOrder != null)
+                    _navOrder = _navOrder
+                        .Where(pth => freshByPath.ContainsKey(pth))
+                        .ToList();
+                SaveNativeLibraryInBackground();
+                SaveNativePlaylistsInBackground();
+                SaveLikedFiles(); // 本身已係背景定序寫
+                ApplySavedSortMode();
+                BuildPlaylistNav();
+                ApplyFilter();
+            }
             StatusText.Text = result.UpdatedCount > 0
                     || result.AddedCount > 0 || result.RemovedCount > 0
                 ? $"音樂庫已重新整理（更新 {result.UpdatedCount} 首）"
                 : "音樂庫已重新整理";
+            // 批量重讀（首次/有變更）產生嘅短命大陣列令 heap 漲完
+            // 唔還；刷新完成後背景還返俾 OS，唔等最小化。
+            ScheduleMemoryTrimAfterRefresh();
         }
         catch (Exception ex)
         {

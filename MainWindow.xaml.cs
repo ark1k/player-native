@@ -29,6 +29,11 @@ public sealed class Track : INotifyPropertyChanged
     public string? PinnedCover { get; set; }
     public string? LyricsText { get; init; }
     public double? LyricsOffset { get; init; }
+    // 來源檔指紋（音訊檔大小/修改時間+同資料夾 .cue+同名歌詞檔
+    // +CUE 開關）：重新整理時指紋未變就唔再逐首開 TagLib 重讀。
+    // 舊版每次刷新全庫重讀標籤，內嵌封面/歌詞大陣列 churn 令
+    // heap 漲到 400MB+ 唔還。settable：刷新後原地更新指紋。
+    public string? SourceStamp { get; set; }
 
     private System.Windows.Media.Imaging.BitmapImage? _coverThumb;
     public System.Windows.Media.Imaging.BitmapImage? CoverThumb
@@ -344,6 +349,7 @@ public partial class MainWindow : Window
         {
             SaveWindowBounds();
             FlushLikedFiles(); // 讚好背景寫檔閂程式前同步等佢寫完
+            FlushNativeSaves(); // 刷新背景存檔同樣等寫完先閂
             AppSettings.Flush();
         };
         Closed += (_, _) => { StopPlayback(manual: true); DisposeIntegrations(); };

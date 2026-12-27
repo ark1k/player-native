@@ -17,7 +17,7 @@ namespace MusicPlayerNative;
 // 播放時間）＋✕（刪除此行），底部「加入新行」／「在目前時間
 // 加入新行」，頂部即時顯示目前播放時間，播住歌對時間軸。
 // 兩種模式可即時切換，切換時同步內容；選擇會記住。
-// 原文版面左下角有「加時間軸」按鈕，撳落跳去逐行版面。
+// 模式切換喺頂部，左下角唔再重複放入口按鈕。
 // 儲存一律經 LyricsExtra.SaveEditedLyricsAsync 寫入中央歌詞
 // 資料夾，唔掂歌曲檔案。
 public partial class MainWindow
@@ -256,19 +256,7 @@ public partial class MainWindow
         addRowPanel.Children.Add(addBtn);
         addRowPanel.Children.Add(addNowBtn);
 
-        // 原文版面左下角「加時間軸」：撳落同步原文內容，
-        // 跳去逐行時間軸版面逐行揀時間。逐行版面嗰陣
-        // 左下角改顯示上面嘅加入新行按鈕。
-        var timelineJumpBtn = new Button
-        {
-            Content = "加時間軸", Padding = new Thickness(14, 7, 14, 7),
-        };
-        timelineJumpBtn.SetResourceReference(Button.BackgroundProperty, "HoverBrush");
-        timelineJumpBtn.SetResourceReference(Button.ForegroundProperty, "TextBrush");
-        var leftFootPanel = new StackPanel { Orientation = Orientation.Horizontal };
-        leftFootPanel.Children.Add(timelineJumpBtn);
-        leftFootPanel.Children.Add(addRowPanel);
-
+        // 左下角淨係逐行版面嘅加入新行按鈕；模式切換用頂部嗰排。
         var save = new Button
         {
             Content = "儲存", Padding = new Thickness(18, 7, 18, 7),
@@ -293,9 +281,9 @@ public partial class MainWindow
         var footGrid = new Grid { Margin = new Thickness(18, 10, 18, 16) };
         footGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         footGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(leftFootPanel, 0);
+        Grid.SetColumn(addRowPanel, 0);
         Grid.SetColumn(savePanel, 1);
-        footGrid.Children.Add(leftFootPanel);
+        footGrid.Children.Add(addRowPanel);
         footGrid.Children.Add(savePanel);
 
         var body = new Grid { Margin = new Thickness(18, 0, 18, 0) };
@@ -448,7 +436,6 @@ public partial class MainWindow
             plainBox.Visibility = timeline ? Visibility.Collapsed : Visibility.Visible;
             rowsScroll.Visibility = timeline ? Visibility.Visible : Visibility.Collapsed;
             addRowPanel.Visibility = timeline ? Visibility.Visible : Visibility.Collapsed;
-            timelineJumpBtn.Visibility = timeline ? Visibility.Collapsed : Visibility.Visible;
             hint.Visibility = timeline ? Visibility.Visible : Visibility.Collapsed;
             plainModeBtn.SetResourceReference(Button.BackgroundProperty,
                 timeline ? "HoverBrush" : "AccentBrush");
@@ -462,7 +449,6 @@ public partial class MainWindow
         }
         plainModeBtn.Click += (_, _) => ApplyMode(false, sync: true);
         timelineModeBtn.Click += (_, _) => ApplyMode(true, sync: true);
-        timelineJumpBtn.Click += (_, _) => ApplyMode(true, sync: true);
         ApplyMode(timeline, sync: false);
 
         void FocusNewRow(LyricEditRow row)
