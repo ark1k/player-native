@@ -527,7 +527,7 @@ public partial class MainWindow
         var bar = FindVerticalScrollBar(viewer);
         if (bar?.Template?.FindName("PART_Track", bar)
                 is not Track track
-            || track.Thumb is not Thumb thumb
+            || FindThumb(track) is not Thumb thumb
             || thumb.Template?.FindName("ThumbBd", thumb)
                 is not Border thumbBd)
             return;
@@ -601,6 +601,18 @@ public partial class MainWindow
         Motion.AnimateDouble(bar, UIElement.OpacityProperty,
             null, to, ms,
             new CubicEase { EasingMode = EasingMode.EaseOut });
+    }
+
+
+    private static Thumb? FindThumb(DependencyObject root)
+    {
+        if (root is Thumb thumb) return thumb;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var hit = FindThumb(VisualTreeHelper.GetChild(root, i));
+            if (hit != null) return hit;
+        }
+        return null;
     }
 
     private static ScrollBar? FindVerticalScrollBar(DependencyObject root)
