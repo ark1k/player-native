@@ -431,7 +431,7 @@ public sealed class DiscordPresence : IDisposable
                         && head[2] == 0x4E && head[3] == 0x47));
             return ct.StartsWith("image/") || magic
                 ? (true, $"HTTP {(int)resp.StatusCode}，{ct}")
-                : (false, $"HTTP {(int)resp.StatusCode}，content-type {ct}，開頭唔係圖片");
+                : (false, $"HTTP {(int)resp.StatusCode}，content-type {ct}，開頭不是圖片");
         }
         catch (Exception ex)
         {

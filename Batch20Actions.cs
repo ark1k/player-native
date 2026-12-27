@@ -93,7 +93,7 @@ public partial class MainWindow
     private void ReportSaveResult(bool ok, string okText)
     {
         StatusText.Text = ok ? okText
-            : $"存檔失敗（重開會唔見今次變更）：{_lastSaveError}";
+            : $"存檔失敗（重新開啟後本次變更將不會保留）：{_lastSaveError}";
     }
 
     // 原生 JSON 損壞處理：解析/型別驗證全有或全無——先成份驗證，
@@ -436,8 +436,8 @@ public partial class MainWindow
         if (added.Count == 0)
         {
             StatusText.Text = skippedRoots > 0
-                ? "冇新歌曲加入（部分資料夾無法讀取，已略過）"
-                : "冇新歌曲加入（已在音樂庫或已移除）";
+                ? "沒有新歌曲加入（部分資料夾無法讀取，已略過）"
+                : "沒有新歌曲加入（已在音樂庫中或已移除）";
             return;
         }
         if (!respectRemoved)
@@ -1078,7 +1078,7 @@ public partial class MainWindow
 
     private void ExportPlaylistPrompt()
     {
-        if (_playlists.Count == 0) { StatusText.Text = "未有播放清單"; return; }
+        if (_playlists.Count == 0) { StatusText.Text = "沒有播放清單"; return; }
         // 用目前清單 Id 揀，唔好用名配對（同名清單會匯錯；唔喺
         // 清單頁嗰陣舊版靜默匯出第一個清單）。
         string? currentId = _navKind == "playlist"
@@ -1356,7 +1356,7 @@ public partial class MainWindow
         if (string.IsNullOrEmpty(t.PinnedCover)
             && string.IsNullOrEmpty(AppSettings.Get("pinned:" + t.Path)))
         {
-            StatusText.Text = $"「{t.Title}」未有釘選封面";
+            StatusText.Text = $"「{t.Title}」沒有釘選封面";
             return;
         }
         t.PinnedCover = null;
@@ -1439,7 +1439,7 @@ public partial class MainWindow
         if (_current == null) { StatusText.Text = "未播放歌曲"; return; }
         var track = _current;
         string text = CurrentLyricsRawText();
-        if (string.IsNullOrWhiteSpace(text)) { StatusText.Text = "目前歌曲冇歌詞可匯出"; return; }
+        if (string.IsNullOrWhiteSpace(text)) { StatusText.Text = "目前歌曲沒有歌詞可匯出"; return; }
         var dlg = new SaveFileDialog
         {
             Title = "匯出歌詞", Filter = "LRC 歌詞|*.lrc|文字|*.txt",
@@ -1548,7 +1548,7 @@ public partial class MainWindow
         AppSettings.Set("bgImage", dlg.FileName);
         ApplyAppearanceSettings(); // 揀完即生效，唔等 watcher 去抖
         StatusText.Text = _uiVersion == 2
-            ? "自訂背景已儲存（ui_V2 唔顯示，返 ui_V1 先顯示）"
+            ? "自訂背景已儲存（ui_V2 不顯示，返回 ui_V1 才會顯示）"
             : Appearance.LastError.Length > 0
                 ? Appearance.LastError : "自訂背景已套用";
     }

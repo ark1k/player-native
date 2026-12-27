@@ -1583,7 +1583,7 @@ endlessNewRound = false;
         _tickCount = 0;
         _tickTotalMs = 0;
         _tickMaxMs = 0;
-        PerfDiagText.Text = "已重置，操作一陣再睇。";
+        PerfDiagText.Text = "已重置，請稍後再查看。";
     }
 
     private DateTime _timerErrorLoggedAt = DateTime.MinValue;

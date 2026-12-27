@@ -68,7 +68,7 @@ public static class AudioReaders
                     * reader.WaveFormat.AverageBytesPerSecond);
                 var skip = new SkipWaveStream(reader, skipBytes);
                 skip.PreSkip();
-                route = "MF seek 唔生效，解碼丟棄保底";
+                route = "MF seek 未生效，改用解碼丟棄方式";
                 return skip;
             }
             route += $"（{sw.ElapsedMilliseconds}ms）";

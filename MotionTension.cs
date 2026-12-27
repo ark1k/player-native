@@ -129,7 +129,7 @@ public partial class MainWindow
         AnimateHover(FullscreenChevronRotate, RotateTransform.AngleProperty,
             _fullscreen ? 180 : 0, 350);
         NowPlayingArea.ToolTip = _fullscreen
-            ? "正在播放：撳收起全螢幕" : "正在播放：撳開全螢幕";
+            ? "正在播放：點按收起全螢幕" : "正在播放：點按開啟全螢幕";
         FullscreenButton.ToolTip = _fullscreen
             ? "收起全螢幕（Esc 退出）" : "全螢幕播放（Esc 退出）";
     }

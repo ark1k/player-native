@@ -1267,7 +1267,7 @@ public sealed class AlacDecodeCache
         }
         if (framesWritten == 0)
             throw new InvalidDataException(
-                $"ALAC 解碼冇輸出（Media Foundation 可能唔支援）：{sourcePath}");
+                $"ALAC 解碼沒有輸出（Media Foundation 可能不支援）：{sourcePath}");
         progress?.Report(1);
     }
 

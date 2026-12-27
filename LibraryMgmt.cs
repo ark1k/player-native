@@ -2048,7 +2048,7 @@ public static class LibraryMgmt
     {
         options ??= new ScanOptions();
         string text = ReadTextFileCapped(filePath, maxBytes: 16 * 1_048_576)
-            ?? throw new IOException($"讀唔到匯入檔：{filePath}");
+            ?? throw new IOException($"無法讀取匯入檔案：{filePath}");
         string baseDir = Path.GetDirectoryName(Path.GetFullPath(filePath)) ?? "";
         string fallbackName = Path.GetFileNameWithoutExtension(filePath);
         bool isJson = string.Equals(Path.GetExtension(filePath), ".json",

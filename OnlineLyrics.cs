@@ -228,7 +228,7 @@ public static class OnlineLyrics
         if (ambiguous) ctx.AmbiguousTitle = true;
         if (best == null)
         {
-            ctx.Log("  → 冇候選過到把關");
+            ctx.Log("  → 沒有候選通過審核");
             return false;
         }
         ctx.Log($"  → 最佳「{best.TrackName}」/「{best.ArtistName}」專輯「{best.AlbumName}」" +
@@ -244,7 +244,7 @@ public static class OnlineLyrics
         {
             if (best.SyncedLyrics.Length > 0) ctx.DeferSynced(best.SyncedLyrics, "LRCLIB 在線歌詞", best.DurationDiff, best.Score);
             else ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞", best.Score);
-            ctx.Log("  → 配對欠佳，延後做後備，繼續搵");
+            ctx.Log("  → 配對欠佳，延後作為後備，繼續尋找");
             return false;
         }
         if (best.SyncedLyrics.Length > 0)
@@ -252,7 +252,7 @@ public static class OnlineLyrics
             if (best.FullRomaji)
             {
                 ctx.DeferRomaji(best.SyncedLyrics, "LRCLIB 在線歌詞", best.Score);
-                ctx.Log("  → 完整拼音版，延後做最後後備，繼續搵原文版");
+                ctx.Log("  → 完整拼音版，延後作為最後後備，繼續尋找原文版");
                 return false;
             }
             bool badVersion = (best.DurationDiff is double dd && dd > 18)
@@ -261,14 +261,14 @@ public static class OnlineLyrics
             {
                 ctx.DeferSynced(best.SyncedLyrics, "LRCLIB 在線歌詞", best.DurationDiff, best.Score);
                 if (best.PlainLyrics.Length > 0) ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞", best.Score);
-                ctx.Log("  → 同步版版本可疑（時長差>18s 或覆蓋<70%），延後做後備，繼續搵");
+                ctx.Log("  → 同步版版本可疑（時長差>18s 或覆蓋<70%），延後作為後備，繼續尋找");
                 return false;
             }
             return ctx.Accept(best.SyncedLyrics, "LRCLIB 在線歌詞");
         }
         // 純文字唔即停：延後，行晒條鏈搵同步版。
         ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞", best.Score);
-        ctx.Log("  → 純文字，延後做後備，繼續搵同步版");
+        ctx.Log("  → 純文字，延後作為後備，繼續尋找同步版");
         return false;
     }
 
@@ -302,14 +302,14 @@ public static class OnlineLyrics
         text = Regex.Replace(text, @"^\s*\[!text\]\s*\r?\n?", "", RegexOptions.IgnoreCase);
         if (!LrcCxAcceptable(ctx, text, qTitle, qArtist))
         {
-            ctx.Log($"lrc.cx「{qTitle}」/「{qArtist}」：結果唔過把關（長度/標籤/語言/覆蓋），去 lyrics.ovh");
+            ctx.Log($"lrc.cx「{qTitle}」/「{qArtist}」：結果未通過審核（長度／標籤／語言／覆蓋），改用 lyrics.ovh");
             return false;
         }
         bool synced = ParseLrcTimes(text).Count >= 2;
         if (synced && IsFullRomajiLyrics(ctx, text))
         {
             ctx.DeferRomaji(text, "lrc.cx 在線歌詞", 10);
-            ctx.Log("lrc.cx：完整拼音版，延後做最後後備，去 lyrics.ovh");
+            ctx.Log("lrc.cx：完整拼音版，延後作為最後後備，改用 lyrics.ovh");
             return false;
         }
         if (synced)
@@ -347,7 +347,7 @@ public static class OnlineLyrics
             }
             else
             {
-                ctx.Log($"lyrics.ovh「{qTitle}」/「{qArtist}」：冇結果或語言唔符");
+                ctx.Log($"lyrics.ovh「{qTitle}」/「{qArtist}」：沒有結果或語言不符");
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -418,7 +418,7 @@ public static class OnlineLyrics
             if (string.IsNullOrWhiteSpace(text)) return false;
             if (IsRomajiLyrics(this, text))
             {
-                Log($"  → 「{source}」結果係完整拼音/英文錯配或外文錯配，拒絕");
+                Log($"  → 「{source}」結果為完整拼音／英文錯配或外文錯配，已拒絕");
                 return false;
             }
             AcceptedText = text;
@@ -461,7 +461,7 @@ public static class OnlineLyrics
             if (_deferredSynced is { } s && Accept(s.Text, s.Source)) return;
             if (_deferredPlain is { } p && Accept(p.Text, p.Source)) return;
             if (_deferredRomaji is { } r && Accept(r.Text, r.Source)) return;
-            Log("找不到歌詞（全部來源冇結果或被把關拒絕）");
+            Log("找不到歌詞（全部來源均沒有結果或未通過審核）");
         }
     }
 

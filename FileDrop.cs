@@ -34,7 +34,7 @@ public partial class MainWindow
     // 訊息蓋過先還原，唔好搶走播放狀態）。
     private string? _fileDropStatusBefore;
     private const string FileDropNonMusicHint =
-        "已忽略：拖入嘅唔係音樂檔案或資料夾";
+        "已忽略：拖入的不是音樂檔案或資料夾";
     // DragOver 連續觸發，分類結果按路徑陣列快取，唔好每次 stat 晒。
     private string[]? _fileDropCachedPaths;
     private (List<string> Candidates, List<string> Folders, int Ignored)
@@ -287,12 +287,12 @@ public partial class MainWindow
         if (ignored > 0)
             StatusText.Text += $"（已忽略 {ignored} 個非音樂檔案）";
         else if (folders.Count > 0
-            && StatusText.Text.StartsWith("冇新歌曲加入",
+            && StatusText.Text.StartsWith("沒有新歌曲加入",
                 StringComparison.Ordinal))
             // 資料夾入面冇音樂同已在庫都係零新增，講清楚兩種可能，
             // 唔好誤導以為拖放冇反應。
             StatusText.Text =
-                "冇新歌曲加入（已在音樂庫，或資料夾入面冇音樂檔案）";
+                "沒有新歌曲加入（已在音樂庫中，或資料夾內沒有音樂檔案）";
     }
 
     // 主清單入庫落點：拖去邊首就插喺佢前面（專輯分組拖去專輯

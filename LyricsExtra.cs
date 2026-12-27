@@ -69,7 +69,7 @@ public static class LyricsExtra
     {
         string body = NormalizeLyricsBody(text);
         if (body.Length == 0)
-            throw new InvalidDataException("歌詞內容為空，未有儲存。");
+            throw new InvalidDataException("歌詞內容為空，尚未儲存。");
         Directory.CreateDirectory(CentralLyricsDir);
         string path = ResolveEditedLyricsPath(track);
         string content = SongPathMarkerPrefix + track.Path + "]\n" + body + "\n";
@@ -273,7 +273,7 @@ public static class LyricsExtra
     {
         string body = NormalizeLyricsBody(text);
         if (body.Length == 0)
-            throw new InvalidDataException("歌詞內容為空，未有匯出。");
+            throw new InvalidDataException("歌詞內容為空，尚未匯出。");
         if (!Regex.IsMatch(body, @"\[ti:", RegexOptions.IgnoreCase))
         {
             var header = new StringBuilder();

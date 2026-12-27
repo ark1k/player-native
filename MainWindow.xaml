@@ -860,7 +860,7 @@
                         <Border x:Name="SettingsCatLibrary" Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="20,16,20,20">
                             <StackPanel>
                                 <TextBlock Text="音樂庫" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
-                                <TextBlock Text="加入、重新整理同 CUE 分曲" FontSize="12.5" Margin="0,3,0,4" Foreground="{DynamicResource MutedBrush}"/>
+                                <TextBlock Text="加入、重新整理與 CUE 分曲" FontSize="12.5" Margin="0,3,0,4" Foreground="{DynamicResource MutedBrush}"/>
                                 <StackPanel x:Name="SettingsExtraLibrary"/>
                             </StackPanel>
                         </Border>
@@ -1164,7 +1164,7 @@
                         MouseLeftButtonUp="NowPlayingArea_MouseLeftButtonUp"
                         MouseEnter="NowPlayingArea_MouseEnter" MouseLeave="NowPlayingArea_MouseLeave"
                         MouseLeftButtonDown="NowPlayingArea_MouseDown"
-                        ToolTip="正在播放：撳開／再撳收起全螢幕">
+                        ToolTip="正在播放：點按開啟／再次點按收起全螢幕">
                     <Border.Background><SolidColorBrush x:Name="NowPlayingHoverBrush" Color="#26262A" Opacity="0"/></Border.Background>
                     <Border.RenderTransform><ScaleTransform x:Name="NowPlayingScale"/></Border.RenderTransform>
                     <Grid>

@@ -437,7 +437,7 @@ public partial class MainWindow
         }
         ReportSaveResult(ok, added > 0
             ? $"已加入 {added} 首到「{_playlists[i].Name}」"
-            : $"已在「{_playlists[i].Name}」入面，冇重複加入");
+            : $"已在「{_playlists[i].Name}」中，沒有重複加入");
     }
 
     // 加入讚好同時入音樂庫，已經讚好嘅唔重複、唔會俾 Toggle 反轉
@@ -474,7 +474,7 @@ public partial class MainWindow
         }
         StatusText.Text = added > 0
             ? $"已加入 {added} 首到「讚好過的歌曲」"
-            : "已在「讚好過的歌曲」入面，冇重複加入";
+            : "已在「讚好過的歌曲」中，沒有重複加入";
     }
 
     // 自訂清單封面：複製去自己資料夾，路徑存設定 plCover:<id>；

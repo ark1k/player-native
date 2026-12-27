@@ -176,7 +176,7 @@ public sealed class DiscordDetailsSettings
             problems.Add("自訂 Client ID 應該係純數字，留空即用內置。");
         string asset = AssetKey.Trim();
         if (asset.Length > 0 && asset.Any(char.IsWhiteSpace))
-            problems.Add("圖片 Asset Key 唔應該有空格。");
+            problems.Add("圖片 Asset Key 不應包含空格。");
         if (!HideDetails
             && Line1.Trim() is "" or "none"
             && Line2.Trim() is "" or "none"
