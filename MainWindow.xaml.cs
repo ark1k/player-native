@@ -1465,6 +1465,8 @@ endlessNewRound = false;
         }
         _queueVisible = false;
         _lyricsVisible = panel == "lyrics";
+        // 右欄收起/展開：專輯封面跟住放大/還原（motion）
+        UpdateAlbumCoverSize(animate: true);
         // 寬度補間，主區跟住平滑讓位，唔即刻跳
         NowPanel.Visibility = Visibility.Visible;
         AnimateColumnWidth(LyricsColumn, _lyricsVisible ? 292 : 0,

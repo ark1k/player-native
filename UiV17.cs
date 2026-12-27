@@ -36,13 +36,36 @@ public sealed class AlbumBlock : INotifyPropertyChanged
     public List<Track> Tracks { get; init; } = new();
     public Track FirstTrack => Tracks[0];
 
+    // 專輯封面尺寸：左右欄都開 180；任一邊收起（或兩邊都
+    // 收起）放大到 220，兩邊同時收起都係同一個 220，唔再加碼。
+    // MainWindow 逐幀改呢個值做 motion，模板綁 CoverSize /
+    // CoverColumnWidth，區塊定高跟住計。
+    private double _coverSize = 180;
+    public double CoverSize
+    {
+        get => _coverSize;
+        set
+        {
+            if (Math.Abs(_coverSize - value) < 0.01) return;
+            _coverSize = value;
+            PropertyChanged?.Invoke(this,
+                new PropertyChangedEventArgs(nameof(CoverSize)));
+            PropertyChanged?.Invoke(this,
+                new PropertyChangedEventArgs(nameof(CoverColumnWidth)));
+            PropertyChanged?.Invoke(this,
+                new PropertyChangedEventArgs(nameof(BlockHeight)));
+        }
+    }
+    // 左欄闊 = 封面 + 26 間距（180→206、220→246）
+    public GridLength CoverColumnWidth => new(_coverSize + 26);
+
     // 區塊定高（照模板計）：容器上下 padding 24＋左欄封面
-    // 150+8+專輯名一行約 18＝176，或者右欄標題/歌手約 58＋
+    // CoverSize+8+專輯名一行約 18，或者右欄標題/歌手約 58＋
     // 每首 39（38 行高＋1 分隔線），取大者。定高令虛擬化
     // 實現嗰陣唔使逐個量度、高度唔會因封面載入/文字而變，
     // 捲動 extent 修正同跳位少好多。
     public double BlockHeight =>
-        24 + Math.Max(176, 58 + 39.0 * Tracks.Count);
+        24 + Math.Max(_coverSize + 26, 58 + 39.0 * Tracks.Count);
 
     // 側欄四格拼貼：頭 4 首封面，唔夠就重用填滿四格
     public List<Track> CollageTracks
@@ -97,6 +120,8 @@ public partial class MainWindow
     private bool _albumView = true; // true=專輯分組 false=清單
     private bool _artistView; // 歌手頁：區塊按歌手分組
     private bool _sidebarCollapsed;
+    private double _albumCoverSize = 180;
+    private int _albumCoverAnimGen;
     private List<AlbumBlock> _albumBlocks = new();
     private List<AlbumBlock> _sidebarAlbums = new();
     private bool _albumNavRebuilding;
@@ -115,6 +140,7 @@ public partial class MainWindow
                 BuildSidebarAlbums();
         };
         ApplySidebarCollapsed(animate: false);
+        UpdateAlbumCoverSize(animate: false);
         UpdateViewToggleButtons();
         // 右邊正在播放面板預設顯示（照預覽）；用戶之前收起過就跟返
         if (AppSettings.Get("rightPanel") == null)
@@ -133,6 +159,7 @@ public partial class MainWindow
 
     private void ApplySidebarCollapsed(bool animate)
     {
+        UpdateAlbumCoverSize(animate);
         if (!animate)
         {
             // 直接定寬前取消進行中欄寬動畫，唔好俾佢逐幀覆寫返
@@ -152,6 +179,51 @@ public partial class MainWindow
                     SidebarPanel.Visibility = Visibility.Collapsed;
             },
             panel: SidebarPanel);
+    }
+
+    // 封面放大 motion：左右欄都開 180，任一邊收起放大 220
+    // （兩邊同時收起都係 220）。同欄寬動畫同節奏（320ms
+    // smootherstep），逐幀改全部區塊 CoverSize，模板綁定跟住
+    // 變；整數像素免亞像素震。界面動畫熄咗即時到位。
+    private void UpdateAlbumCoverSize(bool animate)
+    {
+        double target = (_sidebarCollapsed || !_lyricsVisible) ? 220 : 180;
+        int gen = ++_albumCoverAnimGen;
+        double from = _albumCoverSize;
+        double ms = animate ? Motion.DurationMs(320) : 0;
+        if (!IsLoaded || ms <= 0 || Math.Abs(from - target) < 0.5)
+        {
+            SetAlbumCoverSize(target);
+            return;
+        }
+        TimeSpan? start = null;
+        EventHandler? handler = null;
+        handler = (_, args) =>
+        {
+            if (gen != _albumCoverAnimGen)
+            {
+                CompositionTarget.Rendering -= handler;
+                return;
+            }
+            var now = ((RenderingEventArgs)args).RenderingTime;
+            start ??= now;
+            double t = (now - start.Value).TotalMilliseconds / ms;
+            if (t >= 1)
+            {
+                CompositionTarget.Rendering -= handler;
+                SetAlbumCoverSize(target);
+                return;
+            }
+            double eased = EasePanelSlide(t);
+            SetAlbumCoverSize(Math.Round(from + (target - from) * eased));
+        };
+        CompositionTarget.Rendering += handler;
+    }
+
+    private void SetAlbumCoverSize(double size)
+    {
+        _albumCoverSize = size;
+        foreach (var b in _albumBlocks) b.CoverSize = size;
     }
 
     // ---------- 配色圓點（預覽左下） ----------
@@ -368,6 +440,7 @@ public partial class MainWindow
                 block.Artist = "多位歌手";
             block.Tracks.Add(t);
         }
+        foreach (var b in blocks) b.CoverSize = _albumCoverSize;
         foreach (var old in _albumBlocks) old.CoverLarge = null;
         _albumBlocks = blocks;
         AlbumList.ItemsSource = _albumBlocks;

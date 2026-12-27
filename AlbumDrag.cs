@@ -103,10 +103,10 @@ public partial class MainWindow
         }
         if (_albumDragHeights.TryGetValue(b, out double cached)) return cached;
         // 未實現區塊估高（照模板實量校準）：上下 padding 24 +
-        // 左欄封面150+8+專輯名約17=175 / 右欄標題區約56+曲目39/首
+        // 左欄封面 CoverSize+8+專輯名約17 / 右欄標題區約56+曲目39/首
         // 取大者。舊估法細專輯每張高估約20px，累計幾百張差幾千px，
         // 係落點偏移太大主因；估高只作後備，落點以實際容器位置為準。
-        return 24 + Math.Max(175, 56 + b.Tracks.Count * 39);
+        return 24 + Math.Max(b.CoverSize + 25, 56 + b.Tracks.Count * 39);
     }
 
     private double IntendedAlbumShift(int restIndex)
