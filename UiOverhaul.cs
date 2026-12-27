@@ -530,11 +530,13 @@ public partial class MainWindow
                     DispatcherPriority.Background,
                     () => SyncScrollBarThumb(bar));
         }
+        // 左邊距決定粗幼（幼 5／懸停 11／拖動 12，17px 槽）；
+        // 右邊距一律多 3px，thumb 向入移唔貼右邊，粗幼不變。
         double side = thumb.IsDragging ? 1
             : bar.IsMouseOver ? 1.5 : 4.5;
         double opacity = thumb.IsDragging ? 0.95
             : bar.IsMouseOver ? 0.85 : 0.5;
-        var targetMargin = new Thickness(side, 2, side, 2);
+        var targetMargin = new Thickness(side, 2, side + 3, 2);
         var fromMargin = thumbBd.Margin;
         double fromOpacity = thumbBd.Opacity;
         // 先寫底值再行 FillBehavior.Stop 動畫：播完停喺

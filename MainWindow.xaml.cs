@@ -331,6 +331,7 @@ public partial class MainWindow : Window
                 catch (Exception ex) { CrashLog.Write($"Loaded:{name}", ex); }
             }
             Step("LoadLibrary", LoadLibrary);
+            Step("CoverClips", RefreshStaticCoverClips);
             Step("HookTrackListScroll", HookTrackListScroll);
             Step("StartPerfProbe", StartPerfProbe);
             // 整合初始化（SMTC COM/hook/系統匣）同更新檢查唔好同首幀

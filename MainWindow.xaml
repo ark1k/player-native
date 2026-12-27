@@ -14,7 +14,7 @@
         PreviewKeyDown="Window_PreviewKeyDown">
 
     <Window.Resources>
-        <!-- 自訂捲軸（照舊 Tauri）：固定 12px 槽唔移位、冇白色底/軌道、
+        <!-- 自訂捲軸（照舊 Tauri）：固定 17px 槽唔移位、thumb 右邊多留 3px 唔貼邊、冇白色底/軌道、
              thumb 最少 56px、平時淡出、懸停捲動區淡入；淨係滑鼠喺捲軸
              上面（或拖動中）thumb 先變闊變亮，唔 hover 一律幼。粗幼由
              code 同步（UiOverhaul SyncScrollBarThumb），模板唔好再加
@@ -22,8 +22,8 @@
              注意：MiniWindow/彈出選單不在此窗資源內，App.xaml 同步另議。 -->
         <local:LongThumbViewportConverter x:Key="LongThumbViewport"/>
         <Style TargetType="ScrollBar">
-            <Setter Property="Width" Value="14"/>
-            <Setter Property="MinWidth" Value="14"/>
+            <Setter Property="Width" Value="17"/>
+            <Setter Property="MinWidth" Value="17"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Opacity" Value="0"/>
             <Setter Property="Template">
@@ -57,7 +57,7 @@
                                             <ControlTemplate TargetType="Thumb">
                                                 <Grid Background="Transparent">
                                                     <Border x:Name="ThumbBd" CornerRadius="4"
-                                                            Margin="4.5,2,4.5,2" Opacity="0.5"
+                                                            Margin="4.5,2,7.5,2" Opacity="0.5"
                                                             Background="{DynamicResource MutedBrush}"/>
                                                 </Grid>
                                                 <ControlTemplate.Triggers>
@@ -179,7 +179,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.33" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.34" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -328,8 +328,8 @@
                         </Grid>
                     </StackPanel>
                     <!-- 捲軸槽唔再食行寬：ScrollViewer 向右伸 14 入 DockPanel
-                         右留白，捲軸浮喺留白度（thumb 本身有 4.5 內縮，成條
-                         喺側欄入面），清單行同全部歌曲行同闊、右邊對齊。
+                         右留白，捲軸浮喺留白度（17px 槽、thumb 右邊留 7.5，
+                         成條喺側欄入面唔貼邊），清單行接近全部歌曲行闊度。
                          PlaylistPanel 四邊留 3/2：行 hover 放大 1.02（連
                          BackEase 過衝約 2.3px）唔再俾捲動區邊裁剪食邊，
                          圖示／數量／選中指示塊完整顯示。 -->
@@ -1309,10 +1309,10 @@
                 <Grid Margin="0,16,0,0">
                     <!-- 封面頁 -->
                     <StackPanel x:Name="FsCoverPane" VerticalAlignment="Center" HorizontalAlignment="Center">
-                        <!-- 大封面細圓角 6px（舊 14 太圓）；Grid 入面
+                        <!-- 大封面圓角 12px（6px 喺 430px 上面睇落同直角冇分別）；Grid 入面
                              placeholder＋封面圖由 RoundedCoverClip 同
                              半徑一齊剪。模糊背景 FsBgImage 唔剪。 -->
-                        <Border Width="430" Height="430" CornerRadius="6" HorizontalAlignment="Center"
+                        <Border Width="430" Height="430" CornerRadius="12" HorizontalAlignment="Center"
                                 Background="{DynamicResource SelectedBrush}">
                             <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="120" Height="120" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsCoverImage" Stretch="UniformToFill"
                                    RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
@@ -1335,7 +1335,7 @@
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,40,0">
-                            <Border Width="320" Height="320" CornerRadius="6" HorizontalAlignment="Left"
+                            <Border Width="320" Height="320" CornerRadius="10" HorizontalAlignment="Left"
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsLyricsCoverImage" Stretch="UniformToFill"
                                        RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
@@ -1442,7 +1442,7 @@
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,40,0">
-                            <Border Width="320" Height="320" CornerRadius="6" HorizontalAlignment="Left"
+                            <Border Width="320" Height="320" CornerRadius="10" HorizontalAlignment="Left"
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsQueueCoverImage" Stretch="UniformToFill"
                                        RenderOptions.BitmapScalingMode="HighQuality"/></Grid>

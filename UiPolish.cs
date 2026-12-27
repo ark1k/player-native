@@ -42,6 +42,20 @@ public partial class MainWindow
         // 唔係會雙重縮放。
         FontSize = 14;
     }
+
+    // 靜態封面（左下底欄／右欄／全螢幕三頁）圓角剪裁主動重剪：
+    // 唔淨靠 Loaded 一次，開全螢幕、切分頁、切 UI 版本、啟動
+    // 完成都叫一次，確保四角真圓（全螢幕 12／歌詞・佇列頁 10／
+    // 左下 8，XP 左下 3 跟 NowCoverBorder 當時半徑）。
+    internal void RefreshStaticCoverClips()
+    {
+        foreach (var img in new[]
+                 {
+                     NowCoverImage, PanelCoverImage, FsCoverImage,
+                     FsLyricsCoverImage, FsQueueCoverImage,
+                 })
+            RoundedCoverClip.Refresh(img);
+    }
 }
 
 // beta1.23 後台批次：長捲軸 thumb、封面圓角剪裁。
@@ -143,6 +157,15 @@ public static class RoundedCoverClip
             Border border = clipBorder;
             target.SizeChanged += (_, _) =>
                 ApplyClip(target, border.CornerRadius.TopLeft);
+            // 靜態封面（全螢幕大封面／左下底欄封面）Loaded 嗰陣
+            // 可能仲收起緊／未排版，大細 0 剪唔到，之後顯示返
+            // 大細冇變就唔觸發 SizeChanged，四角一直方形（用戶
+            // 截圖全螢幕同左下封面都係咁）。顯示返嗰陣重剪。
+            target.IsVisibleChanged += (_, _) =>
+            {
+                if (target.IsVisible)
+                    ApplyClip(target, border.CornerRadius.TopLeft);
+            };
         }
     }
 

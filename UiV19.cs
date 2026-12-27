@@ -161,7 +161,8 @@ public partial class MainWindow
         }
         _colAnimCleanup[col] = Cleanup;
 
-        TimeSpan? start = null;
+        TimeSpan? lastFrame = null;
+        double elapsed = 0;
         double lastWidth = from;
         EventHandler? handler = null;
         handler = (_, args) =>
@@ -172,10 +173,17 @@ public partial class MainWindow
                 return;
             }
             // RenderingTime 同幀同步，唔受系統計時器粒度影響；
-            // 首幀 t=0，唔會一開始就跳一截。
+            // 首幀 t=0，唔會一開始就跳一截。逐幀 dt 上限 33ms：
+            // 收起嗰下主區重排＋封面放大令幀遲到（影片逐幀見
+            // 一幀跳幾十 px、跟住先順返，睇落彈一下），遲到幀
+            // 只行兩幀份量，動畫拉長少少都唔瞬移（同平滑捲動
+            // 嗰次修法一致）。封面放大用同一上限，兩邊同步。
             var now = ((RenderingEventArgs)args).RenderingTime;
-            start ??= now;
-            double t = (now - start.Value).TotalMilliseconds / ms;
+            if (lastFrame.HasValue)
+                elapsed += Math.Min(
+                    (now - lastFrame.Value).TotalMilliseconds, 33);
+            lastFrame = now;
+            double t = elapsed / ms;
             if (t >= 1)
             {
                 CompositionTarget.Rendering -= handler;

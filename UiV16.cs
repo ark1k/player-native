@@ -160,6 +160,7 @@ public partial class MainWindow
             else
                 UpdateActiveLyric(force: true);
             FullscreenPanel.Visibility = Visibility.Visible;
+            RefreshStaticCoverClips();
             // 舊版入場：輕升 + 淡入，同一曲線同一時長，唔大跳
             AnimateSpline(FullscreenShift, TranslateTransform.YProperty,
                 36, 0, 360);

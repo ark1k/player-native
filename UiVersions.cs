@@ -19,8 +19,10 @@ public partial class MainWindow
 {
     private int _uiVersion = 1;
     private bool _visualiserVisible;
-    private static readonly string[] VisualPresets =
-        { "隧道", "星塵", "光環", "波形", "螺旋", "頻譜" };
+    // preset 名同參數喺 VisualiserPresets.cs（自己寫嘅回饋
+    // 扭曲引擎，10 款）；呢度淨係拎名顯示。
+    private static string[] VisualPresets =>
+        VisPresets.Select(p => p.Name).ToArray();
     // 開頭一款都隨機，之後每次轉都隨機兼唔重複目前嗰款
     private int _visualPreset = Random.Shared.Next(VisualPresets.Length);
     private DispatcherTimer? _visualTimer;
@@ -922,23 +924,14 @@ public partial class MainWindow
     }
 
     // ---------- 視覺效果（ui_V2 專屬） ----------
-    // projectM 查證（2026-12-26）：官方 release 主要出 source 包
-    // （4.0 明言只附 source，預編 library 要去 GitHub Actions
-    // artifact 拎，會過期、唔係穩定發行，最新版亦搵唔到官方
-    // Windows x64 DLL asset）；
-    // 冇 libprojectM 嘅 NuGet；vcpkg/CMake 自行編譯係正路，但要改
-    // CI workflow+csproj 先可以將 projectM-4.dll 連 LGPL notice
-    // 打包入 publish，今批檔案範圍唔包嗰啲。preset 方面 library
-    // 本身唔跟任何 .milk，官方 Cream of the Crop 包嘅 LICENSE 只係
-    // 「假設 public domain」（作者理論上仍持版權），要揀子集連
-    // notice 一齊入包。另外 AudioTap 而家只畀頻帶/電平，冇原始
-    // PCM，projectM 要 projectm_pcm_add_float 餵 PCM 先識 beat
-    // detection，夾硬用頻帶合成 PCM 係扮反應，唔做。所以今批唔
-    // 冒充已嵌入 projectM，維持自家音訊反應引擎（頻帶由
-    // TapSampleProvider 供應），操作跟舊版：下一個掣隨機轉、
-    // 播放滿 15 秒自動隨機轉（唔重複目前嗰款）、暫停唔畫唔轉、
-    // 離開 ui_V2/效果頁即停 timer、約 30fps。之後真接 projectM
-    // 唔使改操作方式，換渲染層就得。
+    // 自己寫 preset（2026-12-27 試手）：唔嵌入 projectM/
+    // Butterchurn、唔用佢哋嘅 preset 檔或原始碼，照同一原理
+    // 自己寫回饋扭曲引擎（VisualiserPresets.cs）——上一幀
+    // 扭曲衰減拖殘影＋頻帶波形疊加，出類似嘅流動圖案。
+    // 音訊來源係 AudioTap 32 頻帶（冇原始 PCM，波形係頻帶
+    // 插值，唔冒充真波形）。操作跟舊版：下一個掣隨機轉、
+    // 播放滿 15 秒自動隨機轉（唔重複目前嗰款）、暫停唔畫
+    // 唔轉、離開 ui_V2/效果頁即停 timer、約 30fps。
     private void VisualiserButton_Click(object sender, RoutedEventArgs e)
     {
         if (_uiVersion == 2 && !_fullscreen)
@@ -1015,132 +1008,5 @@ public partial class MainWindow
         DrawVisualiser();
     }
 
-    private void DrawVisualiser()
-    {
-        double w = VisualiserCanvas.ActualWidth;
-        double h = VisualiserCanvas.ActualHeight;
-        if (w < 50 || h < 50) return;
-        VisualiserCanvas.Children.Clear();
-        float[] bands = AudioTap.Bands;
-        double level = Math.Clamp(AudioTap.Level * 2.2, 0, 1);
-        double cx = w / 2, cy = h / 2;
-        var colors = new[]
-        {
-            Color.FromRgb(0x7F, 0xB3, 0xE8), Color.FromRgb(0xC8, 0x5A, 0x32),
-            Color.FromRgb(0x8F, 0xC8, 0x9A), Color.FromRgb(0xE8, 0xD8, 0x8F),
-        };
-        Brush BrushAt(int i, double opacity)
-        {
-            var c = colors[Math.Abs(i) % colors.Length];
-            return new SolidColorBrush(Color.FromArgb(
-                (byte)(Math.Clamp(opacity, 0, 1) * 255), c.R, c.G, c.B));
-        }
-        switch (_visualPreset)
-        {
-            case 0: // 隧道：同心方框向前推進，空心感
-                for (int i = 0; i < 18; i++)
-                {
-                    double t = ((i / 18.0) + _visualPhase * 0.12) % 1.0;
-                    double size = 20 + t * Math.Min(w, h) * (0.55 + level * 0.35);
-                    var rect = new Rectangle
-                    {
-                        Width = size, Height = size * 0.72,
-                        Stroke = BrushAt(i, 0.15 + t * 0.75),
-                        StrokeThickness = 1.6,
-                        Fill = Brushes.Transparent,
-                    };
-                    Canvas.SetLeft(rect, cx - size / 2);
-                    Canvas.SetTop(rect, cy - size * 0.36);
-                    VisualiserCanvas.Children.Add(rect);
-                }
-                break;
-            case 1: // 星塵
-                var rng = new Random(42);
-                for (int i = 0; i < 140; i++)
-                {
-                    double angle = rng.NextDouble() * Math.PI * 2;
-                    double dist = ((rng.NextDouble() + _visualPhase * 0.08) % 1.0)
-                        * Math.Min(w, h) * 0.55;
-                    double x = cx + Math.Cos(angle) * dist * 1.4;
-                    double y = cy + Math.Sin(angle) * dist;
-                    double s = 1 + dist / 90.0 + level * 2;
-                    var dot = new Ellipse
-                    {
-                        Width = s, Height = s,
-                        Fill = BrushAt(i, 0.35 + level * 0.6),
-                    };
-                    Canvas.SetLeft(dot, x);
-                    Canvas.SetTop(dot, y);
-                    VisualiserCanvas.Children.Add(dot);
-                }
-                break;
-            case 2: // 光環
-                for (int i = 0; i < 10; i++)
-                {
-                    double band = bands[Math.Min(bands.Length - 1, i * 3)];
-                    double size = 40 + i * 34 + band * 260 + level * 40;
-                    var ring = new Ellipse
-                    {
-                        Width = size, Height = size,
-                        Stroke = BrushAt(i, 0.75 - i * 0.06),
-                        StrokeThickness = 2,
-                        Fill = Brushes.Transparent,
-                    };
-                    Canvas.SetLeft(ring, cx - size / 2);
-                    Canvas.SetTop(ring, cy - size / 2);
-                    VisualiserCanvas.Children.Add(ring);
-                }
-                break;
-            case 3: // 波形
-                var wave = new Polyline
-                {
-                    Stroke = BrushAt(0, 0.95),
-                    StrokeThickness = 2,
-                };
-                for (int i = 0; i <= 96; i++)
-                {
-                    double x = w * i / 96.0;
-                    double band = bands[Math.Min(bands.Length - 1, i / 3)];
-                    double y = cy + Math.Sin(i * 0.32 + _visualPhase * 3)
-                        * (18 + band * 300 + level * 50);
-                    wave.Points.Add(new Point(x, y));
-                }
-                VisualiserCanvas.Children.Add(wave);
-                break;
-            case 4: // 螺旋
-                var spiral = new Polyline
-                {
-                    Stroke = BrushAt(1, 0.9),
-                    StrokeThickness = 1.8,
-                };
-                for (int i = 0; i <= 180; i++)
-                {
-                    double t = i / 180.0;
-                    double angle = t * Math.PI * 7 + _visualPhase * 1.6;
-                    double dist = t * Math.Min(w, h) * (0.42 + level * 0.18);
-                    spiral.Points.Add(new Point(
-                        cx + Math.Cos(angle) * dist * 1.35,
-                        cy + Math.Sin(angle) * dist));
-                }
-                VisualiserCanvas.Children.Add(spiral);
-                break;
-            default: // 頻譜
-                int bars = 32;
-                double barW = w / bars;
-                for (int i = 0; i < bars; i++)
-                {
-                    double band = Math.Clamp(bands[i] * 2.4, 0, 1);
-                    double barH = 6 + band * (h - 40);
-                    var bar = new Rectangle
-                    {
-                        Width = Math.Max(2, barW - 3), Height = barH,
-                        Fill = BrushAt(i / 8, 0.9),
-                    };
-                    Canvas.SetLeft(bar, i * barW + 1.5);
-                    Canvas.SetTop(bar, h - barH - 12);
-                    VisualiserCanvas.Children.Add(bar);
-                }
-                break;
-        }
-    }
+    private void DrawVisualiser() => DrawVisualiserFrame();
 }

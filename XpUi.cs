@@ -164,7 +164,15 @@ public partial class MainWindow
         // ui_V1 嘅 6px；大細唔變，要 Refresh 先更新到 clip 半徑。
         PanelCoverBorder.CornerRadius = new CornerRadius(3);
         RoundedCoverClip.Refresh(PanelCoverImage);
+        RefreshStaticCoverClips();
         SetPanelScope(NowPanel);
+        // 右欄深藍底：共用淡藍 Muted/Faint 同底色太接近，
+        // 歌詞／歌手／標籤字俾底色食咗。右欄專用加光近白，
+        // 亮起行改暖黃，同未亮起行同深藍底都分得開。
+        // 返 ui_V1 RestoreModernChrome 會清走成個 Resources。
+        NowPanel.Resources["MutedBrush"] = B("#EAF3FF");
+        NowPanel.Resources["FaintBrush"] = B("#C9DFF7");
+        NowPanel.Resources["AccentTextBrush"] = B("#FFD75E");
 
         // 底欄銀藍金屬＋綠色 LCD＋圓形金屬掣
         BottomBar.Background = Grad(("#F2F6FB", 0), ("#C3D2E3", 0.55), ("#9DB2C9", 1));
@@ -294,6 +302,7 @@ public partial class MainWindow
         // 大細唔變，要 Refresh 先更新到 clip 半徑。
         PanelCoverBorder.CornerRadius = new CornerRadius(6);
         RoundedCoverClip.Refresh(PanelCoverImage);
+        RefreshStaticCoverClips();
         BottomBar.SetResourceReference(Border.BackgroundProperty, "SideBrush");
         BottomBar.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
         NowPlayingArea.Background = NowPlayingHoverBrush;

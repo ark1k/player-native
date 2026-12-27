@@ -908,7 +908,10 @@ public partial class MainWindow
 
     private void LyricsButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_uiVersion == 2 && !_fullscreen)
+        // ui_V2 正在播放分頁：右欄面板係中央內容，撳歌詞掣
+        // 照舊去歌詞版面；音樂庫／設定分頁右欄係側欄，同
+        // ui_V1 一樣撳歌詞掣收起／展開，唔再跳去正在播放。
+        if (_uiVersion == 2 && !_fullscreen && _xpNowTab)
         {
             SetXpTab(true);
             SetXpPane("lyrics");

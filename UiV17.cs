@@ -196,7 +196,8 @@ public partial class MainWindow
             SetAlbumCoverSize(target);
             return;
         }
-        TimeSpan? start = null;
+        TimeSpan? lastFrame = null;
+        double elapsed = 0;
         EventHandler? handler = null;
         handler = (_, args) =>
         {
@@ -205,9 +206,14 @@ public partial class MainWindow
                 CompositionTarget.Rendering -= handler;
                 return;
             }
+            // 同欄寬動畫同一逐幀 dt 上限 33ms：幀遲到唔瞬移
+            // （收起欄後彈一下根源），封面同欄寬保持同步。
             var now = ((RenderingEventArgs)args).RenderingTime;
-            start ??= now;
-            double t = (now - start.Value).TotalMilliseconds / ms;
+            if (lastFrame.HasValue)
+                elapsed += Math.Min(
+                    (now - lastFrame.Value).TotalMilliseconds, 33);
+            lastFrame = now;
+            double t = elapsed / ms;
             if (t >= 1)
             {
                 CompositionTarget.Rendering -= handler;
@@ -697,6 +703,7 @@ public partial class MainWindow
         FsCoverPane.Visibility = pane == "cover" ? Visibility.Visible : Visibility.Collapsed;
         FsLyricsPane.Visibility = pane == "lyrics" ? Visibility.Visible : Visibility.Collapsed;
         FsQueuePane.Visibility = pane == "queue" ? Visibility.Visible : Visibility.Collapsed;
+        RefreshStaticCoverClips();
         void Mark(Button b, bool on)
         {
             if (on) b.SetResourceReference(Button.BackgroundProperty, "SelectedBrush");

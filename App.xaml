@@ -446,8 +446,8 @@
 
         <local:LongThumbViewportConverter x:Key="LongThumbViewport"/>
         <Style TargetType="ScrollBar">
-            <Setter Property="Width" Value="14"/>
-            <Setter Property="MinWidth" Value="14"/>
+            <Setter Property="Width" Value="17"/>
+            <Setter Property="MinWidth" Value="17"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Opacity" Value="0"/>
             <Setter Property="Template">
@@ -481,7 +481,7 @@
                                             <ControlTemplate TargetType="Thumb">
                                                 <Grid Background="Transparent">
                                                     <Border x:Name="ThumbBd" CornerRadius="4"
-                                                            Margin="4.5,2,4.5,2" Opacity="0.5"
+                                                            Margin="4.5,2,7.5,2" Opacity="0.5"
                                                             Background="{DynamicResource MutedBrush}"/>
                                                 </Grid>
                                                 <ControlTemplate.Triggers>
