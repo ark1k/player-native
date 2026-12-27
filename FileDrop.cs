@@ -433,7 +433,7 @@ public partial class MainWindow
     private static List<(ListBoxItem Item, double Top, double Height)>
         RealizedItems(ListBox list)
     {
-        var result = new List<(ListBoxItem, double, double)>();
+        var result = new List<(ListBoxItem Item, double Top, double Height)>();
         void Walk(DependencyObject node)
         {
             int count = VisualTreeHelper.GetChildrenCount(node);
