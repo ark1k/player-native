@@ -1350,7 +1350,7 @@
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,40,0">
-                            <Border Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left">
+                            <Border Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left"
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsLyricsCoverImage" Stretch="UniformToFill"
                                        RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
@@ -1457,7 +1457,7 @@
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,40,0">
-                            <Border Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left">
+                            <Border Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left"
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsQueueCoverImage" Stretch="UniformToFill"
                                        RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
