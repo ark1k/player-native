@@ -61,11 +61,11 @@ public sealed class AlbumBlock : INotifyPropertyChanged
 
     // 區塊定高（照模板計）：容器上下 padding 24＋左欄封面
     // CoverSize+8+專輯名一行約 18，或者右欄標題/歌手約 58＋
-    // 每首 39（38 行高＋1 分隔線），取大者。定高令虛擬化
+    // 每首 49（48 行高＋1 分隔線，歌名下加歌手名兩行），取大者。定高令虛擬化
     // 實現嗰陣唔使逐個量度、高度唔會因封面載入/文字而變，
     // 捲動 extent 修正同跳位少好多。
     public double BlockHeight =>
-        24 + Math.Max(_coverSize + 26, 58 + 39.0 * Tracks.Count);
+        24 + Math.Max(_coverSize + 26, 58 + 49.0 * Tracks.Count);
 
     // 側欄四格拼貼：頭 4 首封面，唔夠就重用填滿四格
     public List<Track> CollageTracks

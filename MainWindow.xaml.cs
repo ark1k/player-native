@@ -91,6 +91,20 @@ public sealed class Track : INotifyPropertyChanged
         string.IsNullOrWhiteSpace(Album) ? Artist : $"{Artist} · {Album}";
 
     public string DurationText => FormatTime(DurationSecs);
+
+    // 格式標籤（舊版清單右邊 FLAC 嗰個 box）：跟來源檔副檔名，
+    // CUE 分曲用 RealPath 計，顯示實際音訊格式。
+    public string FormatText
+    {
+        get
+        {
+            string ext = System.IO.Path.GetExtension(RealPath)
+                .TrimStart('.').ToUpperInvariant();
+            return ext;
+        }
+    }
+    public Visibility FormatVisibility =>
+        FormatText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public Visibility MissingVisibility => IsMissing ? Visibility.Visible : Visibility.Collapsed;
 
     private bool _isCurrent;

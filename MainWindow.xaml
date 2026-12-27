@@ -179,7 +179,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.34" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.35" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -474,13 +474,12 @@
             <Grid x:Name="ListHeader" DockPanel.Dock="Top" Margin="30,0,30,0" Height="28" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="34"/><ColumnDefinition Width="56"/><ColumnDefinition Width="2.2*"/>
-                    <ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="36"/>
+                    <ColumnDefinition Width="1.3*"/><ColumnDefinition Width="76"/><ColumnDefinition Width="36"/>
                     <ColumnDefinition Width="60"/>
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" Text="#" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
                 <TextBlock Grid.Column="2" Text="歌名" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
-                <TextBlock Grid.Column="3" Text="歌手" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
-                <TextBlock Grid.Column="4" Text="專輯" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
+                <TextBlock Grid.Column="3" Text="專輯" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FaintBrush}"/>
                 <TextBlock Grid.Column="6" Text="時長" FontSize="11" FontWeight="SemiBold" TextAlignment="Right" Foreground="{DynamicResource FaintBrush}"/>
             </Grid>
             <Border x:Name="ListHeaderLine" DockPanel.Dock="Top" Height="1" Background="{DynamicResource BorderBrush}" Visibility="Collapsed"/>
@@ -588,12 +587,12 @@
                                                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1"
                                                         MouseLeftButtonDown="AlbumTrack_MouseLeftButtonDown"
                                                         MouseRightButtonUp="TrackList_MouseRightButtonUp">
-                                                    <Grid Height="38">
+                                                    <Grid Height="48">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="4"/>
                                                             <ColumnDefinition Width="42"/>
                                                             <ColumnDefinition Width="*"/>
-                                                            <ColumnDefinition Width="190"/>
+                                                            <ColumnDefinition Width="76"/>
                                                             <ColumnDefinition Width="54"/>
                                                             <ColumnDefinition Width="38"/>
                                                         </Grid.ColumnDefinitions>
@@ -603,12 +602,19 @@
                                                                        Foreground="{DynamicResource FaintBrush}"/>
                                                             <local:PlayingBars x:Name="PlayMark" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,0,0" IsPlaying="{Binding IsPlayingNow}"/>
                                                         </Grid>
-                                                        <TextBlock x:Name="TitleText" Grid.Column="2" Text="{Binding Title}" FontSize="14"
-                                                                   VerticalAlignment="Center" Margin="0,0,14,0"
-                                                                   Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
-                                                        <TextBlock Grid.Column="3" Text="{Binding Artist}" FontSize="13"
-                                                                   VerticalAlignment="Center" Margin="0,0,14,0"
-                                                                   Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                                                        <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,14,0">
+                                                            <TextBlock x:Name="TitleText" Text="{Binding Title}" FontSize="14"
+                                                                       Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock Text="{Binding Artist}" FontSize="12.5" Margin="0,2,0,0"
+                                                                       Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
+                                                        <Border Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Left"
+                                                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                                                CornerRadius="6" Padding="7,2" Margin="0,0,10,0"
+                                                                Visibility="{Binding FormatVisibility}">
+                                                            <TextBlock Text="{Binding FormatText}" FontSize="11"
+                                                                       Foreground="{DynamicResource MutedBrush}"/>
+                                                        </Border>
                                                         <TextBlock Grid.Column="4" Text="{Binding DurationText}" FontSize="13"
                                                                    VerticalAlignment="Center" TextAlignment="Right"
                                                                    Foreground="{DynamicResource MutedBrush}"/>
@@ -680,7 +686,7 @@
                     <DataTemplate>
                         <Grid Height="54">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="34"/><ColumnDefinition Width="56"/><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="36"/><ColumnDefinition Width="60"/>
+                                <ColumnDefinition Width="34"/><ColumnDefinition Width="56"/><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="76"/><ColumnDefinition Width="36"/><ColumnDefinition Width="60"/>
                             </Grid.ColumnDefinitions>
                             <Grid Grid.Column="0" VerticalAlignment="Center">
                                 <TextBlock x:Name="IdxText" Text="{Binding IndexText}" FontSize="13" Foreground="{DynamicResource FaintBrush}"/>
@@ -711,9 +717,18 @@
                                     </Grid>
                                 </Button>
                             </Grid>
-                            <TextBlock x:Name="TitleText" Grid.Column="2" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,14,0" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Grid.Column="3" Text="{Binding Artist}" FontSize="14" VerticalAlignment="Center" Margin="0,0,14,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Grid.Column="4" Text="{Binding Album}" FontSize="14" VerticalAlignment="Center" Margin="0,0,14,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,14,0">
+                                <TextBlock x:Name="TitleText" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Artist}" FontSize="12.5" Margin="0,2,0,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                            <TextBlock Grid.Column="3" Text="{Binding Album}" FontSize="14" VerticalAlignment="Center" Margin="0,0,14,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                            <Border Grid.Column="4" VerticalAlignment="Center" HorizontalAlignment="Left"
+                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                CornerRadius="6" Padding="7,2" Margin="0,0,10,0"
+                                Visibility="{Binding FormatVisibility}">
+                                <TextBlock Text="{Binding FormatText}" FontSize="11"
+                                       Foreground="{DynamicResource MutedBrush}"/>
+                            </Border>
                             <Button Grid.Column="5" x:Name="RowHeart" Width="32" Height="32" VerticalAlignment="Center" HorizontalAlignment="Center" Click="RowHeartButton_Click"><Path x:Name="RowHeartPath" Data="M12 20C7 16.5 3.5 13.2 3.5 9.6C3.5 6.8 5.6 4.6 8.2 4.6C9.8 4.6 11.2 5.4 12 6.8C12.8 5.4 14.2 4.6 15.8 4.6C18.4 4.6 20.5 6.8 20.5 9.6C20.5 13.2 17 16.5 12 20Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="17" Height="17" Stretch="Uniform"/></Button>
                             <StackPanel Grid.Column="6" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <TextBlock Text="檔案不存在" FontSize="11" Foreground="#C85A32" Margin="0,0,8,0" Visibility="{Binding MissingVisibility}"/>
