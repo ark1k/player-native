@@ -30,8 +30,11 @@ public partial class MainWindow
     private Point _albumGhostShown;
     private bool _albumGhostInit;
     private double _albumLineShown = double.NaN;
-    private readonly Dictionary<ListBoxItem, double> _albumShifted = new();
-    private ListBoxItem? _albumDragHidden;
+    // 容器回收安全：記低容器而家代表邊張專輯，回收去第二張
+    // 即刻重套，唔好殘留舊讓位/隱形跟去新區塊（亂跳重疊根源之一）。
+    private readonly Dictionary<ListBoxItem, (AlbumBlock Block, double Shift)>
+        _albumShifted = new();
+    private readonly Dictionary<AlbumBlock, double> _albumDragHeights = new();
     private bool _albumDragHooksAttached;
 
     private static AlbumBlock? FindAlbumBlock(DependencyObject? src)
@@ -76,8 +79,7 @@ public partial class MainWindow
             BeginAlbumDrag(pos);
         }
         _albumDragPos = pos;
-        UpdateAlbumDragTarget(pos);
-        ApplyAlbumDragShifts(animate: true);
+        ApplyAlbumDragShifts(animate: UpdateAlbumDragTarget(pos));
     }
 
     private void AlbumList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -89,10 +91,33 @@ public partial class MainWindow
     private double AlbumBlockHeight(AlbumBlock b)
     {
         var c = AlbumList.ItemContainerGenerator.ContainerFromItem(b) as ListBoxItem;
-        if (c != null && c.ActualHeight > 0) return c.ActualHeight;
-        // 未實現區塊估高：左封面欄約 190、右標題+曲目 38/首，取大者+邊距
-        return Math.Max(196, 76 + b.Tracks.Count * 39) + 24;
+        if (c != null && c.ActualHeight > 0)
+        {
+            _albumDragHeights[b] = c.ActualHeight;
+            return c.ActualHeight;
+        }
+        if (_albumDragHeights.TryGetValue(b, out double cached)) return cached;
+        // 未實現區塊估高（照模板實量校準）：上下 padding 24 +
+        // 左欄封面150+8+專輯名約17=175 / 右欄標題區約56+曲目39/首
+        // 取大者。舊估法細專輯每張高估約20px，累計幾百張差幾千px，
+        // 係落點偏移太大主因；估高只作後備，落點以實際容器位置為準。
+        return 24 + Math.Max(175, 56 + b.Tracks.Count * 39);
     }
+
+    private double IntendedAlbumShift(int restIndex)
+    {
+        int original = _albumBlocks.IndexOf(_albumDragRest[restIndex]);
+        double shift = 0;
+        if (original > _albumDragFrom) shift -= _albumDragH;
+        if (restIndex >= _albumDragInsert) shift += _albumDragH;
+        return shift;
+    }
+
+    // 區塊未移位嘅版面頂邊（相對 AlbumList）：TranslatePoint 含
+    // RenderTransform，減返目前 transform 先係真版面位置。
+    private static double AlbumLayoutTop(ListBoxItem item, ListBox list)
+        => item.TranslatePoint(new Point(0, 0), list).Y
+            - (item.RenderTransform is TranslateTransform tt ? tt.Y : 0);
 
     private void BeginAlbumDrag(Point pos)
     {
@@ -103,6 +128,8 @@ public partial class MainWindow
         _albumDragInsert = Math.Clamp(_albumDragFrom, 0, _albumDragRest.Count);
         _albumDragH = AlbumBlockHeight(block);
         _albumDragPos = pos;
+        _albumDragHeights.Clear();
+        _albumShifted.Clear();
         _albumGhostInit = false;
         _albumLineShown = double.NaN;
         var container = AlbumList.ItemContainerGenerator
@@ -112,11 +139,6 @@ public partial class MainWindow
         _albumDragGrab = new Point(
             Math.Clamp(pos.X - 30, 0, Math.Max(0, AlbumList.ActualWidth - 60)),
             Math.Clamp(pos.Y - top, 0, 55));
-        if (container != null)
-        {
-            _albumDragHidden = container;
-            container.Opacity = 0;
-        }
         var layer = AdornerLayer.GetAdornerLayer(AlbumList);
         if (layer != null)
         {
@@ -162,35 +184,93 @@ public partial class MainWindow
             (_, _) => AlbumDragTimer_Tick(), Dispatcher);
         _albumDragTimer.Start();
         UpdateAlbumDragTarget(pos);
-        ApplyAlbumDragShifts(animate: true);
+        ApplyAlbumDragShifts(animate: false);
     }
 
-    // 指標 -> 空位序號（抽走被拖專輯後）：逐個 rest 區塊中點判斷，
-    // 高度用實際容器/估高累計，捲動後都對位。
-    private void UpdateAlbumDragTarget(Point pos)
+    // 指標 -> 空位序號：以已實現容器嘅實際位置判斷，唔用
+    // VerticalOffset+估高累計（虛擬化 offset 同估高累計差幾千px，
+    // 落點同指標完全對唔上）。空位範圍係死區，免來回震盪；
+    // 指標超出已實現範圍就夾喺範圍邊，邊緣捲動實現新區塊後再更新。
+    private bool UpdateAlbumDragTarget(Point pos)
     {
-        var sv = FindScrollViewer(AlbumList);
-        double y = pos.Y + (sv?.VerticalOffset ?? 0);
-        double acc = 0;
-        int insert = _albumDragRest.Count;
+        int old = _albumDragInsert;
+        double gapTop = AlbumGapTopY();
+        if (!double.IsNaN(gapTop) && pos.Y >= gapTop
+            && pos.Y <= gapTop + _albumDragH)
+            return false;
+        var gen = AlbumList.ItemContainerGenerator;
+        int firstRealized = int.MaxValue, lastRealized = -1;
+        int insert = -1;
         for (int i = 0; i < _albumDragRest.Count; i++)
         {
-            double h = AlbumBlockHeight(_albumDragRest[i]);
-            // 空位本身佔 _albumDragH：指標喺空位範圍保持，免震盪
-            double slotTop = acc + (i >= _albumDragInsert ? _albumDragH : 0);
-            if (y < slotTop + h / 2) { insert = i; break; }
-            acc += h;
+            if (gen.ContainerFromItem(_albumDragRest[i]) is not ListBoxItem item
+                || item.DataContext != _albumDragRest[i] || !item.IsLoaded)
+                continue;
+            firstRealized = Math.Min(firstRealized, i);
+            lastRealized = i;
+            if (insert >= 0) continue;
+            double visualTop = AlbumLayoutTop(item, AlbumList)
+                + IntendedAlbumShift(i);
+            if (pos.Y < visualTop + AlbumBlockHeight(_albumDragRest[i]) / 2)
+                insert = i;
         }
-        _albumDragInsert = Math.Clamp(insert, 0, _albumDragRest.Count);
+        if (lastRealized < 0) return false;
+        if (insert < 0) insert = lastRealized + 1;
+        insert = Math.Clamp(insert, firstRealized, _albumDragRest.Count);
+        // 未捲到頭/尾唔好跳去最頭/最尾：夾喺已實現範圍，
+        // 邊緣捲動後 timer 會再更新。
+        if (firstRealized > 0) insert = Math.Max(insert, firstRealized);
+        if (lastRealized < _albumDragRest.Count - 1)
+            insert = Math.Min(insert, lastRealized + 1);
+        _albumDragInsert = insert;
+        return insert != old;
     }
 
-    private double AlbumDragLineY()
+    // 空位頂邊（視覺座標）：目標區塊實際位置推算，唔加任意偏移。
+    private double AlbumGapTopY()
     {
-        var sv = FindScrollViewer(AlbumList);
-        double acc = 0;
-        for (int i = 0; i < _albumDragInsert && i < _albumDragRest.Count; i++)
-            acc += AlbumBlockHeight(_albumDragRest[i]);
-        return acc - (sv?.VerticalOffset ?? 0) + 6;
+        var gen = AlbumList.ItemContainerGenerator;
+        if (_albumDragInsert < _albumDragRest.Count
+            && gen.ContainerFromItem(_albumDragRest[_albumDragInsert])
+                is ListBoxItem item
+            && item.DataContext == _albumDragRest[_albumDragInsert]
+            && item.IsLoaded)
+        {
+            return AlbumLayoutTop(item, AlbumList)
+                + IntendedAlbumShift(_albumDragInsert) - _albumDragH;
+        }
+        if (_albumDragInsert >= _albumDragRest.Count
+            && _albumDragRest.Count > 0)
+        {
+            var last = _albumDragRest[^1];
+            if (gen.ContainerFromItem(last) is ListBoxItem li
+                && li.DataContext == last && li.IsLoaded)
+                return AlbumLayoutTop(li, AlbumList)
+                    + IntendedAlbumShift(_albumDragRest.Count - 1)
+                    + AlbumBlockHeight(last);
+        }
+        // 目標未實現：由最近已實現區塊加校準估高推算（後備）
+        for (int i = Math.Min(_albumDragInsert, _albumDragRest.Count - 1);
+             i >= 0; i--)
+        {
+            if (gen.ContainerFromItem(_albumDragRest[i]) is ListBoxItem near
+                && near.DataContext == _albumDragRest[i] && near.IsLoaded)
+            {
+                double y = AlbumLayoutTop(near, AlbumList)
+                    + IntendedAlbumShift(i);
+                if (i < _albumDragInsert)
+                {
+                    y += AlbumBlockHeight(_albumDragRest[i]);
+                    for (int j = i + 1; j < _albumDragInsert; j++)
+                        y += AlbumBlockHeight(_albumDragRest[j]);
+                    return y;
+                }
+                for (int j = _albumDragInsert; j < i; j++)
+                    y -= AlbumBlockHeight(_albumDragRest[j]);
+                return y - _albumDragH;
+            }
+        }
+        return double.NaN;
     }
 
     private void ApplyAlbumDragShifts(bool animate)
@@ -198,21 +278,25 @@ public partial class MainWindow
         var gen = AlbumList.ItemContainerGenerator;
         for (int i = 0; i < _albumDragRest.Count; i++)
         {
-            if (gen.ContainerFromItem(_albumDragRest[i]) is not ListBoxItem item)
+            var block = _albumDragRest[i];
+            if (gen.ContainerFromItem(block) is not ListBoxItem item
+                || item.DataContext != block || !item.IsLoaded)
                 continue;
-            int original = _albumBlocks.IndexOf(_albumDragRest[i]);
-            double shift = 0;
-            if (original > _albumDragFrom) shift -= _albumDragH;
-            if (i >= _albumDragInsert) shift += _albumDragH;
-            if (_albumShifted.TryGetValue(item, out double cur)
-                && Math.Abs(cur - shift) < 0.5) continue;
-            _albumShifted[item] = shift;
+            item.Opacity = 1; // 回收容器唔好殘留被拖區塊嘅隱形
+            double shift = IntendedAlbumShift(i);
+            bool continuing = _albumShifted.TryGetValue(item, out var cur)
+                && cur.Block == block;
+            if (continuing && Math.Abs(cur.Shift - shift) < 0.5) continue;
+            _albumShifted[item] = (block, shift);
             if (item.RenderTransform is not TranslateTransform tt)
             {
                 tt = new TranslateTransform();
                 item.RenderTransform = tt;
             }
-            if (animate && AnimationsEnabled && Math.Abs(tt.Y - shift) > 0.5)
+            // 新實現/回收容器即時落位，唔由錯位置滑過嚟造成重疊；
+            // 只有原本已正確讓位嘅區塊先動畫去新空位。
+            if (animate && continuing && AnimationsEnabled
+                && Math.Abs(tt.Y - shift) > 0.5)
             {
                 tt.BeginAnimation(TranslateTransform.YProperty,
                     new DoubleAnimation(shift,
@@ -228,6 +312,27 @@ public partial class MainWindow
                 tt.Y = shift;
             }
         }
+        // 被拖區塊隱藏（每次重套，回收後新容器都要隱藏）
+        if (_albumDragBlock != null
+            && gen.ContainerFromItem(_albumDragBlock) is ListBoxItem hidden
+            && hidden.DataContext == _albumDragBlock && hidden.IsLoaded)
+        {
+            hidden.Opacity = 0;
+            _albumShifted.Remove(hidden);
+        }
+        // 清走已回收去其他內容嘅舊容器殘留
+        foreach (var item in _albumShifted.Keys.ToList())
+        {
+            if (item.DataContext is not AlbumBlock b
+                || _albumShifted[item].Block != b)
+            {
+                if (item.RenderTransform is TranslateTransform tt)
+                    tt.BeginAnimation(TranslateTransform.YProperty, null);
+                item.RenderTransform = null;
+                item.Opacity = 1;
+                _albumShifted.Remove(item);
+            }
+        }
     }
 
     private void AlbumDragTimer_Tick()
@@ -235,6 +340,7 @@ public partial class MainWindow
         if (!_albumDragging || _albumDragAdorner == null)
         { _albumDragTimer?.Stop(); return; }
         var sv = FindScrollViewer(AlbumList);
+        bool scrolled = false;
         if (sv != null && sv.ScrollableHeight > 0)
         {
             double dy = 0;
@@ -245,16 +351,20 @@ public partial class MainWindow
                     (_albumDragPos.Y - (AlbumList.ActualHeight - 56)) / 4, 2, 14);
             if (dy != 0)
             {
+                scrolled = true;
                 sv.ScrollToVerticalOffset(Math.Clamp(
                     sv.VerticalOffset + dy, 0, sv.ScrollableHeight));
-                UpdateAlbumDragTarget(_albumDragPos);
-                ApplyAlbumDragShifts(animate: false);
             }
         }
-        double lineTarget = AlbumDragLineY();
-        _albumLineShown = double.IsNaN(_albumLineShown)
+        // 每幀更新：捲動後容器回收/新實現係非同步，淨靠滑鼠移動
+        // 會留低未讓位/殘留讓位嘅區塊重疊亂跳。
+        ApplyAlbumDragShifts(animate: UpdateAlbumDragTarget(_albumDragPos));
+        double lineTarget = AlbumGapTopY();
+        if (double.IsNaN(lineTarget)) lineTarget = _albumLineShown;
+        // 捲動時插入線跟內容一齊郁，唔好平滑追趕造成偏移
+        _albumLineShown = double.IsNaN(_albumLineShown) || scrolled
             ? lineTarget
-            : _albumLineShown + (lineTarget - _albumLineShown) * 0.35;
+            : _albumLineShown + (lineTarget - _albumLineShown) * 0.5;
         double gw = _albumDragAdorner.GhostWidth;
         var ghostTarget = new Point(
             Math.Clamp(_albumDragPos.X - _albumDragGrab.X,
@@ -291,10 +401,20 @@ public partial class MainWindow
             if (item.RenderTransform is TranslateTransform tt)
                 tt.BeginAnimation(TranslateTransform.YProperty, null);
             item.RenderTransform = null;
+            item.Opacity = 1;
         }
         _albumShifted.Clear();
-        if (_albumDragHidden != null) _albumDragHidden.Opacity = 1;
-        _albumDragHidden = null;
+        _albumDragHeights.Clear();
+        // 被拖區塊容器可能已回收/換咗，逐個已實現容器還原
+        var gen = AlbumList.ItemContainerGenerator;
+        foreach (var b in _albumBlocks)
+            if (gen.ContainerFromItem(b) is ListBoxItem item)
+            {
+                if (item.RenderTransform is TranslateTransform tt)
+                    tt.BeginAnimation(TranslateTransform.YProperty, null);
+                item.RenderTransform = null;
+                item.Opacity = 1;
+            }
         if (!drop || block == null || insert == _albumDragFrom) return;
 
         // 專輯段落插入 rest 專輯邊界：以 rest 目標專輯第一首為錨

@@ -131,7 +131,7 @@ public partial class App : Application
             "appIcon", "customIcon", "iconPath", "accentColor",
             "winWidth", "winHeight", "winLeft", "winTop", "winState",
             "uiVersionV16", "uiVersion", "animations", "animSpeed",
-            "frostedGlass", "animatedBg", "theme", "uiFont",
+            "frostedGlass", "animatedBg", "animatedBgSpeed", "theme", "uiFont",
             "searchCentered", "sidebarCollapsed", "rightPanel",
             "mainView", "lyricsVisible", "spectrum", "coverRotate",
             "accentFromCover", "accentFromCoverXp");

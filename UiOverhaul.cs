@@ -24,6 +24,7 @@ public partial class MainWindow
     private Ellipse? _bgGlowA;
     private Ellipse? _bgGlowB;
     private Storyboard? _bgDriftStoryboard;
+    private bool _bgDriftRunning;
     private bool _scrollbarMotionHooked;
 
     // ---------- 左欄行（統一格線） ----------
@@ -228,6 +229,7 @@ public partial class MainWindow
         if (!show)
         {
             _bgDriftStoryboard?.Stop(this);
+            _bgDriftRunning = false;
             if (_overhaulBgLayer != null)
                 _overhaulBgLayer.Visibility = Visibility.Collapsed;
             // 自訂背景／ui_V2：側欄底色交返原本邏輯
@@ -352,6 +354,17 @@ public partial class MainWindow
         glow.Fill = brush;
     }
 
+    // 動態背景速度滑桿／animSpeed 拖緊即時套用：只改兩邊
+    // storyboard 嘅 SpeedRatio（漸變光暈＋自訂背景圖片），
+    // 唔重砌背景層、唔重新 Begin，漂移位置唔跳返起點。
+    internal void ApplyAnimatedBackgroundSpeedLive()
+    {
+        if (_bgDriftStoryboard != null && _bgDriftRunning)
+            _bgDriftStoryboard.SpeedRatio =
+                Motion.AnimatedBackgroundEffectiveSpeed;
+        Appearance.ApplyAnimatedBackgroundSpeed();
+    }
+
     private void StartOrStopBgDrift()
     {
         bool animated = AppSettings.Get("animatedBg") != "0"
@@ -359,6 +372,7 @@ public partial class MainWindow
         if (!animated || _bgGlowA == null || _bgGlowB == null)
         {
             _bgDriftStoryboard?.Stop(this);
+            _bgDriftRunning = false;
             return;
         }
         if (_bgDriftStoryboard == null)
@@ -369,10 +383,16 @@ public partial class MainWindow
             AddDrift(_bgDriftStoryboard, _bgGlowB,
                 dx: -30, dy: -20, scale: 1.08, seconds: 32);
         }
-        // storyboard 快取重用：animSpeed 改咗靠 SpeedRatio 即時跟，
-        // 唔使重砌（舊版改速度對漂移完全冇反應）。
-        _bgDriftStoryboard.SpeedRatio = Motion.Speed;
-        _bgDriftStoryboard.Begin(this, isControllable: true);
+        // storyboard 快取重用：速度改咗靠 SpeedRatio 即時跟，
+        // 唔使重砌。已經行緊就唔好再 Begin——重新 Begin 會將
+        // 漂移跳返起點（每次套用外觀都跳一次）。
+        _bgDriftStoryboard.SpeedRatio =
+            Motion.AnimatedBackgroundEffectiveSpeed;
+        if (!_bgDriftRunning)
+        {
+            _bgDriftStoryboard.Begin(this, isControllable: true);
+            _bgDriftRunning = true;
+        }
     }
 
     private static void AddDrift(Storyboard sb, Ellipse glow,
@@ -408,8 +428,14 @@ public partial class MainWindow
         _scrollbarMotionHooked = true;
         foreach (var list in new FrameworkElement[]
                  { TrackList, AlbumList, QueueList, FsQueueList })
+        {
+            // 已經 Loaded 先至嚟掛，Loaded 唔會再觸發，
+            // 唔即刻掛就會成個清單冇捲軸 motion 同步。
+            if (list.IsLoaded)
+                HookScrollViewerMotion(FindScrollViewer(list));
             list.Loaded += (_, _) => HookScrollViewerMotion(
                 FindScrollViewer(list));
+        }
         HookScrollViewerMotion(SettingsScrollViewer);
         HookScrollViewerMotion(PlaylistScrollViewer);
     }
@@ -447,12 +473,121 @@ public partial class MainWindow
                 || Math.Abs(e.HorizontalChange) > 0.01)
                 Show();
         };
-        viewer.MouseEnter += (_, _) => Show();
+        viewer.MouseEnter += (_, _) =>
+        {
+            Show();
+            // 入返清單先校正 thumb 粗幼：之前拖放喺捲軸外放手、
+            // 切換檢視嗰陣滑鼠已經喺度，XAML Enter/Exit 動畫
+            // HoldEnd 殘留會令 thumb 卡住粗/幼，下次懸停就
+            // 睇唔到由幼至粗。每次入嚟按實際狀態同步一次。
+            SyncScrollBarThumb(viewer);
+        };
         viewer.MouseLeave += (_, _) =>
         {
             lastShowMs = Environment.TickCount64;
             if (!fadeTimer.IsEnabled) fadeTimer.Start();
         };
+        // 模板未套用嗰陣搵唔到 ScrollBar，Loaded/重新顯示再試；
+        // 顯示返嗰刻滑鼠可能已經喺捲軸上面（冇 MouseEnter），
+        // 同步一次先保證懸停狀態同粗幼對得上。
+        viewer.Loaded += (_, _) => HookScrollBarThumb(viewer);
+        viewer.IsVisibleChanged += (_, _) =>
+        {
+            if (viewer.IsVisible)
+                viewer.Dispatcher.BeginInvoke(
+                    DispatcherPriority.Background,
+                    () => SyncScrollBarThumb(viewer));
+        };
+        HookScrollBarThumb(viewer);
+    }
+
+    // thumb 由幼至粗唔淨靠 XAML trigger Enter/Exit：嗰啲
+    // Storyboard 預設 HoldEnd，拖動中移出捲軸再放手，Exit
+    // 動畫會將 thumb 停喺粗嗰邊；切換檢視/模板重套嗰陣
+    // 滑鼠已經懸停，Enter 又未必再觸發。結果有時懸停冇
+    // motion 睇。呢度喺滑鼠入/出捲軸、拖動開始/放手、
+    // 載入/重新顯示嗰陣，按 IsMouseOver/IsDragging 實際
+    // 狀態由目前粗幼平滑同步去目標值，唔跳唔震。
+    private void HookScrollBarThumb(ScrollViewer viewer)
+    {
+        var bar = FindVerticalScrollBar(viewer);
+        if (bar == null) return;
+        if (bar.Tag as string != "sbThumbMotion")
+        {
+            bar.Tag = "sbThumbMotion";
+            bar.MouseEnter += (_, _) => SyncScrollBarThumb(viewer);
+            bar.MouseLeave += (_, _) => SyncScrollBarThumb(viewer);
+            bar.Loaded += (_, _) => SyncScrollBarThumb(viewer);
+        }
+        SyncScrollBarThumb(viewer);
+    }
+
+    private void SyncScrollBarThumb(ScrollViewer viewer)
+    {
+        var bar = FindVerticalScrollBar(viewer);
+        if (bar?.Template?.FindName("PART_Track", bar)
+                is not Track track
+            || track.Thumb is not Thumb thumb
+            || thumb.Template?.FindName("ThumbBd", thumb)
+                is not Border thumbBd)
+            return;
+        if (thumb.Tag as string != "sbThumbMotion")
+        {
+            thumb.Tag = "sbThumbMotion";
+            thumb.DragStarted += (_, _) =>
+                SyncScrollBarThumb(viewer);
+            // 放手嗰刻 XAML IsDragging Exit 動畫會照去返
+            // 懸停粗幼，唔理滑鼠係咪已經離開捲軸；等佢
+            // 開始咗先再同步，code 動畫先至係最後嗰個，
+            // 喺捲軸外放手就會平滑變返幼，唔卡粗。
+            thumb.DragCompleted += (_, _) =>
+                viewer.Dispatcher.BeginInvoke(
+                    DispatcherPriority.Background,
+                    () => SyncScrollBarThumb(viewer));
+        }
+        double side = thumb.IsDragging ? 1
+            : bar.IsMouseOver ? 1.5 : 4.5;
+        double opacity = thumb.IsDragging ? 0.95
+            : bar.IsMouseOver ? 0.85 : 0.5;
+        var targetMargin = new Thickness(side, 2, side, 2);
+        var fromMargin = thumbBd.Margin;
+        double fromOpacity = thumbBd.Opacity;
+        // 先寫底值再行 FillBehavior.Stop 動畫：播完停喺
+        // 底值，唔留 HoldEnd 殘留俾下次狀態判斷。
+        thumbBd.Margin = targetMargin;
+        thumbBd.Opacity = opacity;
+        if (!Motion.Enabled)
+        {
+            thumbBd.BeginAnimation(
+                FrameworkElement.MarginProperty, null);
+            thumbBd.BeginAnimation(
+                UIElement.OpacityProperty, null);
+            return;
+        }
+        if (Math.Abs(fromMargin.Left - side) > 0.01)
+        {
+            var anim = new ThicknessAnimation(fromMargin,
+                targetMargin, Motion.Duration(220))
+            {
+                FillBehavior = FillBehavior.Stop,
+                EasingFunction = new CubicEase
+                    { EasingMode = EasingMode.EaseOut },
+            };
+            thumbBd.BeginAnimation(
+                FrameworkElement.MarginProperty, anim);
+        }
+        if (Math.Abs(fromOpacity - opacity) > 0.01)
+        {
+            var anim = new DoubleAnimation(fromOpacity, opacity,
+                Motion.Duration(180))
+            {
+                FillBehavior = FillBehavior.Stop,
+                EasingFunction = new CubicEase
+                    { EasingMode = EasingMode.EaseOut },
+            };
+            thumbBd.BeginAnimation(
+                UIElement.OpacityProperty, anim);
+        }
     }
 
     private static void AnimateScrollBarOpacity(

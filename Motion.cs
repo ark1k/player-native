@@ -16,6 +16,16 @@ public static class Motion
     public static double Speed =>
         Math.Clamp(AppSettings.GetDouble("animSpeed", 1.0), 0.5, 2.0);
 
+    // 動態背景專屬速度（外觀設定滑桿，0.25–3.0，預設 1.0）。
+    // 同 animSpeed 相乘做實際漂移速度：預設 1.0 即保持加滑桿之前
+    // 嘅速度，唔會更新完背景突然變快/變慢；用戶拉滑桿即時改
+    // Storyboard SpeedRatio，唔重砌背景層、唔跳返起點。
+    public static double AnimatedBackgroundSpeed =>
+        Math.Clamp(AppSettings.GetDouble("animatedBgSpeed", 1.0), 0.25, 3.0);
+
+    public static double AnimatedBackgroundEffectiveSpeed =>
+        Speed * AnimatedBackgroundSpeed;
+
     // 實際時長：熄咗 = 0（即時完成），開住 = 原時長 / 倍率。
     public static double DurationMs(double baseMs)
         => Enabled ? baseMs / Speed : 0;

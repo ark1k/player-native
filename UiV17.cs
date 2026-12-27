@@ -19,7 +19,20 @@ namespace MusicPlayerNative;
 public sealed class AlbumBlock : INotifyPropertyChanged
 {
     public string Album { get; init; } = "";
-    public string Artist { get; init; } = "";
+    private string _artist = "";
+    public string Artist
+    {
+        get => _artist;
+        set
+        {
+            if (_artist == value) return;
+            _artist = value;
+            PropertyChanged?.Invoke(this,
+                new PropertyChangedEventArgs(nameof(Artist)));
+            PropertyChanged?.Invoke(this,
+                new PropertyChangedEventArgs(nameof(MetaText)));
+        }
+    }
     public List<Track> Tracks { get; init; } = new();
     public Track FirstTrack => Tracks[0];
 
@@ -314,9 +327,13 @@ public partial class MainWindow
                 ? (string.IsNullOrWhiteSpace(t.Artist) ? "未知歌手" : t.Artist)
                 : (string.IsNullOrWhiteSpace(t.Album) ? "未知專輯" : t.Album);
             string artist = _artistView ? "" : t.Artist;
+            // 同名專輯唔分歌手拆組（合輯唔同歌手同一張專輯）；
+            // 未知專輯先按歌手分，免全部未知歌併成一大組。
             string key = _artistView
                 ? "artist\n" + album.ToLowerInvariant()
-                : artist.ToLowerInvariant() + "\n" + NormalizeAlbum(album);
+                : string.IsNullOrWhiteSpace(t.Album)
+                    ? "unknown\n" + artist.ToLowerInvariant()
+                    : "album\n" + NormalizeAlbum(album);
             if (!byKey.TryGetValue(key, out var block))
             {
                 block = new AlbumBlock
@@ -329,6 +346,11 @@ public partial class MainWindow
                 blocks.Add(block);
             }
             t.AlbumIndexText = (block.Tracks.Count + 1).ToString("00");
+            if (!_artistView && block.Tracks.Count > 0
+                && !string.Equals(block.Artist, t.Artist,
+                    StringComparison.OrdinalIgnoreCase)
+                && block.Artist != "多位歌手")
+                block.Artist = "多位歌手";
             block.Tracks.Add(t);
         }
         _albumBlocks = blocks;
@@ -345,13 +367,19 @@ public partial class MainWindow
         foreach (var t in _all)
         {
             if (string.IsNullOrWhiteSpace(t.Album)) continue;
-            string key = t.Artist.ToLowerInvariant() + "\n" + NormalizeAlbum(t.Album);
+            // 側欄同主區一致：同名專輯唔分歌手拆組
+            string key = "album\n" + NormalizeAlbum(t.Album);
             if (!byKey.TryGetValue(key, out var block))
             {
                 block = new AlbumBlock { Album = t.Album, Artist = t.Artist, Key = key };
                 byKey[key] = block;
                 blocks.Add(block);
             }
+            if (block.Tracks.Count > 0
+                && !string.Equals(block.Artist, t.Artist,
+                    StringComparison.OrdinalIgnoreCase)
+                && block.Artist != "多位歌手")
+                block.Artist = "多位歌手";
             block.Tracks.Add(t);
         }
         _sidebarAlbums = blocks;
@@ -462,13 +490,46 @@ public partial class MainWindow
         e.Handled = true;
     }
 
+    // 專輯分組行多選：之前寫死 SelectedItem=t，Ctrl/Shift 點揀
+    // 都淨係一首。選取集合共用 TrackList.SelectedItems（清單檢視
+    // 同右鍵選單同一批），底色靠 Track.IsMultiSelected 顯示。
     private void AlbumTrack_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is Track t)
+        if (sender is not FrameworkElement fe || fe.DataContext is not Track t)
+            return;
+        if (FindAncestorButton(e.OriginalSource as DependencyObject) != null)
+            return; // 心心掣唔改選取
+        var mods = Keyboard.Modifiers;
+        bool ctrl = (mods & ModifierKeys.Control) != 0;
+        bool shift = (mods & ModifierKeys.Shift) != 0;
+        if (shift && _selectionAnchor != null
+            && _visible.Contains(_selectionAnchor) && _visible.Contains(t))
         {
-            TrackList.SelectedItem = t;
-            if (e.ClickCount >= 2) PlayFromVisible(t);
+            int a = _visible.IndexOf(_selectionAnchor);
+            int b = _visible.IndexOf(t);
+            var range = _visible.Skip(Math.Min(a, b))
+                .Take(Math.Abs(a - b) + 1).ToList();
+            if (!ctrl) TrackList.SelectedItems.Clear();
+            foreach (var r in range)
+                if (!TrackList.SelectedItems.Contains(r))
+                    TrackList.SelectedItems.Add(r);
         }
+        else if (ctrl && e.ClickCount == 1)
+        {
+            if (TrackList.SelectedItems.Contains(t))
+                TrackList.SelectedItems.Remove(t);
+            else
+                TrackList.SelectedItems.Add(t);
+            _selectionAnchor = t;
+        }
+        else if (e.ClickCount == 1)
+        {
+            TrackList.SelectedItems.Clear();
+            TrackList.SelectedItem = t;
+            _selectionAnchor = t;
+        }
+        SyncMultiSelectedVisual();
+        if (e.ClickCount >= 2 && !ctrl && !shift) PlayFromVisible(t);
     }
 
     // ---------- 格式標籤（右面板） ----------

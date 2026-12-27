@@ -1544,13 +1544,16 @@ public partial class MainWindow
             Title = "自訂背景圖片", Filter = "圖片|*.jpg;*.jpeg;*.png;*.webp;*.bmp",
         };
         if (dlg.ShowDialog() != true) return;
+        // 只保存原檔完整路徑，直接讀取原檔；不複製圖片、不建立
+        // 磁碟快取。換圖先釋放上一張記憶體解碼結果。
+        Appearance.ClearBackgroundImageCache();
         AppSettings.Set("bgMode", "image");
-        AppSettings.Set("bgImage", dlg.FileName);
+        AppSettings.Set("bgImage", Path.GetFullPath(dlg.FileName));
         ApplyAppearanceSettings(); // 揀完即生效，唔等 watcher 去抖
         StatusText.Text = _uiVersion == 2
-            ? "自訂背景已儲存（ui_V2 不顯示，返回 ui_V1 才會顯示）"
+            ? "自訂背景已儲存原檔位置（ui_V2 不顯示，返回 ui_V1 才會顯示）"
             : Appearance.LastError.Length > 0
-                ? Appearance.LastError : "自訂背景已套用";
+                ? Appearance.LastError : "自訂背景已套用（直接讀取原檔）";
     }
 
     private void PickAppIcon()
@@ -1770,9 +1773,17 @@ public partial class MainWindow
         if (key == "uiScale") ApplyUiScale();
         if (key is "animations" or "animSpeed")
             Motion.ApplyToResources();
+        // 動態背景速度（同 animSpeed 乘埋）拖緊即時改 SpeedRatio，
+        // 唔等去抖、唔重砌背景層，漂移唔跳返起點。
+        if (key is "animatedBgSpeed" or "animSpeed")
+            ApplyAnimatedBackgroundSpeedLive();
         switch (key)
         {
             case "bgImage":
+                // 路徑有變就釋放上一張記憶體解碼結果；磁碟上從來
+                // 冇副本要清，設定只記原檔位置。
+                if (string.IsNullOrWhiteSpace(AppSettings.Get("bgImage")))
+                    Appearance.ClearBackgroundImageCache();
                 // 揀圖/清除即同步模式：清除後有純色就用純色，冇就跟主題。
                 if (string.IsNullOrWhiteSpace(AppSettings.Get("bgImage")))
                     AppSettings.Set("bgMode",
@@ -1877,11 +1888,14 @@ public partial class MainWindow
                     _pendingRandomNext = null;
                 });
                 break;
+            case "animatedBgSpeed":
+                // 上面已即時改 SpeedRatio；唔好行 ApplyAppearanceSettings
+                // 重砌背景層，唔係拖緊滑桿背景會跳返起點。
+                break;
             case "animSpeed":
-                // XAML 資源已即時更新（上面）；背景漂移 SpeedRatio
-                // 同封面旋轉時長要重套先跟新速度，去抖做。
-                Debounce(ref _appearanceDebounce, 200,
-                    ApplyAppearanceSettings);
+                // XAML 資源同背景漂移 SpeedRatio 已即時更新（上面）；
+                // 封面旋轉時長直接重套，唔使重砌成個外觀/背景層。
+                UpdateCoverRotation();
                 break;
             case "smoothScroll":
                 // 讀取端即時讀設定，呢度唔使做嘢；列明等核查唔好

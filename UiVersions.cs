@@ -126,9 +126,13 @@ public partial class MainWindow
     // 落點對唔上根源（2026-12-27）：舊 code 寫死行高 43，但行模板
     // 早已改 54 + 底邊框 1 = 55，捲得愈遠插入線同實際落點差愈多。
     // 而家行高由實際容器量度，落點以「抽走被拖歌曲後嘅空位序號」
-    // (_dragInsertRest) 為準：其他行用 transform 讓位填補空位、
-    // 喺落點打開空位（照舊版 gap fill），插入線畫喺空位頂邊，
-    // 放低就插入嗰個空位，線同落點永遠一致。
+    // (_dragInsertRest) 為準，幾何照舊版 rowDragApply：空位淨佔
+    // 頂卡一行 + 疊層露出高度（每層 26px，最多 3 層），唔佔成批
+    // 高度——佔成批嘅話 2 首空位 110px、疊卡只高 81px，插入線
+    // 同卡必然錯位兼遮住下面行（2026-12-27 截圖）。其他行滑上
+    // 補位、落點後淨讓開空位高度，插入線貼空位頂邊，放低就
+    // 插入嗰個空位，線同落點永遠一致。落點判定用頂卡中心對
+    // 壓縮佈局剩低行中心（舊版 remainCenters），拖上拖下對稱。
     // 堆疊照舊版 collapseDragEl：頂卡係原本歌曲行（封面+歌名+
     // 歌手+時長實心），下層最多 3 層半透明標題卡逐層收窄 8px、
     // 向下錯開 26px 露標題（歌名+歌手），數量徽章右上角彈出；
@@ -149,10 +153,21 @@ public partial class MainWindow
     private Point _dragGhostShown;
     private bool _dragGhostInit;
     private DispatcherTimer? _dragTimer;
-    private double _dragAppliedOffset = double.NaN;
-    private int _dragAppliedInsert = int.MinValue;
-    private readonly Dictionary<ListBoxItem, double> _dragShifted = new();
+    private double _dragGapH = 55;
+    private Point _dragBeginPos;
+    private double _dragBeginOffset;
+    private double _dragSrcTopContent;
+    private double _dragLastTickOffset = double.NaN;
+    // 容器回收安全（同 AlbumDrag）：記低容器而家代表邊首歌，
+    // 回收去第二首即刻重套，唔殘留舊讓位/隱形造成重疊。
+    private readonly Dictionary<ListBoxItem, (Track Track, double Shift)>
+        _dragShifted = new();
     private readonly HashSet<ListBoxItem> _dragHidden = new();
+    // 多選：撳落已選行唔即時收縮成一首（WPF 預設行為，拖多選
+    // 一撳就變一首）；放手冇拖先收縮/Ctrl 取消選取，照 Explorer。
+    private Track? _pendingCollapse;
+    private bool _pendingCtrlToggle;
+    private Track? _selectionAnchor;
 
     private sealed class DragInsertAdorner : Adorner
     {
@@ -360,8 +375,14 @@ public partial class MainWindow
             _dragItemsTop = 0;
             _dragGrabOffset = new Point(40, _dragRowH / 2);
         }
+        // 空位高度照舊版 slotH：一行 + 疊層露出（每層 26px）
+        _dragGapH = _dragRowH + Math.Min(moving.Count - 1, 3) * 26;
+        _dragBeginPos = _dragStart; // 撳落嗰刻，唔係過門檻後位置
+        _dragBeginOffset = offset;
         // 空位一開始喺被拖歌曲原本位置：其他行唔使郁
         int first = _visible.IndexOf(moving[0]);
+        // 頂卡中心基準用第一首被拖歌，撳邊首拖都唔跳位
+        _dragSrcTopContent = Math.Max(0, first) * _dragRowH;
         int movingBeforeFirst = _visible.Take(Math.Max(0, first))
             .Count(t => _dragMovingSet.Contains(t));
         _dragInsertRest = Math.Clamp(first - movingBeforeFirst,
@@ -370,8 +391,7 @@ public partial class MainWindow
         _dragInside = true;
         _dragLineShown = double.NaN;
         _dragGhostInit = false;
-        _dragAppliedOffset = double.NaN;
-        _dragAppliedInsert = int.MinValue;
+        _dragLastTickOffset = double.NaN;
 
         var layer = AdornerLayer.GetAdornerLayer(TrackList);
         if (layer != null && _dragAdorner == null)
@@ -397,23 +417,23 @@ public partial class MainWindow
         _dragTimer.Start();
     }
 
-    // 指標位置 -> 空位序號。空位本身佔 moving.Count 行高，
-    // 指標喺空位範圍內保持唔變（死區，免來回震盪）。
+    // 指標位置 -> 空位序號，照舊版：頂卡中心（跟指標位移+捲動量，
+    // 唔用指標絕對位置，撳行邊個位拖都一樣）對壓縮佈局剩低行
+    // 中心+半行觸發，即 insert = floor(中心內容座標 / 行高)。
     private void UpdateDragTarget(Point pos)
     {
         _dragLastPos = pos;
         var sv = FindScrollViewer(TrackList);
         double offset = sv?.VerticalOffset ?? 0;
         int restCount = Math.Max(0, _visible.Count - _dragMoving.Count);
-        int slot = (int)Math.Clamp(
-            Math.Round((pos.Y + offset - _dragItemsTop) / _dragRowH),
-            0, _visible.Count);
-        if (slot < _dragInsertRest) _dragInsertRest = slot;
-        else if (slot > _dragInsertRest + _dragMoving.Count)
-            _dragInsertRest = slot - _dragMoving.Count;
-        _dragInsertRest = Math.Clamp(_dragInsertRest, 0, restCount);
+        double centerContent = _dragSrcTopContent + _dragRowH / 2
+            + (pos.Y - _dragBeginPos.Y) + (offset - _dragBeginOffset);
+        _dragInsertRest = Math.Clamp(
+            (int)Math.Floor((centerContent - 0.001) / _dragRowH),
+            0, restCount);
     }
 
+    // 插入線貼空位頂邊：空位前嘅剩低行佔 insertRest 行高。
     private double DragLineTargetY()
     {
         var sv = FindScrollViewer(TrackList);
@@ -430,51 +450,52 @@ public partial class MainWindow
         return _dragInsertRest == first - before;
     }
 
-    // 讓位/填補：視窗內每行 transform 滑去抽走被拖歌+打開空位後
-    // 嘅位置；被拖原行隱藏。只處理已實現容器，千首唔 lag。
+    // 讓位/補位照舊版：剩低行滑去「抽走被拖批、喺落點插入
+    // 空位高度」嘅壓縮佈局——落點前行滑上補位，落點後行淨
+    // 讓開空位高度（唔係成批高度）。每幀重套（唔用 offset/
+    // insert 快取跳過）：捲動後容器回收/新實現係非同步，快取
+    // 跳過會留低未讓位行同空位重疊。新實現/回收容器即時落位，
+    // 只有原本已正確讓位嘅行先動畫，唔由錯位置滑過嚟重疊。
     private void ApplyDragShifts(bool animate)
     {
         var sv = FindScrollViewer(TrackList);
         double offset = sv?.VerticalOffset ?? 0;
-        if (!animate && offset == _dragAppliedOffset
-            && _dragInsertRest == _dragAppliedInsert) return;
-        _dragAppliedOffset = offset;
-        _dragAppliedInsert = _dragInsertRest;
         var gen = TrackList.ItemContainerGenerator;
-        int from = Math.Max(0, (int)Math.Floor((offset - _dragItemsTop) / _dragRowH) - 3);
+        int margin = _dragMoving.Count + 3;
+        int from = Math.Max(0, (int)Math.Floor((offset - _dragItemsTop) / _dragRowH) - margin);
         int to = Math.Min(_visible.Count - 1,
-            (int)Math.Ceiling((offset - _dragItemsTop + TrackList.ActualHeight) / _dragRowH) + 3);
-        // 被拖歌曲序號（計 movingBefore 用，數量通常細）
+            (int)Math.Ceiling((offset - _dragItemsTop + TrackList.ActualHeight) / _dragRowH) + margin);
         var movingIdx = new List<int>();
         for (int i = 0; i < _visible.Count && movingIdx.Count < _dragMoving.Count; i++)
             if (_dragMovingSet.Contains(_visible[i])) movingIdx.Add(i);
         for (int i = from; i <= to; i++)
         {
             if (gen.ContainerFromIndex(i) is not ListBoxItem item) continue;
-            if (item.DataContext is not Track t) continue;
+            if (item.DataContext is not Track t || t != _visible[i]) continue;
             if (_dragMovingSet.Contains(t))
             {
-                if (_dragHidden.Add(item)) item.Opacity = 0;
+                item.Opacity = 0;
+                _dragHidden.Add(item);
                 continue;
             }
-            if (_dragHidden.Remove(item)) item.Opacity = 1;
+            item.Opacity = 1;
+            _dragHidden.Remove(item);
             int movingBefore = movingIdx.Count(m => m < i);
             int restIndex = i - movingBefore;
-            int visual = restIndex + (restIndex >= _dragInsertRest
-                ? _dragMoving.Count : 0);
-            double shift = (visual - i) * _dragRowH;
-            if (_dragShifted.TryGetValue(item, out double cur)
-                && Math.Abs(cur - shift) < 0.5) continue;
-            _dragShifted[item] = shift;
+            double shift = (restIndex >= _dragInsertRest ? _dragGapH : 0)
+                - movingBefore * _dragRowH;
+            bool continuing = _dragShifted.TryGetValue(item, out var cur)
+                && cur.Track == t;
+            if (continuing && Math.Abs(cur.Shift - shift) < 0.5) continue;
+            _dragShifted[item] = (t, shift);
             if (item.RenderTransform is not TranslateTransform tt)
             {
                 tt = new TranslateTransform();
                 item.RenderTransform = tt;
             }
-            if (animate && Motion.Enabled && Math.Abs(tt.Y - shift) > 0.5)
+            if (animate && continuing && Motion.Enabled
+                && Math.Abs(tt.Y - shift) > 0.5)
             {
-                // 讓位滑動經 Motion：熄咗下面 else 即時落位，
-                // animSpeed 影響時長（落點邏輯本身唔郁）。
                 Motion.AnimateDouble(tt, TranslateTransform.YProperty,
                     null, shift, 240,
                     new System.Windows.Media.Animation.CubicEase
@@ -489,6 +510,18 @@ public partial class MainWindow
             }
         }
         // 回收咗去其他歌嘅舊容器：還原，免錯位/隱形跟去新行
+        foreach (var item in _dragShifted.Keys.ToList())
+        {
+            if (item.DataContext is not Track t || _dragShifted[item].Track != t)
+            {
+                if (item.RenderTransform is TranslateTransform tt)
+                    tt.BeginAnimation(TranslateTransform.YProperty, null);
+                item.RenderTransform = null;
+                item.Opacity = 1;
+                _dragShifted.Remove(item);
+                _dragHidden.Remove(item);
+            }
+        }
         foreach (var item in _dragHidden.ToList())
         {
             if (item.DataContext is not Track t || !_dragMovingSet.Contains(t))
@@ -521,14 +554,17 @@ public partial class MainWindow
             }
         }
         ApplyDragShifts(animate: false);
-        // 插入線/幽靈平滑跟隨（舊版 transform .16s 過渡，唔跳格）；
-        // 界面動畫熄咗 FrameLerp=1 即時貼住指標、入場 Progress
-        // 即刻 1（堆疊照顯示，唔係冇咗）；animSpeed 調跟隨速度。
+        // 插入線平滑跟隨空位；捲動嗰陣即時貼住（跟內容一齊郁），
+        // 唔平滑追趕造成線離開空位同行重疊。
+        double curOffset = sv?.VerticalOffset ?? 0;
+        bool scrolled = !double.IsNaN(_dragLastTickOffset)
+            && Math.Abs(curOffset - _dragLastTickOffset) > 0.5;
+        _dragLastTickOffset = curOffset;
         double lineTarget = DragLineTargetY();
-        _dragLineShown = double.IsNaN(_dragLineShown)
+        _dragLineShown = double.IsNaN(_dragLineShown) || scrolled
             ? lineTarget
             : _dragLineShown + (lineTarget - _dragLineShown)
-                * Motion.FrameLerp(0.35);
+                * Motion.FrameLerp(0.5);
         double gw = _dragAdorner.GhostWidth;
         var ghostTarget = new Point(
             Math.Clamp(_dragLastPos.X - _dragGrabOffset.X,
@@ -578,6 +614,7 @@ public partial class MainWindow
             if (item.RenderTransform is TranslateTransform tt)
                 tt.BeginAnimation(TranslateTransform.YProperty, null);
             item.RenderTransform = null;
+            item.Opacity = 1;
         }
         _dragShifted.Clear();
         foreach (var item in _dragHidden) item.Opacity = 1;
@@ -587,10 +624,59 @@ public partial class MainWindow
         _dragMovingSet = new HashSet<Track>();
     }
 
+    private void TrackList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        => SyncMultiSelectedVisual();
+
+    // 專輯分組行多選底色跟 TrackList 選取集合同步（兩檢視共用）
+    internal void SyncMultiSelectedVisual()
+    {
+        var sel = new HashSet<Track>(TrackList.SelectedItems.Cast<Track>());
+        foreach (var t in _visible) t.IsMultiSelected = sel.Contains(t);
+    }
+
     private void TrackList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _dragStart = e.GetPosition(TrackList);
         _dragTrack = FindTrackFromSource(e.OriginalSource as DependencyObject);
+        _pendingCollapse = null;
+        _pendingCtrlToggle = false;
+        if (_dragTrack == null || e.ClickCount > 1) return;
+        if (FindAncestorButton(e.OriginalSource as DependencyObject) != null)
+            return;
+        var mods = Keyboard.Modifiers;
+        bool ctrl = (mods & ModifierKeys.Control) != 0;
+        bool shift = (mods & ModifierKeys.Shift) != 0;
+        if (!shift) _selectionAnchor = _dragTrack;
+        // 已多選撳落選中行：WPF 會即時收縮成一首，拖多選變拖一首。
+        // 延遲到放手：拖得郁就成批拖，冇拖先收縮（Ctrl 就取消選取）。
+        if (TrackList.SelectedItems.Count > 1
+            && TrackList.SelectedItems.Contains(_dragTrack)
+            && !shift)
+        {
+            _pendingCollapse = _dragTrack;
+            _pendingCtrlToggle = ctrl;
+            TrackList.Focus();
+            e.Handled = true;
+        }
+    }
+
+    private void TrackList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_pendingCollapse == null) return;
+        var t = _pendingCollapse;
+        bool ctrlToggle = _pendingCtrlToggle;
+        _pendingCollapse = null;
+        _pendingCtrlToggle = false;
+        if (ctrlToggle)
+        {
+            TrackList.SelectedItems.Remove(t);
+        }
+        else
+        {
+            TrackList.SelectedItems.Clear();
+            TrackList.SelectedItem = t;
+        }
+        e.Handled = true;
     }
 
     private void TrackList_PreviewMouseMove(object sender, MouseEventArgs e)
@@ -603,6 +689,8 @@ public partial class MainWindow
         if (Math.Abs(pos.X - _dragStart.X) < SystemParameters.MinimumHorizontalDragDistance
             && Math.Abs(pos.Y - _dragStart.Y) < SystemParameters.MinimumVerticalDragDistance)
             return;
+        _pendingCollapse = null;
+        _pendingCtrlToggle = false;
         var selected = TrackList.SelectedItems.Cast<Track>().ToList();
         if (!selected.Contains(_dragTrack)) selected = new List<Track> { _dragTrack };
         // 跟返清單次序（SelectedItems 次序唔保證），堆疊層先對

@@ -112,6 +112,20 @@ public sealed class Track : INotifyPropertyChanged
         }
     }
 
+    private bool _isMultiSelected;
+    // 專輯分組行冇 ListBoxItem 選取樣式，靠呢個旗顯示多選底色；
+    // 真選取集合仍然係 TrackList.SelectedItems（兩種檢視共用）。
+    public bool IsMultiSelected
+    {
+        get => _isMultiSelected;
+        set
+        {
+            if (_isMultiSelected == value) return;
+            _isMultiSelected = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsMultiSelected)));
+        }
+    }
+
     private bool _isLiked;
     public bool IsLiked
     {
@@ -237,6 +251,13 @@ public partial class MainWindow : Window
     private WaveStream? _fadingReader;
     private DateTime _fadeStart;
     private double _fadeDuration;
+    // 結尾自動下一首保底（見 Timer_TickCore）：略過結尾靜音將串流
+    // 喺最後有聲位置截斷成 EOF，正常靠 PlaybackStopped 切歌；事件
+    // 冇嚟/俾人吞咗嗰陣歌停喺度唔轉。計時器監察輸出已停、或者
+    // 生成位置已到有聲結尾再等緩衝播完，照樣自動下一首。
+    private WaveOutEvent? _endWatchOutput;
+    private DateTime _endWatchDeadline = DateTime.MaxValue;
+    private WaveOutEvent? _endWatchAdvancedOutput;
     private bool _settingsReady;
     private static MainWindow? _secondInstanceOwner;
     private static bool _secondInstanceHooked;
@@ -866,11 +887,83 @@ public partial class MainWindow : Window
             if (!ReferenceEquals(sender, _output)) return;
             if (e.Exception != null)
                 StatusText.Text = $"播放中斷：{e.Exception.Message}";
-            // 自然播完：有預載 deck 就即刻接上（無縫保底，計時器
-            // 錯過觸發點都唔使等背景開檔）；冇先行返舊路。
-            if (TryAutoAdvanceWithPreload()) return;
-            PlayRelative(1, auto: true);
+            AutoAdvanceOnce();
         });
+    }
+
+    // 自然播完自動下一首（事件/計時器保底共用）：有預載 deck 就
+    // 即刻接上（無縫保底，唔使等背景開檔）；冇先行返舊路。
+    // 同一副輸出只准推進一次：PlaybackStopped 同計時器保底邊個
+    // 先到都得，另一個唔好再跳多一首；冇下一首嗰陣 PlayRelative
+    // 會停低播放狀態，唔會俾計時器重複觸發。
+    private void AutoAdvanceOnce()
+    {
+        if (_output == null
+            || ReferenceEquals(_endWatchAdvancedOutput, _output))
+            return;
+        _endWatchAdvancedOutput = _output;
+        _endWatchOutput = null;
+        _endWatchDeadline = DateTime.MaxValue;
+        if (TryAutoAdvanceWithPreload()) return;
+        PlayRelative(1, auto: true);
+    }
+
+    // 結尾保底監察（計時器每 tick 叫）：回傳 true 表示已推進、
+    // 呢個 tick 唔使再更新舊歌畫面。
+    // 1) 輸出已停但播放狀態仲係播放中：EOF 事件冇嚟/俾吞咗，
+    //    直接自動下一首（暫停係 Paused+播放狀態關，唔會誤觸；
+    //    seek/切歌預備期間 _output 係 null 或者 _seekPreparing）。
+    // 2) 略過結尾靜音：生成位置已到最後有聲位置（串流俾截斷、
+    //    之後淨係播緊輸出緩衝入面嘅尾巴），等緩衝時長加寬限
+    //    俾 PlaybackStopped 自然切歌；過咗都未切就自己推進。
+    //    聽緊位置永遠差一個緩衝到唔到有聲結尾，唔可以淨用
+    //    HeardAbsSecs() >= 結尾判，嗰樣永遠唔成立。
+    private bool CheckEndWatchdog()
+    {
+        if (_current == null || _output == null || _seekPreparing
+            || _manualStop || _fadingOutput != null || !IsPlayingState)
+        {
+            _endWatchOutput = null;
+            _endWatchDeadline = DateTime.MaxValue;
+            return false;
+        }
+        if (_output.PlaybackState == PlaybackState.Stopped)
+        {
+            AutoAdvanceOnce();
+            return true;
+        }
+        if (_output.PlaybackState != PlaybackState.Playing
+            || _fxFront is not { SkipTrailingSilenceEnabled: true } front
+            || !double.IsFinite(front.AudibleEndSeconds)
+            || front.AudibleEndSeconds <= (_current.CueStartSecs ?? 0))
+        {
+            _endWatchOutput = null;
+            _endWatchDeadline = DateTime.MaxValue;
+            return false;
+        }
+        double end = front.AudibleEndSeconds;
+        // 生成位置近似值（WSOLA 窗長/移調換算）容許 50ms 誤差；
+        // 未到結尾（包括 seek 返轉頭、啱啱切歌）即刻解除監察。
+        if (front.SourcePositionSeconds < end - 0.05)
+        {
+            _endWatchOutput = null;
+            _endWatchDeadline = DateTime.MaxValue;
+            return false;
+        }
+        if (!ReferenceEquals(_endWatchOutput, _output))
+        {
+            // 啱啱生成到結尾：尾巴仲喺輸出緩衝入面，等緩衝播完
+            // （牆鐘 = 緩衝長度/速度）再加寬限，先唔截走最後尾巴。
+            _endWatchOutput = _output;
+            double bufferWallSecs = _output.DesiredLatency / 1000.0
+                / Math.Max(0.1, EffectivePlaySpeed);
+            _endWatchDeadline = DateTime.UtcNow
+                .AddSeconds(bufferWallSecs + 0.35);
+            return false;
+        }
+        if (DateTime.UtcNow < _endWatchDeadline) return false;
+        AutoAdvanceOnce();
+        return true;
     }
 
     private List<Track> ActiveOrder()
@@ -1670,6 +1763,10 @@ endlessNewRound = false;
             PlayRelative(1, auto: true);
             return;
         }
+        // 結尾保底：略過結尾靜音截斷串流之後 PlaybackStopped
+        // 冇嚟嗰陣，靠呢度自動下一首，唔好停喺度。crossfade/
+        // 無縫上面已換入新歌嗰陣唔好再監察舊輸出。
+        if (_current == beforeAdvance && CheckEndWatchdog()) return;
         double dur = CurrentRelDuration();
         double pos = CurrentRelSecs();
         if (slowTick) UpdateActiveLyric();

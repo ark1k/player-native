@@ -491,10 +491,10 @@
                                                         <DataTrigger.EnterActions>
                                                             <BeginStoryboard>
                                                                 <Storyboard>
-                                                                    <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
-                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.16" Value="0.5,2,0.5,2" KeySpline="0.16,1 0.3,1"/>
-                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.30" Value="1.5,2,1.5,2" KeySpline="0.25,0.8 0.35,1"/>
-                                                                    </ThicknessAnimationUsingKeyFrames>
+                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
+                                                                                        To="1.5,2,1.5,2" Duration="0:0:0.22">
+                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
+                                                                    </ThicknessAnimation>
                                                                     <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
                                                                                      To="0.85" Duration="0:0:0.18">
                                                                         <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
@@ -521,10 +521,10 @@
                                                         <Trigger.EnterActions>
                                                             <BeginStoryboard>
                                                                 <Storyboard>
-                                                                    <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
-                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.14" Value="1,2,1,2" KeySpline="0.16,1 0.3,1"/>
-                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.26" Value="1,2,1,2" KeySpline="0.25,0.8 0.35,1"/>
-                                                                    </ThicknessAnimationUsingKeyFrames>
+                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
+                                                                                        To="1,2,1,2" Duration="0:0:0.18">
+                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
+                                                                    </ThicknessAnimation>
                                                                     <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
                                                                                      To="0.95" Duration="0:0:0.15"/>
                                                                 </Storyboard>

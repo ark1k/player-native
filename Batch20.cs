@@ -527,8 +527,21 @@ public partial class MainWindow
         var bgRow = new WrapPanel();
         bgRow.Children.Add(SettingButton("自訂背景圖片（ui_V1）…", PickBackgroundImage));
         bgRow.Children.Add(SettingButton("清除背景圖片", () =>
-        { AppSettings.Set("bgImage", ""); ApplyAppearanceSettings(); }));
+        {
+            Appearance.ClearBackgroundImageCache();
+            AppSettings.Set("bgImage", "");
+            ApplyAppearanceSettings();
+        }));
         appearance.Children.Add(bgRow);
+        var bgHint = new TextBlock
+        {
+            Text = "背景圖片直接讀取原檔位置，不複製圖片，也不建立磁碟快取；"
+                + "移動或刪除原檔後，背景會失效。",
+            FontSize = 12, Margin = new Thickness(0, 6, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
+        };
+        bgHint.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        appearance.Children.Add(bgHint);
         // 程式圖標二揀一：預設（default）／自訂，邊個生效緊
         // 用主色底標示；揀預設即時還原視窗＋桌面/開始捷徑。
         var iconRow = new WrapPanel();
@@ -552,8 +565,9 @@ public partial class MainWindow
         appearance.Children.Add(SettingSlider("bgBlur", "背景模糊（自訂背景圖片）", 0, 60, 24, "px"));
         appearance.Children.Add(SettingText("accentColor", "主色（#RRGGBB，留空跟主題）"));
         appearance.Children.Add(CoverAccentSettingCheck());
-        appearance.Children.Add(SettingCheck("animatedBg", "動態背景（漸變光暈慢慢漂移）", def: true));
-        appearance.Children.Add(SettingCheck("frostedGlass", "磨砂玻璃"));
+        appearance.Children.Add(SettingCheck("animatedBg", "動態背景（漸變光暈／自訂背景圖片慢慢漂移）", def: true));
+        appearance.Children.Add(SettingSlider("animatedBgSpeed", "動態背景速度", 0.25, 3.0, 1.0, "×"));
+        appearance.Children.Add(SettingCheck("frostedGlass", "磨砂玻璃", def: true));
         appearance.Children.Add(SettingCheck("spectrum", "頻譜顯示"));
         appearance.Children.Add(SettingCheck("coverRotate", "封面旋轉"));
         appearance.Children.Add(SettingCheck("searchCentered", "搜尋欄置中"));

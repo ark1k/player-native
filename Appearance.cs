@@ -462,6 +462,10 @@ public static class Appearance
             : Colors.White;
 
     // ---------- 背景 ----------
+    // 自訂背景只保存原檔完整路徑，每次直接讀取原檔；不複製到
+    // AppData、不建立磁碟快取，避免浪費儲存空間。以下只保留一張
+    // 已解碼圖片於記憶體，令調整暗度／模糊時不用反覆解碼；換圖或
+    // 清除背景時會即時釋放。原檔被移動或刪除後，背景會失效。
     private static string _bgCacheKey = "";
     private static BitmapImage? _bgCache;
     private static readonly object _bgCacheLock = new();
@@ -478,7 +482,8 @@ public static class Appearance
         catch { return true; }
     }
 
-    // 載入背景圖（凍結、解碼寬上限 2560 慳記憶體、按路徑+修改時間快取）。
+    // 由原檔位置載入背景圖（凍結、解碼寬上限 2560 慳記憶體；
+    // 只按路徑＋修改時間保留記憶體解碼結果，不寫任何副本）。
     // 讀唔到回 null 並寫 LastError。
     public static BitmapImage? LoadBackgroundImage(AppearanceSettings settings)
     {
@@ -569,11 +574,39 @@ public static class Appearance
         return themeBrush;
     }
 
+    // 自訂背景圖片漂移 storyboard（可控）：速度滑桿拖緊靠改
+    // SpeedRatio 即時跟，唔使重砌背景層、唔跳返起點。舊版用
+    // BeginAnimation 逐條起，時長寫死 34/animSpeed，改速度要
+    // 重砌成層先跟到。
+    private static Storyboard? _bgImageDriftStoryboard;
+    private static FrameworkElement? _bgImageDriftHost;
+
+    public static void ApplyAnimatedBackgroundSpeed()
+    {
+        if (_bgImageDriftStoryboard != null)
+            _bgImageDriftStoryboard.SpeedRatio =
+                Motion.AnimatedBackgroundEffectiveSpeed;
+    }
+
+    private static void StopAnimatedBackgroundDrift()
+    {
+        if (_bgImageDriftStoryboard != null
+            && _bgImageDriftHost != null)
+        {
+            try { _bgImageDriftStoryboard.Stop(_bgImageDriftHost); }
+            catch { /* 舊層已拆走，停唔到都唔阻新層 */ }
+        }
+        _bgImageDriftStoryboard = null;
+        _bgImageDriftHost = null;
+    }
+
     // 砌背景層：底圖（可模糊）+ 黑色暗度遮罩，唔截滑鼠。
     // 暗度/模糊只對背景圖有效；純色就係原色，唔會俾預設暗度改暗。
     public static Grid CreateBackgroundLayer(
         AppearanceSettings settings, ThemePalette theme)
     {
+        // 新層取代舊層：舊漂移先停，唔好喺已拆走嘅圖上面白行。
+        StopAnimatedBackgroundDrift();
         var layer = new Grid
         {
             Name = BackgroundLayerName,
@@ -611,23 +644,36 @@ public static class Appearance
                     { Children = new TransformCollection { scale, move } };
                     var ease = new SineEase
                     { EasingMode = EasingMode.EaseInOut };
-                    double secs = 34 / Motion.Speed;
+                    // 基本時長 34 秒，實際速度由 storyboard
+                    // SpeedRatio 控制（animSpeed × 動態背景速度，
+                    // 預設 1×1 即舊版 34 秒一程）。
+                    var sb = new Storyboard
+                    {
+                        SpeedRatio =
+                            Motion.AnimatedBackgroundEffectiveSpeed,
+                    };
                     void Drift(DependencyProperty prop, double from, double to,
                         Animatable target)
                     {
                         var a = new DoubleAnimation(from, to,
-                            TimeSpan.FromSeconds(secs))
+                            TimeSpan.FromSeconds(34))
                         {
                             AutoReverse = true,
                             RepeatBehavior = RepeatBehavior.Forever,
                             EasingFunction = ease,
                         };
-                        target.BeginAnimation(prop, a);
+                        Storyboard.SetTarget(a, target);
+                        Storyboard.SetTargetProperty(
+                            a, new PropertyPath(prop));
+                        sb.Children.Add(a);
                     }
                     Drift(ScaleTransform.ScaleXProperty, 1.04, 1.12, scale);
                     Drift(ScaleTransform.ScaleYProperty, 1.04, 1.12, scale);
                     Drift(TranslateTransform.XProperty, -10, 10, move);
                     Drift(TranslateTransform.YProperty, -6, 8, move);
+                    _bgImageDriftStoryboard = sb;
+                    _bgImageDriftHost = image;
+                    sb.Begin(image, isControllable: true);
                 }
                 if (blur > 0)
                 {
@@ -696,6 +742,7 @@ public static class Appearance
 
     public static void RemoveBackgroundLayer(Grid root)
     {
+        StopAnimatedBackgroundDrift();
         for (int i = root.Children.Count - 1; i >= 0; i--)
         {
             if (root.Children[i] is FrameworkElement fe

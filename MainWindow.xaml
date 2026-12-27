@@ -16,8 +16,7 @@
     <Window.Resources>
         <!-- 自訂捲軸（照舊 Tauri）：固定 12px 槽唔移位、冇白色底/軌道、
              thumb 最少 56px、平時淡出、懸停捲動區淡入、懸停/拖動 thumb
-             變闊變亮（margin 收窄，槽闊不變）。變闊用快起+輕微過衝+收穩
-             張力曲線；只動 opacity/margin，唔重排內容，唔 lag。
+             變闊變亮（margin 收窄，槽闊不變）。變闊由幼至粗平滑過渡，唔過衝唔震；只動 opacity/margin，唔重排內容，唔 lag。
              注意：MiniWindow/彈出選單不在此窗資源內，App.xaml 同步另議。 -->
         <local:LongThumbViewportConverter x:Key="LongThumbViewport"/>
         <Style TargetType="ScrollBar">
@@ -66,10 +65,10 @@
                                                         <DataTrigger.EnterActions>
                                                             <BeginStoryboard>
                                                                 <Storyboard>
-                                                                    <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
-                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.16" Value="0.5,2,0.5,2" KeySpline="0.16,1 0.3,1"/>
-                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.30" Value="1.5,2,1.5,2" KeySpline="0.25,0.8 0.35,1"/>
-                                                                    </ThicknessAnimationUsingKeyFrames>
+                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
+                                                                                        To="1.5,2,1.5,2" Duration="0:0:0.22">
+                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
+                                                                    </ThicknessAnimation>
                                                                     <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
                                                                                      To="0.85" Duration="0:0:0.18">
                                                                         <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
@@ -96,10 +95,10 @@
                                                         <Trigger.EnterActions>
                                                             <BeginStoryboard>
                                                                 <Storyboard>
-                                                                    <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
-                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.14" Value="1,2,1,2" KeySpline="0.16,1 0.3,1"/>
-                                                                        <SplineThicknessKeyFrame KeyTime="0:0:0.26" Value="1,2,1,2" KeySpline="0.25,0.8 0.35,1"/>
-                                                                    </ThicknessAnimationUsingKeyFrames>
+                                                                    <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
+                                                                                        To="1,2,1,2" Duration="0:0:0.18">
+                                                                        <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
+                                                                    </ThicknessAnimation>
                                                                     <DoubleAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Opacity"
                                                                                      To="0.95" Duration="0:0:0.15"/>
                                                                 </Storyboard>
@@ -226,7 +225,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.27" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.28" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -664,6 +663,9 @@
                                                         <Setter TargetName="RowHeart" Property="Foreground" Value="#D64545"/>
                                                         <Setter TargetName="RowHeartPath" Property="Fill" Value="#D64545"/>
                                                     </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsMultiSelected}" Value="True">
+                                                        <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource SelectedBrush}"/>
+                                                    </DataTrigger>
                                                     <DataTrigger Binding="{Binding IsCurrent}" Value="True">
                                                         <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource PlayingRowBrush}"/>
                                                         <Setter TargetName="RowBar" Property="Visibility" Value="Visible"/>
@@ -690,6 +692,8 @@
                      MouseRightButtonUp="TrackList_MouseRightButtonUp"
                      SelectionMode="Extended" AllowDrop="True"
                      PreviewMouseLeftButtonDown="TrackList_PreviewMouseLeftButtonDown"
+                     PreviewMouseLeftButtonUp="TrackList_PreviewMouseLeftButtonUp"
+                     SelectionChanged="TrackList_SelectionChanged"
                      PreviewMouseMove="TrackList_PreviewMouseMove"
                      DragOver="TrackList_DragOver" DragLeave="TrackList_DragLeave" Drop="TrackList_Drop">
                 <ListBox.ItemContainerStyle>
@@ -831,8 +835,11 @@
         <!-- 設定面板：分類打橫排頂部、撳邊個顯示邊個（照預覽）；
              現有設定項全部歸類保留：靜態項喺下面各卡，Batch20 動態項
              入 SettingsExtra<分類> 佔位。左下配色/設定/檢查更新不變。 -->
+        <!-- 頂角跟主區一樣少少圓角（8px）：左右同側欄／右欄嘅
+             切角對齊，唔好直角突出；ui_V2 XP 由 StyleXpChrome
+             蓋返直角 -->
         <Border x:Name="SettingsPanel" Grid.Column="1" Grid.Row="2" Visibility="Collapsed"
-                Background="{DynamicResource BaseBrush}">
+                Background="{DynamicResource BaseBrush}" CornerRadius="8,8,0,0">
             <DockPanel Margin="26,20,26,0">
                 <StackPanel DockPanel.Dock="Top">
                     <Grid>

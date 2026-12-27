@@ -159,6 +159,7 @@ public partial class MainWindow
         QueueTitleText.Text = "正在播放清單";
         NowPanel.Background = Grad(("#1D4E89", 0), ("#0B2A52", 1));
         NowPanel.CornerRadius = new CornerRadius(0); // XP 直角
+        SettingsPanel.CornerRadius = new CornerRadius(0); // XP 直角
         // 右欄封面跟 XP 樣：3px（同底欄 XP 封面一樣），唔用
         // ui_V1 嘅 6px；大細唔變，要 Refresh 先更新到 clip 半徑。
         PanelCoverBorder.CornerRadius = new CornerRadius(3);
@@ -288,6 +289,7 @@ public partial class MainWindow
         QueueTitleText.Text = "佇列";
         NowPanel.SetResourceReference(Border.BackgroundProperty, "SideBrush");
         NowPanel.CornerRadius = new CornerRadius(8, 0, 0, 0);
+        SettingsPanel.CornerRadius = new CornerRadius(8, 8, 0, 0);
         // 右欄封面返 ui_V1 細圓角 6px（XP 嗰陣係 3px），
         // 大細唔變，要 Refresh 先更新到 clip 半徑。
         PanelCoverBorder.CornerRadius = new CornerRadius(6);

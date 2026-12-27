@@ -35,27 +35,27 @@ jobs:
       - name: Pack installer
         shell: pwsh
         run: |
-          $version = "0.1.27-beta1"
+          $version = "0.1.28-beta1"
           vpk pack --packId MusicPlayerNative --packVersion $version `
             --packDir publish --mainExe MusicPlayerNative.exe `
             --packTitle "Music Player Native" --icon app.ico --outputDir releases
           $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe not produced" }
-          Copy-Item $setup.FullName "Music-Player-Native-beta1.27-Setup.exe"
+          Copy-Item $setup.FullName "Music-Player-Native-beta1.28-Setup.exe"
           Get-ChildItem releases
 
       - name: Create prerelease
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Music Player Native 原生試用版 beta1.27
+          name: Music Player Native 原生試用版 beta1.28
           prerelease: true
           body: |
-            WPF 原生試用版（beta1.27），與現有版分開安裝、互不覆蓋。
+            WPF 原生試用版（beta1.28），與現有版分開安裝、互不覆蓋。
             讀取現有音樂庫（%APPDATA%\Music Player\library.db，只讀），不用重新加歌。
             包含：歌曲清單（虛擬化、封面縮圖）、搜尋（歌名/歌手/專輯）、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界、五套主題配色、自動更新、本地歌詞（中央/同名/內嵌，同步高亮）、播放清單、讚好、隨機/循環、接下來播放、設定（EQ/無縫/淡入淡出/正常化/輸出裝置）。
-            beta1.27：緊急修復無法開啟（模板 Storyboard 綁定 DynamicResource 導致無法凍結，拆走全部 34 處；錯誤訊息改書面語；捷徑圖示背景線程例外全包）。半做：視覺效果自己寫 preset 後一批；模板 hover/按壓/捲軸動畫固定原速，動畫開關/倍率只影響程式動畫。
+            beta1.28：略過結尾靜音自動下一首、設定面板頂角圓角、自訂背景讀原檔不複製、專輯分組拖動落點修正及同名專輯不拆組、拖歌落點準確及清單多選、動態背景速度滑桿、磨砂玻璃預設開啟、捲軸由幼至粗平滑穩定。半做：視覺效果自己寫 preset 後一批。
             視覺效果為音訊反應引擎+preset 輪換，libprojectM 原生嵌入之後再接。
           files: |
-            Music-Player-Native-beta1.27-Setup.exe
+            Music-Player-Native-beta1.28-Setup.exe
             releases/*

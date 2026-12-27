@@ -639,8 +639,10 @@ public partial class MainWindow
     internal static bool SmoothScrollEnabled =>
         AppSettings.Get("smoothScroll") != "0";
 
+    // 預設開：未存過 frostedGlass 嘅新用戶即開；已存 0/1
+    // 嘅用戶跟返自己選擇，唔覆蓋。
     internal static bool FrostedGlassEnabled =>
-        AppSettings.Get("frostedGlass") == "1";
+        AppSettings.GetBool("frostedGlass", true);
 
     // 頻譜：32 頻帶柱，AudioTap 供應；面板收起/暫停唔畫。
     private System.Windows.Threading.DispatcherTimer? _spectrumTimer;
