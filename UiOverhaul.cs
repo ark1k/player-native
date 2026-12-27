@@ -14,7 +14,7 @@ namespace MusicPlayerNative;
 // 「讚好過的歌曲」係清單入面第一行（紫色心），唔再喺上面另開
 // 專輯／歌手／讚好／播放清單導覽掣。所有行同一格線：圖示槽
 // 34 貼齊左邊、文字同一起點、數量貼齊右邊。
-// 背景照舊版：主題色漸變＋柔光暈，動態背景開住會慢慢漂移
+// 背景照舊版：主題色漸變＋柔光暈，動畫背景開住會慢慢漂移
 // （舊版 bgDrift：scale 1.05→1.13、translate -14/10、26s）；
 // 保持不透明。自訂背景圖片／純色贏過漸變層；ui_V2 用 XP 底。
 public partial class MainWindow
@@ -23,8 +23,6 @@ public partial class MainWindow
     private Grid? _overhaulBgLayer;
     private Ellipse? _bgGlowA;
     private Ellipse? _bgGlowB;
-    private Storyboard? _bgDriftStoryboard;
-    private bool _bgDriftRunning;
     private bool _scrollbarMotionHooked;
 
     // ---------- 左欄行（統一格線） ----------
@@ -196,7 +194,7 @@ public partial class MainWindow
                 "Segoe UI Variable Display, Microsoft JhengHei UI, Segoe UI");
     }
 
-    // ---------- 背景：漸變＋光暈＋動態漂移 ----------
+    // ---------- 背景：漸變＋光暈＋動畫背景漂移 ----------
     private bool HasCustomBackground()
     {
         string mode = (AppSettings.Get("bgMode") ?? "").Trim()
@@ -228,8 +226,8 @@ public partial class MainWindow
             && !MaterialEffective;
         if (!show)
         {
-            _bgDriftStoryboard?.Stop(this);
-            _bgDriftRunning = false;
+            // 漸變層收起唔註銷漂移：相位照行，返嚟顯示即接返
+            // 目前姿勢，唔跳返起點（逐幀寫收起嘅層成本可忽略）。
             if (_overhaulBgLayer != null)
                 _overhaulBgLayer.Visibility = Visibility.Collapsed;
             // 自訂背景／ui_V2：側欄底色交返原本邏輯
@@ -357,77 +355,22 @@ public partial class MainWindow
         glow.Fill = brush;
     }
 
-    // 動態背景速度滑桿拖緊即時套用：兩邊 storyboard（漸變層
-    // ＋自訂背景圖片）都用 SetSpeedRatio 改行緊嘅 clock——
-    // 淨改 SpeedRatio 屬性唔影響已開始嘅 clock，之前拉滑桿
-    // 冇反應就係咁。唔重砌背景層、唔重新 Begin，唔跳起點。
+    // 「背景速度」滑桿拖緊即時套用：逐幀驅動每幀讀速度設定，
+    // 拉緊即刻變速，唔重砌背景層、唔跳返起點（BackgroundDrift）。
     internal void ApplyAnimatedBackgroundSpeedLive()
-    {
-        if (_bgDriftStoryboard != null)
-        {
-            double ratio = Motion.AnimatedBackgroundEffectiveSpeed;
-            _bgDriftStoryboard.SpeedRatio = ratio;
-            if (_bgDriftRunning)
-            {
-                try { _bgDriftStoryboard.SetSpeedRatio(this, ratio); }
-                catch { /* 未 Begin/已停：屬性值下次 Begin 生效 */ }
-            }
-        }
-        Appearance.ApplyAnimatedBackgroundSpeed();
-    }
+        => BackgroundDrift.Refresh();
 
     private void StartOrStopBgDrift()
     {
-        bool animated = AppSettings.Get("animatedBg") != "0"
-            && Motion.Enabled;
-        if (!animated || _overhaulBgLayer == null)
-        {
-            _bgDriftStoryboard?.Stop(this);
-            _bgDriftRunning = false;
-            return;
-        }
-        if (_bgDriftStoryboard == null)
-        {
-            // 照舊版 bgDrift 原樣：成層背景（漸變＋光暈一齊）
-            // scale 1.05→1.13、translate (0,0)→(-14,10)，
-            // 26 秒 ease-in-out 來回。唔再兩粒光暈各郁各。
-            _bgDriftStoryboard = new Storyboard();
-            AddDrift(_bgDriftStoryboard, _overhaulBgLayer);
-        }
-        // storyboard 快取重用：已經行緊就唔好再 Begin——重新
-        // Begin 會將漂移跳返起點（每次套用外觀都跳一次）；
-        // 速度同步用 SetSpeedRatio 改行緊嘅 clock。
-        double ratio = Motion.AnimatedBackgroundEffectiveSpeed;
-        _bgDriftStoryboard.SpeedRatio = ratio;
-        if (!_bgDriftRunning)
-        {
-            _bgDriftStoryboard.Begin(this, isControllable: true);
-            _bgDriftRunning = true;
-        }
-        try { _bgDriftStoryboard.SetSpeedRatio(this, ratio); }
-        catch { /* 理論上啱啱 Begin 完唔會失敗，保底唔好爆 */ }
-    }
-
-    private static void AddDrift(Storyboard sb, FrameworkElement layer)
-    {
-        var ease = new SineEase { EasingMode = EasingMode.EaseInOut };
-        void Anim(string property, double from, double to)
-        {
-            var a = new DoubleAnimation(from, to,
-                TimeSpan.FromSeconds(26))
-            {
-                AutoReverse = true,
-                RepeatBehavior = RepeatBehavior.Forever,
-                EasingFunction = ease,
-            };
-            Storyboard.SetTarget(a, layer);
-            Storyboard.SetTargetProperty(a, new PropertyPath(property));
-            sb.Children.Add(a);
-        }
-        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)", 0, -14);
-        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)", 0, 10);
-        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)", 1.05, 1.13);
-        Anim("(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)", 1.05, 1.13);
+        if (_overhaulBgLayer == null) return;
+        // 「動畫背景」係獨立選項（照舊版分開），唔受「界面
+        // 動畫」開關影響。熄咗逐幀驅動會寫返未放大姿勢
+        // （scale 1、translate 0,0），唔再推進相位。
+        if (_overhaulBgLayer.RenderTransform is TransformGroup group
+            && group.Children.Count >= 2
+            && group.Children[0] is ScaleTransform scale
+            && group.Children[1] is TranslateTransform move)
+            BackgroundDrift.Register(_overhaulBgLayer, scale, move);
     }
 
     // ---------- 捲軸 motion（照舊版 mp-scrollbar） ----------

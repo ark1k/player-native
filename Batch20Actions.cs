@@ -1405,41 +1405,8 @@ public partial class MainWindow
             ?? ReadLyricsText(_current) ?? "";
     }
 
-    private async void EditCurrentLyrics()
-    {
-        if (_current == null) { StatusText.Text = "未播放歌曲"; return; }
-        var track = _current;
-        var box = new TextBox
-        {
-            AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Margin = new Thickness(14), FontSize = 14,
-            Text = CurrentLyricsRawText(),
-        };
-        var save = new Button { Content = "儲存", Padding = new Thickness(18, 7, 18, 7), Margin = new Thickness(0, 0, 8, 14) };
-        var cancel = new Button { Content = "取消", Padding = new Thickness(18, 7, 18, 7), Margin = new Thickness(0, 0, 14, 14) };
-        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        row.Children.Add(save); row.Children.Add(cancel);
-        var panel = new DockPanel();
-        DockPanel.SetDock(row, Dock.Bottom);
-        panel.Children.Add(row); panel.Children.Add(box);
-        var win = new Window
-        {
-            Title = $"編輯歌詞 — {track.Title}", Width = 560, Height = 520,
-            Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = panel,
-        };
-        save.Click += (_, _) => win.DialogResult = true;
-        cancel.Click += (_, _) => win.DialogResult = false;
-        if (win.ShowDialog() != true) return;
-        try
-        {
-            await LyricsExtra.SaveEditedLyricsAsync(track, box.Text);
-            StatusText.Text = "歌詞已儲存";
-            if (_current == track) _ = LoadLyricsAsync(track);
-        }
-        catch (Exception ex) { StatusText.Text = $"歌詞儲存失敗：{ex.Message}"; }
-    }
+    // 歌詞編輯器（原文／逐行時間軸兩種模式）喺 LyricsEditor.cs。
+    private void EditCurrentLyrics() => OpenLyricsEditor();
 
     private async void ExportCurrentLyrics()
     {
@@ -1780,9 +1747,9 @@ public partial class MainWindow
         if (key == "uiScale") ApplyUiScale();
         if (key is "animations" or "animSpeed")
             Motion.ApplyToResources();
-        // 動態背景速度拖緊即時 SetSpeedRatio 改行緊嘅 clock，
-        // 唔等去抖、唔重砌背景層，漂移唔跳返起點。照舊版
-        // 背景速度同 animSpeed 分開，animSpeed 唔影響背景。
+        // 背景速度拖緊即時生效：逐幀驅動每幀讀速度，唔等
+        // 去抖、唔重砌背景層，漂移唔跳返起點。照舊版背景
+        // 速度同 animSpeed 分開，animSpeed 唔影響背景。
         if (key == "animatedBgSpeed")
             ApplyAnimatedBackgroundSpeedLive();
         switch (key)
@@ -1897,7 +1864,7 @@ public partial class MainWindow
                 });
                 break;
             case "animatedBgSpeed":
-                // 上面已即時 SetSpeedRatio；唔好行 ApplyAppearanceSettings
+                // 上面已即時生效；唔好行 ApplyAppearanceSettings
                 // 重砌背景層，唔係拖緊滑桿背景會跳返起點。
                 break;
             case "animSpeed":

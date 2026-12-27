@@ -16,15 +16,12 @@ public static class Motion
     public static double Speed =>
         Math.Clamp(AppSettings.GetDouble("animSpeed", 1.0), 0.5, 2.0);
 
-    // 動態背景專屬速度（外觀設定滑桿，0.25–3.0，預設 1.0）。
+    // 背景速度專屬值（外觀設定滑桿，0.25–3.0，預設 1.0）。
     // 照舊版：背景速度同界面動畫速度分開，唔相乘——舊版
     // animationDuration = 26 * 100 / bgSpeedPct，animSpeed
     // 唔影響背景。實際漂移速度就係呢個值本身。
     public static double AnimatedBackgroundSpeed =>
         Math.Clamp(AppSettings.GetDouble("animatedBgSpeed", 1.0), 0.25, 3.0);
-
-    public static double AnimatedBackgroundEffectiveSpeed =>
-        AnimatedBackgroundSpeed;
 
     // 實際時長：熄咗 = 0（即時完成），開住 = 原時長 / 倍率。
     public static double DurationMs(double baseMs)

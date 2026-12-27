@@ -124,6 +124,13 @@ public partial class MainWindow
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        // 歌詞編輯覆蓋彈窗開住：Esc 先閂彈窗，唔順手退出全螢幕。
+        if (e.Key == Key.Escape && _closeLyricsEditorOverlay != null)
+        {
+            _closeLyricsEditorOverlay();
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Escape && _fullscreen)
         {
             SetFullscreen(false);

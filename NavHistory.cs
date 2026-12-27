@@ -74,6 +74,14 @@ public partial class MainWindow
         };
         PreviewMouseUp += (_, e) =>
         {
+            // 歌詞編輯覆蓋彈窗開住：側鍵唔好喺彈窗底下導覽。
+            if (_lyricsEditorOverlay != null
+                && e.ChangedButton is MouseButton.XButton1
+                    or MouseButton.XButton2)
+            {
+                e.Handled = true;
+                return;
+            }
             if (e.ChangedButton == MouseButton.XButton1)
             {
                 e.Handled = true;

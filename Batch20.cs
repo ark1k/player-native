@@ -26,6 +26,7 @@ public partial class MainWindow
         RestylePlaylistNav();
         TrackList.ContextMenu = BuildTrackContextMenu();
         AlbumList.ContextMenu = BuildTrackContextMenu();
+        InitEmbeddedCoverDownloadMenus();
         InitFileDrop(); // 外部檔案拖放統一處理（FileDrop.cs）
         _batch20Ready = true;
     }
@@ -125,6 +126,13 @@ public partial class MainWindow
         menu.Items.Add(addTo);
         menu.Items.Add(Item("釘選封面…", ts => PinCoverFor(ts[0])));
         menu.Items.Add(Item("清除釘選封面", ts => UnpinCoverFor(ts[0])));
+        menu.Items.Add(Item("下載內嵌封面原圖…", ts =>
+        {
+            // 多選時都係下載右鍵嗰首嘅內嵌封面，唔好攞選取清單第一首。
+            Track target = _contextTrack != null && ts.Contains(_contextTrack)
+                ? _contextTrack : ts[0];
+            _ = DownloadEmbeddedCoverAsync(target);
+        }));
         menu.Items.Add(Item("開啟檔案位置", ts =>
         {
             try { Process.Start("explorer.exe", $"/select,\"{ts[0].RealPath}\""); } catch { }
@@ -565,8 +573,10 @@ public partial class MainWindow
         appearance.Children.Add(SettingSlider("bgBlur", "背景模糊（自訂背景圖片）", 0, 60, 24, "px"));
         appearance.Children.Add(SettingText("accentColor", "主色（#RRGGBB，留空跟主題）"));
         appearance.Children.Add(CoverAccentSettingCheck());
-        appearance.Children.Add(SettingCheck("animatedBg", "動態背景（漸變光暈／自訂背景圖片慢慢漂移）", def: true));
-        appearance.Children.Add(SettingSlider("animatedBgSpeed", "動態背景速度", 0.25, 3.0, 1.0, "×"));
+        // 照舊版分開兩個選項：動畫背景開關＋背景速度，
+        // 同「界面動畫」互不影響，淨係控制背景漂移。
+        appearance.Children.Add(SettingCheck("animatedBg", "動畫背景（背景緩慢漂移）", def: true));
+        appearance.Children.Add(SettingSlider("animatedBgSpeed", "背景速度（100% 為預設速度）", 0.25, 3.0, 1.0, "×"));
         appearance.Children.Add(SettingCheck("frostedGlass", "磨砂玻璃", def: true));
         appearance.Children.Add(SettingCheck("spectrum", "頻譜顯示"));
         appearance.Children.Add(SettingCheck("coverRotate", "封面旋轉"));

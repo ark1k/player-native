@@ -5,7 +5,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 
@@ -565,7 +564,7 @@ public static class Appearance
     }
 
     // 預模糊：即時 BlurEffect 掛喺全窗背景圖上面，WPF 要留
-    // 全窗中間表面，動態背景逐幀郁仲要逐幀重算模糊，RAM/CPU
+    // 全窗中間表面，動畫背景逐幀郁仲要逐幀重算模糊，RAM/CPU
     // 都食。模糊結果本身唔變，一次過喺細圖上面焗好（模糊咗
     // 嘅圖放大顯示同即時模糊肉眼一樣），之後淨係貼圖+transform。
     private static BitmapSource? _bgBlurCache;
@@ -667,37 +666,15 @@ public static class Appearance
         return themeBrush;
     }
 
-    // 自訂背景圖片漂移 storyboard（可控）：速度滑桿拖緊靠
-    // SetSpeedRatio 即時跟，唔使重砌背景層、唔跳返起點。
-    private static Storyboard? _bgImageDriftStoryboard;
-    private static FrameworkElement? _bgImageDriftHost;
-
-    public static void ApplyAnimatedBackgroundSpeed()
-    {
-        if (_bgImageDriftStoryboard == null) return;
-        double ratio = Motion.AnimatedBackgroundEffectiveSpeed;
-        _bgImageDriftStoryboard.SpeedRatio = ratio;
-        // 行緊嘅 storyboard 改 SpeedRatio 屬性唔會影響已開始
-        // 嘅 clock（之前拉速度滑桿冇反應就係咁）；要用
-        // SetSpeedRatio(containingObject, ratio) 先真係即時變速，
-        // 而且唔跳返起點。
-        if (_bgImageDriftHost != null)
-        {
-            try { _bgImageDriftStoryboard.SetSpeedRatio(_bgImageDriftHost, ratio); }
-            catch { /* 未 Begin/已停：屬性值會喺下次 Begin 生效 */ }
-        }
-    }
+    // 自訂背景圖片漂移：逐幀驅動見 BackgroundDrift.cs（唔用
+    // Storyboard，實機靜止唔郁）。呢度只記住目前嗰張圖元素，
+    // 背景層重砌／拆走嗰陣註銷舊圖，唔好繼續寫已拆走嘅元素。
+    private static FrameworkElement? _bgImageDriftElement;
 
     private static void StopAnimatedBackgroundDrift()
     {
-        if (_bgImageDriftStoryboard != null
-            && _bgImageDriftHost != null)
-        {
-            try { _bgImageDriftStoryboard.Stop(_bgImageDriftHost); }
-            catch { /* 舊層已拆走，停唔到都唔阻新層 */ }
-        }
-        _bgImageDriftStoryboard = null;
-        _bgImageDriftHost = null;
+        BackgroundDrift.Unregister(_bgImageDriftElement);
+        _bgImageDriftElement = null;
     }
 
     // 砌背景層：底圖（可模糊）+ 黑色暗度遮罩，唔截滑鼠。
@@ -722,8 +699,9 @@ public static class Appearance
             if (img != null)
             {
                 double blur = settings.BackgroundBlur;
-                bool animated = AppSettings.Get("animatedBg") != "0"
-                    && Motion.Enabled;
+                // 「動畫背景」係獨立選項（照舊版分開），唔受
+                // 「界面動畫」開關影響。
+                bool animated = BackgroundDrift.Enabled;
                 var image = new Image
                 {
                     // 模糊預先焗入細圖，唔掛即時 BlurEffect
@@ -731,7 +709,7 @@ public static class Appearance
                     Source = blur >= 4
                         ? BlurredBackground(settings, img) : img,
                     Stretch = ToStretch(settings.Fit),
-                    // 模糊會令邊緣變淡，放大少少遮住淡邊；動態背景
+                    // 模糊會令邊緣變淡，放大少少遮住淡邊；動畫背景
                     // 慢速推近/平移都要預留邊，唔好露出底色。
                     Margin = new Thickness(
                         -(blur * 1.2 + (animated ? 30 : 0))),
@@ -739,46 +717,17 @@ public static class Appearance
                 };
                 if (animated)
                 {
-                    // 舊版動態背景原樣（bgDrift）：成層背景
+                    // 舊版動畫背景原樣（bgDrift）：成層背景
                     // scale 1.05→1.13、translate (0,0)→(-14,10)，
                     // 26 秒 ease-in-out 來回；inset -30 預留邊。
-                    // 設定「動態背景」可開關；只郁 transform，唔重排。
+                    // 逐幀寫 transform（BackgroundDrift），
+                    // 「背景速度」滑桿即時改變推進率，唔跳起點。
                     var scale = new ScaleTransform(1.05, 1.05);
                     var move = new TranslateTransform(0, 0);
                     image.RenderTransform = new TransformGroup
                     { Children = new TransformCollection { scale, move } };
-                    var ease = new SineEase
-                    { EasingMode = EasingMode.EaseInOut };
-                    // 基本時長 26 秒（舊版原值），實際速度由
-                    // storyboard SpeedRatio 控制（淨動態背景速度，
-                    // 100% 即 26 秒一程，300% 即約 8.7 秒）。
-                    var sb = new Storyboard
-                    {
-                        SpeedRatio =
-                            Motion.AnimatedBackgroundEffectiveSpeed,
-                    };
-                    void Drift(DependencyProperty prop, double from, double to,
-                        Animatable target)
-                    {
-                        var a = new DoubleAnimation(from, to,
-                            TimeSpan.FromSeconds(26))
-                        {
-                            AutoReverse = true,
-                            RepeatBehavior = RepeatBehavior.Forever,
-                            EasingFunction = ease,
-                        };
-                        Storyboard.SetTarget(a, target);
-                        Storyboard.SetTargetProperty(
-                            a, new PropertyPath(prop));
-                        sb.Children.Add(a);
-                    }
-                    Drift(ScaleTransform.ScaleXProperty, 1.05, 1.13, scale);
-                    Drift(ScaleTransform.ScaleYProperty, 1.05, 1.13, scale);
-                    Drift(TranslateTransform.XProperty, 0, -14, move);
-                    Drift(TranslateTransform.YProperty, 0, 10, move);
-                    _bgImageDriftStoryboard = sb;
-                    _bgImageDriftHost = image;
-                    sb.Begin(image, isControllable: true);
+                    _bgImageDriftElement = image;
+                    BackgroundDrift.Register(image, scale, move);
                 }
                 if (blur > 0 && blur < 4)
                 {
