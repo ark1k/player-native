@@ -1970,7 +1970,7 @@ public partial class MainWindow
                 else
                     AppSettings.Set("bgMode", "image");
                 Debounce(ref _appearanceDebounce, 200,
-                    ApplyAppearanceSettings);
+                    () => ApplyAppearanceSettings());
                 break;
             case "bgColor":
                 // 打緊色碼未完整唔好切模式；打啱先至生效，清空返主題/圖。
@@ -1981,7 +1981,7 @@ public partial class MainWindow
                     && string.IsNullOrWhiteSpace(AppSettings.Get("bgImage")))
                     AppSettings.Set("bgMode", "theme");
                 Debounce(ref _appearanceDebounce, 300,
-                    ApplyAppearanceSettings);
+                    () => ApplyAppearanceSettings());
                 break;
             case "bgMode":
             case "bgDarkness":
@@ -1999,7 +1999,7 @@ public partial class MainWindow
             case "coverRotate":
             case "theme": // 轉主題會覆寫自訂主色，套返一次
                 Debounce(ref _appearanceDebounce, 200,
-                    ApplyAppearanceSettings);
+                    () => ApplyAppearanceSettings());
                 break;
             case "searchCentered":
                 // 即時還原/置中，唔等外觀去抖，撳完即刻郁。
@@ -2087,7 +2087,7 @@ public partial class MainWindow
                 // 頻譜喺右面板，開咗但面板收起會以為冇反應，
                 // 開嗰陣順手展開右面板俾用戶睇到。
                 Debounce(ref _appearanceDebounce, 200,
-                    ApplyAppearanceSettings);
+                    () => ApplyAppearanceSettings());
                 if (AppSettings.Get("spectrum") == "1" && !_lyricsVisible
                     && _uiVersion == 1)
                     SetRightPanel("lyrics");

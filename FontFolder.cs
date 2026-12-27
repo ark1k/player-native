@@ -151,6 +151,25 @@ public partial class MainWindow
         return result;
     }
 
+    // GlyphTypeface.FamilyNames 用 CultureInfo 做 key，
+    // FontFamily.FamilyNames 用 XmlLanguage，兩個都要接。
+    private static string? PickFamilyName(
+        IDictionary<System.Globalization.CultureInfo, string> names)
+    {
+        foreach (string lang in new[] { "en-US", "zh-TW", "zh-HK", "zh-CN" })
+        {
+            System.Globalization.CultureInfo culture;
+            try { culture = System.Globalization.CultureInfo.GetCultureInfo(lang); }
+            catch { continue; }
+            if (names.TryGetValue(culture, out string? name)
+                && !string.IsNullOrWhiteSpace(name))
+                return name.Trim();
+        }
+        foreach (string name in names.Values)
+            if (!string.IsNullOrWhiteSpace(name)) return name.Trim();
+        return null;
+    }
+
     private static string? PickFamilyName(
         IDictionary<XmlLanguage, string> names)
     {
