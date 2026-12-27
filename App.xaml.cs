@@ -36,12 +36,54 @@ public partial class App : Application
     // 參數係第二次啟動嘅命令列參數。
     public static event Action<string[]>? SecondInstanceActivated;
 
+    // UI 線程未捕捉例外計數：偶發一次記錄低照行（唔好成個程式死），
+    // 短時間連續爆就係死循環，記錄後結束並話俾用戶知睇邊度。
+    private int _uiExceptionCount;
+    private DateTime _uiExceptionWindowStart = DateTime.MinValue;
+
     protected override void OnStartup(StartupEventArgs e)
     {
+        // 全域例外記錄最先裝：之後任何啟動步驟拋例外都有 crash.log，
+        // 唔再靜默死到用戶只知「開唔到」。
+        DispatcherUnhandledException += (_, args) =>
+        {
+            CrashLog.Write("DispatcherUnhandledException", args.Exception);
+            DateTime now = DateTime.UtcNow;
+            if (now - _uiExceptionWindowStart > TimeSpan.FromSeconds(10))
+            {
+                _uiExceptionWindowStart = now;
+                _uiExceptionCount = 0;
+            }
+            if (++_uiExceptionCount <= 5)
+            {
+                args.Handled = true; // 偶發例外唔殺成個程式
+                return;
+            }
+            MessageBox.Show(
+                "程式連續出錯，已記錄到：\n" + CrashLog.LogPath +
+                "\n請將呢個檔案截圖/傳俾開發者跟進。",
+                "Music Player Native", MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            Shutdown();
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+            CrashLog.Write("AppDomain.UnhandledException",
+                args.ExceptionObject as Exception);
+        System.Threading.Tasks.TaskScheduler.UnobservedTaskException +=
+            (_, args) =>
+            {
+                CrashLog.Write("UnobservedTaskException", args.Exception);
+                args.SetObserved();
+            };
+
         // Velopack 安裝/更新/解除安裝 hook：必須最先行，唔係安裝時會開錯視窗。
         // 單一實例檢查要喺 Velopack 之後：安裝 hook 程序會即刻結束，
         // 唔應該攞住 Mutex 阻住真正嗰個實例。
-        VelopackApp.Build().Run();
+        // 唔俾 Velopack 喺啟動時自動套用待套用更新包：套用失敗嘅包
+        // 卡喺 packages\ 入面會令每次撳捷徑都入 updater 又出返嚟、
+        // 永遠開唔到視窗，重開機都唔好。更新一律經 CheckForUpdatesAsync
+        // 下載完 WaitExitThenApplyUpdates 套用，唔靠 startup auto-apply。
+        VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
         // 明確 AUMID：俾 Windows 一個穩定程式身份，SMTC 媒體工作階段
         // 先會正確註冊同被系統選中做目前媒體 session（背景媒體鍵靠佢，
         // 唔靠視窗焦點；冇 AUMID 嗰陣 session 身份唔穩，背景派唔到鍵，
@@ -51,15 +93,71 @@ public partial class App : Application
 
         if (!TryBecomeSingleInstance(e.Args))
         {
-            // 已經有實例行緊，啱啱已經通知佢聚焦。唔好俾 StartupUri
-            // 再開一個 MainWindow 出嚟，直接結束呢個程序。
-            StartupUri = null;
+            // 已經有實例行緊，啱啱已經通知佢聚焦（或對方卡死，
+            // TryBecomeSingleInstance 已彈訊息講明點救）。唔開第二個
+            // MainWindow，直接結束呢個程序。
             Shutdown();
             return;
         }
         StartActivationPipeServer();
         RoundedCoverClip.Register();
         base.OnStartup(e);
+        ShowMainWindowWithSafeMode();
+    }
+
+    // 開主視窗（唔再用 StartupUri，失敗先有得接）：
+    // 第一次失敗多數係存低嘅外觀/視窗設定令啟動崩潰（自訂背景、
+    // 窗口材質、介面縮放、自訂圖標、視窗尺寸）。備份 settings.ini
+    // 之後清走呢批高危 key 用安全模式重試一次；音樂庫、清單、讚好、
+    // 音量等唔郁。重試都失敗先彈訊息講明 crash.log 位置。
+    private void ShowMainWindowWithSafeMode()
+    {
+        try
+        {
+            var window = new MainWindow();
+            MainWindow = window;
+            window.Show();
+            return;
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("MainWindow 首次啟動失敗，進入安全模式", ex);
+        }
+
+        string? backup = AppSettings.BackupSettingsFile();
+        AppSettings.Remove(
+            "bgMode", "bgImage", "bgColor", "bgDarkness", "bgBlur",
+            "bgOpacity", "bgFit", "windowMaterial", "uiScale",
+            "appIcon", "customIcon", "iconPath", "accentColor",
+            "winWidth", "winHeight", "winLeft", "winTop", "winState",
+            "uiVersionV16", "uiVersion", "animations", "animSpeed",
+            "frostedGlass", "animatedBg", "theme", "uiFont",
+            "searchCentered", "sidebarCollapsed", "rightPanel",
+            "mainView", "lyricsVisible", "spectrum", "coverRotate",
+            "accentFromCover", "accentFromCoverXp");
+        try
+        {
+            var window = new MainWindow();
+            MainWindow = window;
+            window.Show();
+            MessageBox.Show(
+                "之前嘅外觀設定令程式開唔到，已用安全模式開啟" +
+                "（背景/材質/縮放/圖標還原預設，音樂庫同清單不受影響）。" +
+                (backup != null ? $"\n舊設定已備份：{backup}" : ""),
+                "Music Player Native", MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("MainWindow 安全模式啟動仍然失敗", ex);
+            MessageBox.Show(
+                "程式開唔到，錯誤已記錄到：\n" + CrashLog.LogPath +
+                "\n請重新安裝最新版 Setup（唔會刪音樂庫同設定），" +
+                "仍然唔得就將 crash.log 傳俾開發者。",
+                "Music Player Native", MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            Shutdown();
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -113,9 +211,16 @@ public partial class App : Application
                 return false;
         }
 
-        // 等咗約 5 秒都攞唔到 Mutex 又通知唔到：對方可能卡死。
-        // 寧願結束都唔開第二個視窗（兩個實例一齊寫設定/播歌更差），
-        // 用戶再撳多次圖標就得。
+        // 等咗約 5 秒都攞唔到 Mutex 又通知唔到：對方可能卡死/收埋咗
+        // 喺系統匣冇反應。舊版靜默結束，用戶只知「撳極都開唔到」。
+        // 而家講明點救：先睇系統匣，唔得就工作管理員結束程序再開。
+        CrashLog.Write("單一實例通知失敗（舊實例可能卡死）", null);
+        MessageBox.Show(
+            "程式已經開咗但冇反應（可能收埋喺系統匣或卡死）。\n" +
+            "請先撳右下角系統匣圖示；仍然唔得，開工作管理員" +
+            "結束 MusicPlayerNative 再重新開啟。",
+            "Music Player Native", MessageBoxButton.OK,
+            MessageBoxImage.Warning);
         return false;
     }
 

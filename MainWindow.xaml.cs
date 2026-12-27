@@ -238,6 +238,8 @@ public partial class MainWindow : Window
     private DateTime _fadeStart;
     private double _fadeDuration;
     private bool _settingsReady;
+    private static MainWindow? _secondInstanceOwner;
+    private static bool _secondInstanceHooked;
 
     public MainWindow()
     {
@@ -264,14 +266,23 @@ public partial class MainWindow : Window
         InitWiring();
         // 第二次啟動帶檔案參數（檔案總管開歌/拖去圖標）：聚焦之餘
         // 將檔案加入音樂庫，舊版參數傳到嚟冇人用，淨係聚焦。
-        App.SecondInstanceActivated += args =>
+        // 安全模式會第二次建構 MainWindow，訂閱只做一次並指向最新
+        // 嗰個實例，免半成品視窗都收到通知重複加檔。
+        _secondInstanceOwner = this;
+        if (!_secondInstanceHooked)
         {
-            ShowMainWindow();
-            var files = args.Where(a =>
-                File.Exists(a) || Directory.Exists(a)).ToList();
-            if (files.Count > 0)
-                _ = AddPathsToLibraryAsync(files);
-        };
+            _secondInstanceHooked = true;
+            App.SecondInstanceActivated += args =>
+            {
+                MainWindow? owner = _secondInstanceOwner;
+                if (owner == null) return;
+                owner.ShowMainWindow();
+                var files = args.Where(a =>
+                    File.Exists(a) || Directory.Exists(a)).ToList();
+                if (files.Count > 0)
+                    _ = owner.AddPathsToLibraryAsync(files);
+            };
+        }
         // 自訂背景/主色重開還原：舊版冇人喺啟動叫 ApplyAppearanceSettings，
         // 存咗都唔套用。要喺 InitUiVersions（Themes.Apply 覆寫主色）同
         // InitBatch20（設定頁建成）之後先套，watcher 負責之後即時變更。
@@ -286,14 +297,21 @@ public partial class MainWindow : Window
         _timer.Start();
         Loaded += (_, _) =>
         {
-            LoadLibrary();
-            HookTrackListScroll();
-            StartPerfProbe();
+            // 每步獨立保護：一步拋例外唔好拖死成個啟動（之前 Loaded
+            // 任一步衰都係視窗閃一閃就冇，冇任何訊息）。
+            void Step(string name, Action action)
+            {
+                try { action(); }
+                catch (Exception ex) { CrashLog.Write($"Loaded:{name}", ex); }
+            }
+            Step("LoadLibrary", LoadLibrary);
+            Step("HookTrackListScroll", HookTrackListScroll);
+            Step("StartPerfProbe", StartPerfProbe);
             // 整合初始化（SMTC COM/hook/系統匣）同更新檢查唔好同首幀
             // 渲染+音樂庫載入爭 UI 線程，延到背景優先級先做。
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
-                () => InitIntegrations());
-            ScheduleSettingsPrewarm();
+                () => Step("InitIntegrations", InitIntegrations));
+            Step("ScheduleSettingsPrewarm", ScheduleSettingsPrewarm);
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
                 async () =>
                 {
@@ -1568,7 +1586,25 @@ endlessNewRound = false;
         PerfDiagText.Text = "已重置，操作一陣再睇。";
     }
 
+    private DateTime _timerErrorLoggedAt = DateTime.MinValue;
+
     private void Timer_Tick(object? sender, EventArgs e)
+    {
+        // 33ms 一 tick：入面任何一步拋例外之前都係成個程式死。
+        // 而家記錄低（節流，唔好每 tick 寫檔）照行下一 tick。
+        try { Timer_TickInner(); }
+        catch (Exception ex)
+        {
+            if (DateTime.UtcNow - _timerErrorLoggedAt
+                > TimeSpan.FromSeconds(30))
+            {
+                _timerErrorLoggedAt = DateTime.UtcNow;
+                CrashLog.Write("Timer_Tick", ex);
+            }
+        }
+    }
+
+    private void Timer_TickInner()
     {
         long tickStart = System.Diagnostics.Stopwatch.GetTimestamp();
         Timer_TickCore();
@@ -1989,9 +2025,11 @@ endlessNewRound = false;
             StopPlayback(manual: true);
             Application.Current.Shutdown();
         }
-        catch
+        catch (Exception ex)
         {
-            // 更新失敗唔彈錯誤阻使用
+            // 更新失敗唔彈錯誤阻使用，但要留記錄：之前 catch-all 吞晒，
+            // 靜默更新出事用戶同我哋都完全冇證據。
+            CrashLog.Write("CheckForUpdatesAsync", ex);
             if (manual) UpdateStatusText.Text = "檢查更新失敗，稍後再試";
         }
         finally

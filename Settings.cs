@@ -69,8 +69,49 @@ public static class AppSettings
     }
 
     public static double GetDouble(string key, double fallback)
-        => double.TryParse(Get(key), NumberStyles.Float, CultureInfo.InvariantCulture, out double v)
-            ? v : fallback;
+    {
+        // NaN/Infinity 都要當壞值：Math.Clamp(NaN) 返 NaN，之後寫入
+        // WPF Opacity/Width/Slider.Value 會拋例外，啟動即死而且冇訊息。
+        if (!double.TryParse(Get(key), NumberStyles.Float,
+                CultureInfo.InvariantCulture, out double v)
+            || double.IsNaN(v) || double.IsInfinity(v))
+            return fallback;
+        return v;
+    }
+
+    // 安全模式啟動用：刪走指定 key（例如令啟動崩潰嘅外觀設定），
+    // 即時寫檔。刪之前呼叫端要先備份成個 settings.ini。
+    public static void Remove(params string[] keys)
+    {
+        lock (_lock)
+        {
+            var dict = Load();
+            bool changed = false;
+            foreach (string key in keys)
+                changed |= dict.Remove(key);
+            if (!changed) return;
+            System.Threading.Interlocked.Increment(ref _version);
+            _dirty = true;
+        }
+        Flush();
+    }
+
+    // 備份目前設定檔（安全模式改設定之前用，俾用戶/我哋還原）。
+    // 回傳備份路徑；冇設定檔或備份失敗回傳 null，唔拋例外。
+    public static string? BackupSettingsFile()
+    {
+        try
+        {
+            Flush();
+            if (!File.Exists(SettingsPath)) return null;
+            string backup = SettingsPath + ".crash-backup-" +
+                DateTime.Now.ToString("yyyyMMdd-HHmmss",
+                    CultureInfo.InvariantCulture);
+            File.Copy(SettingsPath, backup, overwrite: true);
+            return backup;
+        }
+        catch { return null; }
+    }
 
     // 開關型設定：存 "1"/"0"；未存過用 def。CUE/Discord 消費端共用，
     // 免每個位自己寫 Get(...) == "1" 又寫錯預設值。

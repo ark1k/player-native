@@ -26,33 +26,36 @@ jobs:
       - name: Install Velopack CLI
         shell: pwsh
         run: |
-          dotnet tool install -g vpk
+          # vpk CLI 版本鎖死同 csproj Velopack SDK 一致（0.0.1298）：
+          # 之前唔鎖版，打包 CLI 同 runtime SDK 差好多代，更新包
+          # 格式唔夾可以令靜默更新套用失敗、安裝目錄唔完整開唔到。
+          dotnet tool install -g vpk --version 0.0.1298
           "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Pack installer
         shell: pwsh
         run: |
-          $version = "0.1.25-beta1"
+          $version = "0.1.26-beta1"
           vpk pack --packId MusicPlayerNative --packVersion $version `
             --packDir publish --mainExe MusicPlayerNative.exe `
-            --packTitle "Music Player Native" --outputDir releases
+            --packTitle "Music Player Native" --icon app.ico --outputDir releases
           $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe not produced" }
-          Copy-Item $setup.FullName "Music-Player-Native-beta1.25-Setup.exe"
+          Copy-Item $setup.FullName "Music-Player-Native-beta1.26-Setup.exe"
           Get-ChildItem releases
 
       - name: Create prerelease
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Music Player Native 原生試用版 beta1.25
+          name: Music Player Native 原生試用版 beta1.26
           prerelease: true
           body: |
-            WPF 原生試用版（beta1.25），與現有版分開安裝、互不覆蓋。
+            WPF 原生試用版（beta1.26），與現有版分開安裝、互不覆蓋。
             讀取現有音樂庫（%APPDATA%\Music Player\library.db，只讀），不用重新加歌。
             包含：歌曲清單（虛擬化、封面縮圖）、搜尋（歌名/歌手/專輯）、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界、五套主題配色、自動更新、本地歌詞（中央/同名/內嵌，同步高亮）、播放清單、讚好、隨機/循環、接下來播放、設定（EQ/無縫/淡入淡出/正常化/輸出裝置）。
-            beta1.25：拉檔真接通（拖檔/資料夾入視窗入庫、拖去清單/讚好行入清單）、窗口材質真透出（下拉揀 Mica/Acrylic）、介面縮放全介面、動畫開關/速度全覆蓋、gapless 背景真預載、crossfade 計變速、舊版歌詞偏移遷移讀取（正負換算）、左欄食邊修復+滑動選中指示、底欄/全螢幕/右欄封面圓角、大檢查 bug 修復（歌詞串首、Discord 串行送出、讚好檔原子寫、清除釘選復活、名含讚好清單、資料夾列舉背景化、JSON 損壞備份、CUE 引用 remap、歌詞快取標記、[offset:] 套用、封面失效、重新整理重讀標籤、匯入匯出清單、導覽歷史用 Id 等）。半做：視覺效果自己寫 preset 後一批。
+            beta1.26：開唔到緊急修復（啟動崩潰記錄 crash.log、外觀設定安全模式自動重試、壞數值過濾、單一實例卡死彈訊息講點救、Velopack 唔再啟動自動套用待套用更新包、vpk 打包版本鎖死同 SDK 一致、更新失敗留記錄）+ 靚 default icon（炭灰陶土音符，桌面/開始/工作列唔再空白藍格）+ 桌面圖示即時更新修根源。半做：視覺效果自己寫 preset 後一批。
             視覺效果為音訊反應引擎+preset 輪換，libprojectM 原生嵌入之後再接。
           files: |
-            Music-Player-Native-beta1.25-Setup.exe
+            Music-Player-Native-beta1.26-Setup.exe
             releases/*

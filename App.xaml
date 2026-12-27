@@ -3,8 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:MusicPlayerNative"
              xmlns:sys="clr-namespace:System;assembly=mscorlib"
-             xmlns:primitives="clr-namespace:System.Windows.Controls.Primitives;assembly=PresentationFramework"
-             StartupUri="MainWindow.xaml">
+             xmlns:primitives="clr-namespace:System.Windows.Controls.Primitives;assembly=PresentationFramework">
     <Application.Resources>
         <!-- 界面動畫統一倍率（Motion.ApplyToResources 即時更新）：
              所有 XAML Storyboard SpeedRatio 綁呢個資源，animations

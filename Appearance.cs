@@ -1232,7 +1232,13 @@ public static class Appearance
     {
         if (string.IsNullOrWhiteSpace(path))
         {
-            window.Icon = null;
+            // 還原靚 default icon（app.ico），唔好 null 出藍格。
+            try
+            {
+                window.Icon = new BitmapImage(new Uri(
+                    "pack://application:,,,/app.ico"));
+            }
+            catch { window.Icon = null; }
             ShortcutIcon.ApplyToShortcuts(null);
             return true;
         }
