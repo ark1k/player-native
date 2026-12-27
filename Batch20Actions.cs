@@ -643,7 +643,7 @@ public partial class MainWindow
             // 成個刷新後台行：撳掣即刻出狀態、讓路俾介面畫一幀，
             // 掃描/重讀/存檔/清 RAM 全部背景，淨套用結果返 UI。
             StatusText.Text = "重新整理中…";
-            await Dispatcher.Yield(
+            await System.Windows.Threading.Dispatcher.Yield(
                 System.Windows.Threading.DispatcherPriority.Background);
             // 自動掃描開關（預設關）開咗先掃已知資料夾；舊版無條件掃，
             // 關閉狀態下重新整理都會自動加新歌，違反舊版預設行為。
@@ -691,7 +691,7 @@ public partial class MainWindow
                                     $"重新整理中… {done}/{total}");
                     },
                 }));
-            await Dispatcher.Yield(
+            await System.Windows.Threading.Dispatcher.Yield(
                 System.Windows.Threading.DispatcherPriority.Background);
             // 套返 UI 狀態：資料未變嘅歌重用舊 Track 物件（連封面
             // 縮圖/選取/歷史引用一齊保留），唔好每次刷新成庫換新
