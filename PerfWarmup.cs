@@ -161,6 +161,68 @@ public partial class MainWindow
         });
     }
 
+    // 記憶體診斷（設定→診斷截圖可見）：工作集/私人位元組/
+    // GC heap 分開顯示，先分得清係真保留定 heap 未還俾 OS；
+    // 封面各快取張數乘解碼尺寸估算，邊個桶爆一睇就知。
+    internal string MemoryDiagLine()
+    {
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetCurrentProcess();
+            double ws = proc.WorkingSet64 / 1048576.0;
+            double priv = proc.PrivateMemorySize64 / 1048576.0;
+            double heap = GC.GetTotalMemory(false) / 1048576.0;
+            int albumCached, albumHeld, thumbDistinct, cover512;
+            lock (_albumCoverCache) albumCached = _albumCoverCache.Count;
+            albumHeld = _albumBlocks.Count(b => b.CoverLarge != null);
+            thumbDistinct = _all.Where(t => t.CoverThumb != null)
+                .Select(t => t.CoverThumb).Distinct().Count();
+            lock (_cover512Cache) cover512 = _cover512Cache.Count;
+            double albumMb = albumHeld * 320.0 * 320 * 4 / 1048576;
+            double thumbMb = thumbDistinct * 68.0 * 68 * 4 / 1048576;
+            return $"記憶體：工作集 {ws:0} MB，私人 {priv:0} MB，"
+                + $"GC heap {heap:0} MB\n"
+                + $"專輯大封面：區塊持有 {albumHeld} 張"
+                + $"（約 {albumMb:0.0} MB），快取 {albumCached}/48；"
+                + $"細封面 {thumbDistinct} 張（約 {thumbMb:0.0} MB）；"
+                + $"512 快取 {cover512}/32";
+        }
+        catch { return "記憶體：無法讀取"; }
+    }
+
+    // 最小化/收埋系統匣嗰陣背景回收一次：封面解碼短命大陣列
+    // 令 heap 漲完唔還，閒置時 aggressive GC 還返俾 OS；
+    // 唔喺使用中途做，唔會令操作卡一下。音樂照播（音訊線程
+    // 分開），只係 UI 可能喺還原嗰刻慢少少。
+    private int _idleTrimGen;
+    internal void ScheduleIdleMemoryTrim()
+    {
+        int gen = ++_idleTrimGen;
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            await System.Threading.Tasks.Task.Delay(2000);
+            if (gen != _idleTrimGen) return;
+            bool hidden = false;
+            try
+            {
+                hidden = Dispatcher.Invoke(() =>
+                    WindowState == System.Windows.WindowState.Minimized
+                    || !IsVisible);
+            }
+            catch { return; }
+            if (!hidden) return;
+            try
+            {
+                GC.Collect(2, GCCollectionMode.Aggressive,
+                    blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(2, GCCollectionMode.Aggressive,
+                    blocking: true, compacting: true);
+            }
+            catch { /* 回收失敗唔影響任何功能 */ }
+        });
+    }
+
     private static void Prepare(Type type, string method)
     {
         foreach (var m in type.GetMethods(

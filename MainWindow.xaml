@@ -339,7 +339,7 @@
                     <ListBox Grid.Row="2" x:Name="AlbumNavList" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                             VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1"
+                             VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5"
                              VirtualizingPanel.CacheLengthUnit="Page"
                              SelectionChanged="AlbumNavList_SelectionChanged">
                         <ListBox.ItemContainerStyle>
@@ -996,7 +996,7 @@
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          ScrollViewer.VerticalScrollBarVisibility="Hidden"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1" VirtualizingPanel.CacheLengthUnit="Page">
+                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
                             <Setter Property="Focusable" Value="False"/>
@@ -1052,7 +1052,7 @@
                          Foreground="{DynamicResource TextBrush}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1" VirtualizingPanel.CacheLengthUnit="Page"
+                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
                          MouseLeftButtonUp="QueueList_MouseLeftButtonUp">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
@@ -1279,11 +1279,9 @@
             </Border.RenderTransform>
             <Grid>
                 <!-- 背景：封面模糊放大底色（舊版），靜態圖+模糊，唔逐幀重繪 -->
-                <Image x:Name="FsBgImage" Stretch="UniformToFill" Opacity="0.55">
-                    <Image.Effect>
-                        <BlurEffect Radius="70" KernelType="Gaussian" RenderingBias="Performance"/>
-                    </Image.Effect>
-                </Image>
+                <!-- 模糊預先焗入 320px 細圖（LoadLargeCoverAsync），
+                     唔掛即時 BlurEffect 全窗表面食 RAM -->
+                <Image x:Name="FsBgImage" Stretch="UniformToFill" Opacity="0.55"/>
                 <Border Background="{DynamicResource BaseBrush}" Opacity="0.45"/>
             <!-- 頂部留 54px：避開 WindowChrome CaptionHeight=40 隱形標題列拖動區，分頁掣先撳得到 -->
             <DockPanel Margin="40,54,40,24">
@@ -1393,7 +1391,7 @@
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  ScrollViewer.VerticalScrollBarVisibility="Hidden"
                                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                                 VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1"
+                                 VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5"
                                  VirtualizingPanel.CacheLengthUnit="Page">
                             <ListBox.ItemContainerStyle>
                                 <Style TargetType="ListBoxItem">
@@ -1454,7 +1452,7 @@
                                  Foreground="{DynamicResource TextBrush}"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                                 VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="1,1"
+                                 VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5"
                                  VirtualizingPanel.CacheLengthUnit="Page"
                                  MouseLeftButtonUp="QueueList_MouseLeftButtonUp">
                             <ListBox.ItemContainerStyle>

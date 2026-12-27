@@ -187,8 +187,10 @@ namespace MusicPlayerNative.Flac
                     {
                         lock (ScanCacheLock)
                         {
-                            if (ScanCache.Count > 64) ScanCache.Clear();
+                            ScanCache.Remove(cacheKey);
                             ScanCache[cacheKey] = (scan.Frames, scan.TotalSamples);
+                            while (ScanCache.Count > 24)
+                                ScanCache.Remove(ScanCache.Keys.First());
                         }
                     }
                 }

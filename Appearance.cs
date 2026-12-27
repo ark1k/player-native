@@ -470,13 +470,25 @@ public static class Appearance
     private static BitmapImage? _bgCache;
     private static readonly object _bgCacheLock = new();
 
+    // 解碼寬按模糊度分桶：模糊越大越唔使高解像（預設模糊 24
+    // 之前照解 2560 闊，約 14MB 一張再加即時 BlurEffect 全窗
+    // 中間表面）。模糊調返低嗰陣桶唔同會重新解碼，畫質跟返。
+    private static int BackgroundDecodeWidth(AppearanceSettings settings)
+        => settings.BackgroundBlur >= 16 ? 1280
+            : settings.BackgroundBlur >= 8 ? 1600 : 2048;
+
+    private static string BackgroundCacheKey(
+        AppearanceSettings settings, string path)
+        => path + "|" + File.GetLastWriteTimeUtc(path).Ticks
+            + "|" + BackgroundDecodeWidth(settings);
+
     public static bool IsBackgroundImageCached(AppearanceSettings settings)
     {
         string path = settings.BackgroundImagePath.Trim();
         if (path.Length == 0 || !File.Exists(path)) return true;
         try
         {
-            string key = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
+            string key = BackgroundCacheKey(settings, path);
             lock (_bgCacheLock) return _bgCache != null && _bgCacheKey == key;
         }
         catch { return true; }
@@ -495,7 +507,7 @@ public static class Appearance
         }
         try
         {
-            string key = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
+            string key = BackgroundCacheKey(settings, path);
             lock (_bgCacheLock)
             {
                 if (_bgCache != null && _bgCacheKey == key) return _bgCache;
@@ -507,10 +519,25 @@ public static class Appearance
             var bmp = new BitmapImage();
             bmp.BeginInit();
             bmp.UriSource = new Uri(path, UriKind.Absolute);
-            bmp.DecodePixelWidth = 2560;
+            bmp.DecodePixelWidth = BackgroundDecodeWidth(settings);
             bmp.CacheOption = BitmapCacheOption.OnLoad;
             bmp.EndInit();
             bmp.Freeze();
+            // 直度圖淨 cap 寬會解到好高（1080x1920 按寬 2048
+            // 解約 2048x3640，約 28MB）。高過寬 1.2 倍就按高
+            // 1600 重解，總像素封頂，顯示裁剪結果不變。
+            if (bmp.PixelHeight > bmp.PixelWidth * 1.2
+                && bmp.PixelHeight > 1600)
+            {
+                var tall = new BitmapImage();
+                tall.BeginInit();
+                tall.UriSource = new Uri(path, UriKind.Absolute);
+                tall.DecodePixelHeight = 1600;
+                tall.CacheOption = BitmapCacheOption.OnLoad;
+                tall.EndInit();
+                tall.Freeze();
+                bmp = tall;
+            }
             lock (_bgCacheLock)
             {
                 _bgCache = bmp;
@@ -532,7 +559,73 @@ public static class Appearance
         {
             _bgCache = null;
             _bgCacheKey = "";
+            _bgBlurCache = null;
+            _bgBlurCacheKey = "";
         }
+    }
+
+    // 預模糊：即時 BlurEffect 掛喺全窗背景圖上面，WPF 要留
+    // 全窗中間表面，動態背景逐幀郁仲要逐幀重算模糊，RAM/CPU
+    // 都食。模糊結果本身唔變，一次過喺細圖上面焗好（模糊咗
+    // 嘅圖放大顯示同即時模糊肉眼一樣），之後淨係貼圖+transform。
+    private static BitmapSource? _bgBlurCache;
+    private static string _bgBlurCacheKey = "";
+
+    public static BitmapSource MakeBlurredBitmap(
+        BitmapSource source, int targetWidth, double radius)
+    {
+        if (source.PixelWidth <= 0 || source.PixelHeight <= 0
+            || radius <= 0)
+            return source;
+        int w = Math.Min(targetWidth, source.PixelWidth);
+        int h = Math.Max(1, (int)Math.Round(
+            source.PixelHeight * (double)w / source.PixelWidth));
+        // 半徑按縮放比例換算，顯示返全窗嗰陣模糊程度不變。
+        double scaledRadius = Math.Max(1,
+            radius * w / Math.Max(1.0, source.PixelWidth));
+        var image = new Image
+        {
+            Source = source,
+            Width = w,
+            Height = h,
+            Stretch = Stretch.Fill,
+            Effect = new BlurEffect
+            {
+                Radius = scaledRadius,
+                KernelType = KernelType.Gaussian,
+                RenderingBias = RenderingBias.Performance,
+            },
+        };
+        image.Measure(new Size(w, h));
+        image.Arrange(new Rect(0, 0, w, h));
+        var rtb = new RenderTargetBitmap(
+            w, h, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(image);
+        rtb.Freeze();
+        return rtb;
+    }
+
+    private static BitmapSource BlurredBackground(
+        AppearanceSettings settings, BitmapImage img)
+    {
+        double blur = settings.BackgroundBlur;
+        string key = _bgCacheKey + "|blur" + Math.Round(blur);
+        lock (_bgCacheLock)
+        {
+            if (_bgBlurCache != null && _bgBlurCacheKey == key)
+                return _bgBlurCache;
+        }
+        int target = blur >= 16 ? 720 : blur >= 8 ? 960 : 1280;
+        // 顯示寬約以 1600 估：半徑換算去原圖座標再由
+        // MakeBlurredBitmap 按縮圖比例縮返，顯示模糊度一致。
+        var blurred = MakeBlurredBitmap(img, target,
+            blur * img.PixelWidth / 1600.0);
+        lock (_bgCacheLock)
+        {
+            _bgBlurCache = blurred;
+            _bgBlurCacheKey = key;
+        }
+        return blurred;
     }
 
     // 簡單版背景 brush（俾 window.Background 直接用）。
@@ -633,7 +726,10 @@ public static class Appearance
                     && Motion.Enabled;
                 var image = new Image
                 {
-                    Source = img,
+                    // 模糊預先焗入細圖，唔掛即時 BlurEffect
+                    // （全窗中間表面+逐幀重算係 RAM 大頭）。
+                    Source = blur >= 4
+                        ? BlurredBackground(settings, img) : img,
                     Stretch = ToStretch(settings.Fit),
                     // 模糊會令邊緣變淡，放大少少遮住淡邊；動態背景
                     // 慢速推近/平移都要預留邊，唔好露出底色。
@@ -684,8 +780,9 @@ public static class Appearance
                     _bgImageDriftHost = image;
                     sb.Begin(image, isControllable: true);
                 }
-                if (blur > 0)
+                if (blur > 0 && blur < 4)
                 {
+                    // 輕微模糊保留即時效果保邊緣細節；表面細。
                     image.Effect = new BlurEffect
                     {
                         Radius = blur,

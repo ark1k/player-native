@@ -91,7 +91,9 @@ public sealed class LongThumbViewportConverter : IMultiValueConverter
 public static class RoundedCoverClip
 {
     private static bool _registered;
-    private static readonly HashSet<FrameworkElement> _hooked = new();
+    // 弱引用登記：之前 static HashSet 強留住每個曾經實現過嘅
+    // 行 Grid/Image，虛擬化回收咗都唔釋放，捲得越多 RAM 越高。
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkElement, object> _hooked = new();
 
     public static void Register()
     {
@@ -132,8 +134,9 @@ public static class RoundedCoverClip
         }
         if (target == null || clipBorder == null) return;
         ApplyClip(target, clipBorder.CornerRadius.TopLeft);
-        if (_hooked.Add(target))
+        if (!_hooked.TryGetValue(target, out _))
         {
+            _hooked.Add(target, new object());
             // 半徑唔好喺 Loaded 嗰陣寫死：底欄封面切 ui_V1(8)／XP(3)
             // 會改 CornerRadius 又改大細，SizeChanged 嗰陣重讀而家
             // 個半徑先跟得上，唔係 clip 同 Border 圓角唔一致。

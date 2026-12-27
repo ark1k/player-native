@@ -1721,6 +1721,7 @@ endlessNewRound = false;
                 $"UI 線程最長停頓：{_uiStallMaxMs:0} ms（探測每 250ms）\n" +
                 $"計時器 tick：平均 {(_tickCount > 0 ? _tickTotalMs / _tickCount : 0):0.0} ms，最長 {_tickMaxMs:0.0} ms\n" +
                 $"封面載入中：{CoverLoadingCount}，可見歌曲：{_visible.Count}，音樂庫：{_all.Count}\n" +
+                MemoryDiagLine() + "\n" +
                 $"媒體鍵：系統分派 {(_smtcOk ? "已註冊" : "未註冊")}（播放中才回應，無全域 hook），最近 {_lastMediaKeyDiag}\n" +
                 $"Discord 封面：{_discord.CoverDiag}";
         }

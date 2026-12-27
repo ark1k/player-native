@@ -22,6 +22,10 @@ namespace MusicPlayerNative.Flac
         private GCHandle _handle1, _handle2;
         private int[] _destBuffer;
         private int[] _residualBuffer;
+        // 讀取緩衝重用：之前每 frame new byte[0x20000]（128KB，
+        // 入 LOH），44.1k 約 10.8 frame/秒即 1.4MB/s 分配，
+        // heap 漲完唔還係 RAM 越播越高主因之一。
+        private byte[] _readBuffer;
 
         /// <summary>
         /// Gets the header of the flac frame.
@@ -95,8 +99,13 @@ namespace MusicPlayerNative.Flac
             HasError = Header.HasError;
             if (!HasError)
             {
+                // 唔喺度 FreeBuffers：GetBuffer 之後仲要用
+                // DestinationBuffer 裸指標，pin 要留到下一 frame
+                // Alloc 之前或者 Dispose 先放。之前靠 Alloc 入面
+                // 每 channel 重複 Alloc 洩漏咗嘅 handle「意外」
+                // pin 住先冇 use-after-move，stereo 每 frame
+                // 洩漏 2 個 pinned handle。
                 ReadSubFrames();
-                FreeBuffers();
             }
         }
 
@@ -108,11 +117,13 @@ namespace MusicPlayerNative.Flac
             var data = AllocOuputMemory();
             _subFrameData = data;
 
-            byte[] buffer = new byte[0x20000];
-            if ((_streamInfo.MaxFrameSize * Header.Channels * Header.BitsPerSample * 2 >> 3) > buffer.Length)
-            {
-                buffer = new byte[(_streamInfo.MaxFrameSize * Header.Channels * Header.BitsPerSample * 2 >> 3) - FlacConstant.FrameHeaderSize];
-            }
+            int needed = Math.Max(0x20000,
+                (_streamInfo.MaxFrameSize * Header.Channels
+                    * Header.BitsPerSample * 2 >> 3)
+                - FlacConstant.FrameHeaderSize);
+            if (_readBuffer == null || _readBuffer.Length < needed)
+                _readBuffer = new byte[needed];
+            byte[] buffer = _readBuffer;
 
             int read = _stream.Read(buffer, 0, (int)Math.Min(buffer.Length, _stream.Length - _stream.Position));
 
@@ -249,24 +260,27 @@ namespace MusicPlayerNative.Flac
             if (_residualBuffer == null || _residualBuffer.Length < (Header.Channels * Header.BlockSize))
                 _residualBuffer = new int[Header.Channels * Header.BlockSize];
 
-            List<FlacSubFrameData> output = new List<FlacSubFrameData>();
+            // 上一 frame 嘅 pin 喺度先放（舊指標由而家起失效，
+            // 新 frame 會覆寫緩衝）；今次只 pin 一次，唔好喺
+            // channel loop 入面覆寫 handle 洩漏。
+            FreeBuffers();
+            _handle1 = GCHandle.Alloc(_destBuffer, GCHandleType.Pinned);
+            _handle2 = GCHandle.Alloc(_residualBuffer, GCHandleType.Pinned);
+            int* ptrDestBuffer = (int*)_handle1.AddrOfPinnedObject();
+            int* ptrResidualBuffer =
+                (int*)_handle2.AddrOfPinnedObject();
 
+            List<FlacSubFrameData> output = new List<FlacSubFrameData>();
             for (int c = 0; c < Header.Channels; c++)
             {
-                fixed (int* ptrDestBuffer = _destBuffer, ptrResidualBuffer = _residualBuffer)
+                output.Add(new FlacSubFrameData
                 {
-                    _handle1 = GCHandle.Alloc(_destBuffer, GCHandleType.Pinned);
-                    _handle2 = GCHandle.Alloc(_residualBuffer, GCHandleType.Pinned);
-
-                    FlacSubFrameData data = new FlacSubFrameData
-                    {
-                        DestinationBuffer = (ptrDestBuffer + c * Header.BlockSize),
-                        ResidualBuffer = (ptrResidualBuffer + c * Header.BlockSize)
-                    };
-                    output.Add(data);
-                }
+                    DestinationBuffer =
+                        ptrDestBuffer + c * Header.BlockSize,
+                    ResidualBuffer =
+                        ptrResidualBuffer + c * Header.BlockSize
+                });
             }
-
             return output;
         }
 

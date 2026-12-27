@@ -109,6 +109,11 @@ public partial class MainWindow
         _albumView = AppSettings.Get("mainView") != "list";
         _sidebarCollapsed = AppSettings.Get("sidebarCollapsed") == "1";
         BuildThemeDots();
+        AlbumNavList.IsVisibleChanged += (_, _) =>
+        {
+            if (AlbumNavList.Visibility == Visibility.Visible)
+                BuildSidebarAlbums();
+        };
         ApplySidebarCollapsed(animate: false);
         UpdateViewToggleButtons();
         // 右邊正在播放面板預設顯示（照預覽）；用戶之前收起過就跟返
@@ -363,6 +368,7 @@ public partial class MainWindow
                 block.Artist = "多位歌手";
             block.Tracks.Add(t);
         }
+        foreach (var old in _albumBlocks) old.CoverLarge = null;
         _albumBlocks = blocks;
         AlbumList.ItemsSource = _albumBlocks;
         // 預載頭幾個專輯大封面，捲到之前已清晰
@@ -372,6 +378,13 @@ public partial class MainWindow
 
     private void BuildSidebarAlbums()
     {
+        // AlbumNavList 目前收起唔顯示：唔好每次載入都砌成批
+        // AlbumBlock 綁住。日後顯示返嗰陣 IsVisibleChanged 會重建。
+        if (AlbumNavList.Visibility != Visibility.Visible)
+        {
+            _sidebarAlbums = new List<AlbumBlock>();
+            return;
+        }
         var blocks = new List<AlbumBlock>();
         var byKey = new Dictionary<string, AlbumBlock>();
         foreach (var t in _all)
@@ -409,6 +422,11 @@ public partial class MainWindow
     private void AlbumCover_DataContextChanged(object sender,
         DependencyPropertyChangedEventArgs e)
     {
+        // 容器回收換咗專輯：舊區塊嘅 320px 大封面即刻放手
+        // （快取保留最近 48 張俾捲返轉頭），唔好成個 _albumBlocks
+        // 清單每個去過嘅專輯都留住一張大圖（100 張約 40MB）。
+        if (e.OldValue is AlbumBlock old && old != e.NewValue)
+            old.CoverLarge = null;
         if (e.NewValue is AlbumBlock b)
             _ = EnsureAlbumCoverAsync(b);
     }
@@ -443,7 +461,7 @@ public partial class MainWindow
                 {
                     foreach (var (_, bytes) in CoverCandidates(track))
                     {
-                        found = TryDecodeCover(bytes, 360);
+                        found = TryDecodeCover(bytes, 320);
                         if (found != null) break;
                     }
                     if (found != null) break;
@@ -463,8 +481,14 @@ public partial class MainWindow
             {
                 if (bmp != null)
                 {
-                    if (_albumCoverCache.Count > 200) _albumCoverCache.Clear();
+                    // 上限 48 張（320px 約 0.4MB/張，合共約 19MB）；
+                    // 之前 200 張上限約 99MB，Clear 又因區塊仲引用
+                    // 住實際冇釋放。逐出最舊，唔成個清晒集體重解。
+                    _albumCoverCache.Remove(block.Key);
                     _albumCoverCache[block.Key] = bmp;
+                    while (_albumCoverCache.Count > 48)
+                        _albumCoverCache.Remove(
+                            _albumCoverCache.Keys.First());
                 }
                 else if (_albumCoverMissing.Count < 5000)
                 {

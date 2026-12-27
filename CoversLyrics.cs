@@ -67,7 +67,11 @@ public partial class MainWindow
     // 記憶體快取上限 200 張縮圖，捲動唔爆 RAM。
 
     private static readonly Dictionary<string, BitmapImage> _coverCache = new();
-    private static readonly Dictionary<string, BitmapImage> _groupCoverCache = new();
+    // 值連來源專輯原文（連碟號）：共用縮圖嗰陣要碟號一致先共用，
+    // DISC1/DISC2 封面唔同唔會撈亂；同碟同專輯全部歌指同一
+    // BitmapImage，唔再每首一份 68px 副本（1101 首約 19MB）。
+    private static readonly Dictionary<string,
+        (BitmapImage Bmp, string AlbumExact)> _groupCoverCache = new();
     // 負快取：搵唔到封面嘅歌記低，唔好每次行回收/捲動/預載都重新
     // 掃 donor、逐首 TagLib 開檔、列 folder——舊版冇負快取，冇封面
     // 嘅專輯係背景 CPU/磁碟風暴主因，成個程式跟住 lag。
@@ -140,6 +144,17 @@ public partial class MainWindow
                 _groupCoverCache.Remove(gk);
                 _groupCoverMissing.Remove(gk);
             }
+        }
+        // 專輯大封面快取/區塊都要失效，唔係釘選完專輯頁仲舊圖
+        lock (_albumCoverCache)
+        {
+            foreach (var block in _albumBlocks.Concat(_sidebarAlbums))
+                if (block.Tracks.Any(members.Contains))
+                {
+                    block.CoverLarge = null;
+                    _albumCoverCache.Remove(block.Key);
+                    _albumCoverMissing.Remove(block.Key);
+                }
         }
         // 組員縮圖即刻重載（清單行/清單拼貼唔使等捲動先更新）
         foreach (var m in members.Take(80))
@@ -296,6 +311,10 @@ public partial class MainWindow
     // 範圍有限（約 80 首）＋並發上限 4＋記憶體快取上限，唔爆 RAM。
     private void PreloadCoversAround(int firstIndex)
     {
+        // 專輯分組頁曲目行唔顯示細封面，預載 48 首細圖淨係
+        // 食 RAM 同解碼；大封面由 EnsureAlbumCoverAsync 負責，
+        // 底欄/拼貼需要嗰陣按需載入。清單頁先預載。
+        if (_albumView && _uiVersion == 1) return;
         int generation = ++_preloadGeneration;
         var targets = _visible
             .Skip(Math.Max(0, firstIndex - 12)).Take(48)
@@ -332,9 +351,11 @@ public partial class MainWindow
                 return;
             }
             string? gk = CoverGroupKey(track);
-            if (gk != null && _groupCoverCache.TryGetValue(gk, out var groupHit))
+            if (gk != null && string.IsNullOrEmpty(track.PinnedCover)
+                && _groupCoverCache.TryGetValue(gk, out var groupHit)
+                && groupHit.AlbumExact == NormalizeAlbumText(track.Album))
             {
-                track.CoverThumb = groupHit;
+                track.CoverThumb = groupHit.Bmp;
                 return;
             }
         }
@@ -359,6 +380,20 @@ public partial class MainWindow
             {
                 _coverGate.Release();
                 return;
+            }
+            // 排隊期間同專輯另一首可能已載好入 group 快取，
+            // 再查一次共用，唔好平行解多份副本。
+            lock (_coverCache)
+            {
+                string? gk2 = CoverGroupKey(track);
+                if (gk2 != null && string.IsNullOrEmpty(track.PinnedCover)
+                    && _groupCoverCache.TryGetValue(gk2, out var hit2)
+                    && hit2.AlbumExact == NormalizeAlbumText(track.Album))
+                {
+                    track.CoverThumb = hit2.Bmp;
+                    _coverGate.Release();
+                    return;
+                }
             }
             BitmapImage? bmp;
             try { bmp = await System.Threading.Tasks.Task.Run(() => LoadCoverThumb(track)); }
@@ -396,6 +431,21 @@ public partial class MainWindow
         }
         var notes = new List<string>();
         BitmapImage? result = null;
+        // 同碟同專輯已有共用縮圖就直接用同一物件，唔讀自己
+        // thumb 檔再解一份副本（釘選封面除外，逐首跟自己）。
+        if (groupKey != null && string.IsNullOrEmpty(track.PinnedCover))
+        {
+            lock (_coverCache)
+            {
+                if (_groupCoverCache.TryGetValue(groupKey, out var shared)
+                    && shared.AlbumExact
+                        == NormalizeAlbumText(track.Album))
+                {
+                    track.CoverDiag = "封面來源：同專輯共用（快取）";
+                    return shared.Bmp;
+                }
+            }
+        }
         string thumbPath = Path.Combine(ThumbDir,
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..24] + ".jpg");
         // 快取縮圖要驗證：檔案存在唔代表解到，解唔到就刪走重新搵來源，
@@ -450,9 +500,11 @@ public partial class MainWindow
         {
             lock (_coverCache)
             {
-                if (_groupCoverCache.TryGetValue(groupKey, out var groupCached))
+                if (_groupCoverCache.TryGetValue(groupKey, out var groupCached)
+                    && groupCached.AlbumExact
+                        == NormalizeAlbumText(track.Album))
                 {
-                    result = groupCached;
+                    result = groupCached.Bmp;
                     notes.Add("來源：同專輯共用（快取）");
                 }
             }
@@ -487,13 +539,20 @@ public partial class MainWindow
         {
             if (result != null)
             {
-                if (_coverCache.Count > 300) _coverCache.Clear();
+                _coverCache.Remove(key);
                 _coverCache[key] = result;
+                while (_coverCache.Count > 300)
+                    _coverCache.Remove(_coverCache.Keys.First());
                 _coverMissing.Remove(key);
-                if (groupKey != null)
+                if (groupKey != null
+                    && string.IsNullOrEmpty(track.PinnedCover))
                 {
-                    if (_groupCoverCache.Count > 300) _groupCoverCache.Clear();
-                    _groupCoverCache[groupKey] = result;
+                    _groupCoverCache.Remove(groupKey);
+                    _groupCoverCache[groupKey] =
+                        (result, NormalizeAlbumText(track.Album));
+                    while (_groupCoverCache.Count > 300)
+                        _groupCoverCache.Remove(
+                            _groupCoverCache.Keys.First());
                     _groupCoverMissing.Remove(groupKey);
                 }
             }
@@ -547,24 +606,40 @@ public partial class MainWindow
             catch { }
             if (bytes is { Length: > 0 }) yield return (label, bytes);
         }
-        List<(string, byte[])> embedded = new();
+        // 內嵌圖逐張 lazy yield：之前全部圖（封面/背面/小冊子）
+        // 一次過讀入 list 先逐個試，第一張成功都已分配晒成批
+        // 大陣列入 LOH，heap 高水位俾佢推高。呼叫方成功即 break，
+        // enumerator dispose 會連 TagLib 檔一齊關。
+        TagLib.File? tagFile = null;
+        TagLib.IPicture[] pics = Array.Empty<TagLib.IPicture>();
         try
         {
-            using var file = TagLib.File.Create(track.RealPath);
-            var pics = file.Tag.Pictures ?? Array.Empty<TagLib.IPicture>();
-            foreach (var pic in pics
-                         .OrderByDescending(p => p.Type == TagLib.PictureType.FrontCover))
-            {
-                // APIC 連結型（mime "-->"，data 係 URL）唔係圖，跳過
-                if (pic.MimeType == "-->") continue;
-                if (pic.Data?.Data is { Length: > 0 } data
-                    && !System.Text.Encoding.ASCII.GetString(
-                        data, 0, Math.Min(4, data.Length)).StartsWith("http"))
-                    embedded.Add(($"內嵌封面（{pic.Type}）", data));
-            }
+            tagFile = TagLib.File.Create(track.RealPath);
+            pics = (tagFile.Tag.Pictures
+                    ?? Array.Empty<TagLib.IPicture>())
+                .OrderByDescending(
+                    p => p.Type == TagLib.PictureType.FrontCover)
+                .ToArray();
         }
         catch { }
-        foreach (var e in embedded) yield return e;
+        if (tagFile != null)
+        {
+            using (tagFile)
+            {
+                foreach (var pic in pics)
+                {
+                    // APIC 連結型（mime "-->"，data 係 URL）唔係圖
+                    if (pic.MimeType == "-->") continue;
+                    byte[]? data = null;
+                    try { data = pic.Data?.Data; } catch { }
+                    if (data is { Length: > 0 }
+                        && !System.Text.Encoding.ASCII.GetString(
+                            data, 0, Math.Min(4, data.Length))
+                            .StartsWith("http"))
+                        yield return ($"內嵌封面（{pic.Type}）", data);
+                }
+            }
+        }
         foreach (string imgPath in FolderImageCandidates(track.RealPath))
         {
             byte[]? bytes = null;
@@ -685,9 +760,9 @@ public partial class MainWindow
                         if (result != null)
                         {
                             // 逐出最舊一部分，唔好成個快取清晒集體重解
-                            if (_cover512Cache.Count > 100)
+                            if (_cover512Cache.Count > 32)
                                 foreach (string k in _cover512Cache.Keys
-                                    .Take(25).ToList())
+                                    .Take(8).ToList())
                                     _cover512Cache.Remove(k);
                             _cover512Cache[track.Path] = result;
                         }
@@ -773,7 +848,7 @@ public partial class MainWindow
             var bmp = new BitmapImage();
             bmp.BeginInit();
             bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.DecodePixelWidth = 1024; // 解碼即縮，唔全尺寸解
+            bmp.DecodePixelWidth = 768; // 輸出 512，解 768 已夠，唔全尺寸解
             bmp.StreamSource = ms;
             bmp.EndInit();
             bmp.Freeze();

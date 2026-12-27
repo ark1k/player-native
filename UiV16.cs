@@ -48,6 +48,12 @@ public partial class MainWindow
             RestoreIcon.Visibility = WindowState == WindowState.Maximized
                 ? Visibility.Visible : Visibility.Collapsed;
             ApplyWindowCorners();
+            if (WindowState == WindowState.Minimized)
+                ScheduleIdleMemoryTrim();
+        };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible) ScheduleIdleMemoryTrim();
         };
         RootGrid.SizeChanged += (_, _) => ApplyWindowCorners();
         Loaded += (_, _) => ApplyWindowCorners();
@@ -248,7 +254,11 @@ public partial class MainWindow
         if (bmp != null && _current == track)
         {
             PanelCoverImage.Source = bmp;
-            FsBgImage.Source = bmp;
+            // 全螢幕模糊底：320px 預焗模糊。半徑以原圖座標計：
+            // 顯示半徑 70、原圖 860 拉去約 1300 窗寬，
+            // 原圖半徑約 70*860/1300≈46，唔再即時全窗重算。
+            FsBgImage.Source =
+                Appearance.MakeBlurredBitmap(bmp, 320, 46);
             FsCoverImage.Source = bmp;
             FsLyricsCoverImage.Source = bmp;
             FsQueueCoverImage.Source = bmp;

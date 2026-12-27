@@ -9,12 +9,20 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MusicPlayerNative</AssemblyName>
     <RootNamespace>MusicPlayerNative</RootNamespace>
-    <Version>0.1.29-beta1</Version>
+    <Version>0.1.30-beta1</Version>
     <Product>Music Player Native</Product>
     <Company>Music Player</Company>
     <!-- 靚 default icon：exe/捷徑/工作列唔再空白藍格 -->
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- RAM：封面解碼大量短命大陣列令 GC heap 漲完唔還俾 OS，
+         工作集長期虛高（580MB 截圖）。ConserveMemory=5 令 GC
+         積極還記憶體，代價係回收密少少；播放/功能不變。 -->
   </PropertyGroup>
+  <ItemGroup>
+    <!-- ConserveMemory 冇專屬 MSBuild 屬性，要經
+         RuntimeHostConfigurationOption 寫入 runtimeconfig -->
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="NAudio.Vorbis" Version="1.5.0" />
