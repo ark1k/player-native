@@ -23,17 +23,15 @@ public static class Motion
     public static TimeSpan Duration(double baseMs)
         => TimeSpan.FromMilliseconds(DurationMs(baseMs));
 
-    // XAML Storyboard 用：SpeedRatio="{DynamicResource MotionSpeedRatio}"。
-    // 熄咗俾超大倍率，storyboard 一開始就去到尾（等於即時套用
-    // 終值，hover/按壓/捲軸變粗等狀態照樣即刻反映，唔係唔郁）。
-    public static double StoryboardSpeedRatio => Enabled ? Speed : 10000;
+    // 模板 Trigger 嘅 XAML Storyboard 唔可以綁 DynamicResource
+    // SpeedRatio：模板封存要凍結 Storyboard，綁咗凍結唔到，
+    // 成個程式開唔到（beta1.25/1.26 crash）。嗰啲 hover/按壓/
+    // 捲軸動畫固定原速，開關/倍率只影響 code 動畫同下拉淡入。
 
-    // 設定改完即時更新 XAML 資源，唔使重開；下拉彈出淡入一齊跟。
+    // 設定改完即時更新下拉彈出淡入，唔使重開。
     public static void ApplyToResources()
     {
         if (Application.Current == null) return;
-        Application.Current.Resources["MotionSpeedRatio"] =
-            StoryboardSpeedRatio;
         Application.Current.Resources["MotionPopupAnimation"] =
             Enabled ? PopupAnimation.Fade : PopupAnimation.None;
     }

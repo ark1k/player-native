@@ -461,8 +461,8 @@ public partial class MainWindow
         var bar = FindVerticalScrollBar(viewer);
         if (bar == null || !bar.IsEnabled) return;
         // 捲軸淡入/淡出經 Motion：熄咗即時顯示/隱藏（捲軸照用），
-        // animSpeed 影響淡化時長。變粗/變幼喺 XAML storyboard，
-        // 經 MotionSpeedRatio 資源同一開關/倍率。
+        // animSpeed 影響淡化時長。變粗/變幼喺 XAML storyboard
+        // 固定原速（模板 storyboard 唔可以綁 DynamicResource）。
         Motion.AnimateDouble(bar, UIElement.OpacityProperty,
             null, to, ms,
             new CubicEase { EasingMode = EasingMode.EaseOut });

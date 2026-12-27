@@ -64,6 +64,11 @@ public static class ShortcutIcon
             // 藍格；而家寫完回讀驗證成功先鎖，失敗下次套用再試。
             var thread = new Thread(() =>
             {
+              // 背景 Thread 未捕捉例外會終止成個程序（beta1.25 開唔到
+              // 候選根源之一：捷徑列舉途中 IO 錯誤穿過線程入口）。
+              // 成段包住，失敗只記錄唔殺程式。
+              try
+              {
                 (int found, int updated, string detail) =
                     UpdateShortcuts(iconFile);
                 LastResult = detail;
@@ -78,6 +83,12 @@ public static class ShortcutIcon
                 if (iconFile != null && updated > 0)
                     CleanupOldIconFiles(iconFile);
                 WriteDiagnosticLog(detail);
+              }
+              catch (Exception ex)
+              {
+                CrashLog.Write("ShortcutIcon 背景線程", ex);
+                lock (Gate) { _appliedKey = null; }
+              }
             })
             {
                 IsBackground = true,

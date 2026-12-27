@@ -60,8 +60,8 @@ public partial class App : Application
                 return;
             }
             MessageBox.Show(
-                "程式連續出錯，已記錄到：\n" + CrashLog.LogPath +
-                "\n請將呢個檔案截圖/傳俾開發者跟進。",
+                "程式多次發生錯誤，已記錄至：\n" + CrashLog.LogPath +
+                "\n請將此檔案截圖或傳送給開發者跟進。",
                 "Music Player Native", MessageBoxButton.OK,
                 MessageBoxImage.Error);
             Shutdown();
@@ -141,9 +141,9 @@ public partial class App : Application
             MainWindow = window;
             window.Show();
             MessageBox.Show(
-                "之前嘅外觀設定令程式開唔到，已用安全模式開啟" +
-                "（背景/材質/縮放/圖標還原預設，音樂庫同清單不受影響）。" +
-                (backup != null ? $"\n舊設定已備份：{backup}" : ""),
+                "先前的外觀設定導致程式無法開啟，已以安全模式啟動" +
+                "（背景、材質、縮放、圖標已還原預設，音樂庫與播放清單不受影響）。" +
+                (backup != null ? $"\n舊設定已備份至：{backup}" : ""),
                 "Music Player Native", MessageBoxButton.OK,
                 MessageBoxImage.Information);
         }
@@ -151,9 +151,9 @@ public partial class App : Application
         {
             CrashLog.Write("MainWindow 安全模式啟動仍然失敗", ex);
             MessageBox.Show(
-                "程式開唔到，錯誤已記錄到：\n" + CrashLog.LogPath +
-                "\n請重新安裝最新版 Setup（唔會刪音樂庫同設定），" +
-                "仍然唔得就將 crash.log 傳俾開發者。",
+                "程式無法開啟，錯誤已記錄至：\n" + CrashLog.LogPath +
+                "\n請重新安裝最新版 Setup（不會刪除音樂庫與設定）；" +
+                "如仍無法開啟，請將 crash.log 傳送給開發者。",
                 "Music Player Native", MessageBoxButton.OK,
                 MessageBoxImage.Error);
             Shutdown();
@@ -216,9 +216,9 @@ public partial class App : Application
         // 而家講明點救：先睇系統匣，唔得就工作管理員結束程序再開。
         CrashLog.Write("單一實例通知失敗（舊實例可能卡死）", null);
         MessageBox.Show(
-            "程式已經開咗但冇反應（可能收埋喺系統匣或卡死）。\n" +
-            "請先撳右下角系統匣圖示；仍然唔得，開工作管理員" +
-            "結束 MusicPlayerNative 再重新開啟。",
+            "程式已在執行但沒有回應（可能已收納至系統匣或已停止回應）。\n" +
+            "請先點按右下角系統匣圖示；如仍無回應，請開啟工作管理員" +
+            "結束 MusicPlayerNative 後再重新開啟。",
             "Music Player Native", MessageBoxButton.OK,
             MessageBoxImage.Warning);
         return false;

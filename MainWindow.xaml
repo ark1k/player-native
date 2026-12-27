@@ -65,7 +65,7 @@
                                                                 Value="{DynamicResource TextBrush}"/>
                                                         <DataTrigger.EnterActions>
                                                             <BeginStoryboard>
-                                                                <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                                                <Storyboard>
                                                                     <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
                                                                         <SplineThicknessKeyFrame KeyTime="0:0:0.16" Value="0.5,2,0.5,2" KeySpline="0.16,1 0.3,1"/>
                                                                         <SplineThicknessKeyFrame KeyTime="0:0:0.30" Value="1.5,2,1.5,2" KeySpline="0.25,0.8 0.35,1"/>
@@ -79,7 +79,7 @@
                                                         </DataTrigger.EnterActions>
                                                         <DataTrigger.ExitActions>
                                                             <BeginStoryboard>
-                                                                <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                                                <Storyboard>
                                                                     <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
                                                                                         To="4.5,2,4.5,2" Duration="0:0:0.24">
                                                                         <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
@@ -95,7 +95,7 @@
                                                                 Value="{DynamicResource TextBrush}"/>
                                                         <Trigger.EnterActions>
                                                             <BeginStoryboard>
-                                                                <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                                                <Storyboard>
                                                                     <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
                                                                         <SplineThicknessKeyFrame KeyTime="0:0:0.14" Value="1,2,1,2" KeySpline="0.16,1 0.3,1"/>
                                                                         <SplineThicknessKeyFrame KeyTime="0:0:0.26" Value="1,2,1,2" KeySpline="0.25,0.8 0.35,1"/>
@@ -107,7 +107,7 @@
                                                         </Trigger.EnterActions>
                                                         <Trigger.ExitActions>
                                                             <BeginStoryboard>
-                                                                <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                                                <Storyboard>
                                                                     <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
                                                                                         To="1.5,2,1.5,2" Duration="0:0:0.2">
                                                                         <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
@@ -148,7 +148,7 @@
                                 </MultiDataTrigger.Conditions>
                                 <MultiDataTrigger.EnterActions>
                                     <BeginStoryboard>
-                                        <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                        <Storyboard>
                                             <DoubleAnimation Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.20">
                                                 <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                                             </DoubleAnimation>
@@ -157,7 +157,7 @@
                                 </MultiDataTrigger.EnterActions>
                                 <MultiDataTrigger.ExitActions>
                                     <BeginStoryboard>
-                                        <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                        <Storyboard>
                                             <DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.38">
                                                 <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction>
                                             </DoubleAnimation>
@@ -226,7 +226,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.26" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.27" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -594,10 +594,10 @@
                                                 <Style TargetType="Button">
                                                     <Style.Triggers>
                                                         <Trigger Property="IsMouseOver" Value="True">
-                                                            <Trigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                                            <Trigger.EnterActions><BeginStoryboard><Storyboard>
                                                                 <DoubleAnimation Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.16"/>
                                                             </Storyboard></BeginStoryboard></Trigger.EnterActions>
-                                                            <Trigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                                            <Trigger.ExitActions><BeginStoryboard><Storyboard>
                                                                 <DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18"/>
                                                             </Storyboard></BeginStoryboard></Trigger.ExitActions>
                                                         </Trigger>
@@ -762,10 +762,10 @@
                                                         <Setter TargetName="RowHeartPath" Property="Fill" Value="#D64545"/>
                             </DataTrigger>
                             <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
-                                <DataTrigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <DataTrigger.EnterActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="CoverPlayButton" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.16"/>
                                 </Storyboard></BeginStoryboard></DataTrigger.EnterActions>
-                                <DataTrigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <DataTrigger.ExitActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="CoverPlayButton" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18"/>
                                 </Storyboard></BeginStoryboard></DataTrigger.ExitActions>
                             </DataTrigger>

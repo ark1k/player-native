@@ -5,10 +5,11 @@
              xmlns:sys="clr-namespace:System;assembly=mscorlib"
              xmlns:primitives="clr-namespace:System.Windows.Controls.Primitives;assembly=PresentationFramework">
     <Application.Resources>
-        <!-- 界面動畫統一倍率（Motion.ApplyToResources 即時更新）：
-             所有 XAML Storyboard SpeedRatio 綁呢個資源，animations
-             熄咗變超大倍率即時完成、animSpeed 直接做倍率。 -->
-        <sys:Double x:Key="MotionSpeedRatio">1</sys:Double>
+        <!-- 注意：模板 Trigger 入面嘅 Storyboard 唔可以綁
+             DynamicResource/Binding（例如 SpeedRatio），模板封存
+             要凍結 Storyboard，綁咗凍結唔到成個程式開唔到
+             （beta1.25/1.26 crash 根源）。動畫開關/倍率只經
+             Motion.cs 嘅 code 動畫同下面 PopupAnimation。 -->
         <primitives:PopupAnimation x:Key="MotionPopupAnimation">Fade</primitives:PopupAnimation>
         <!-- 主題色板：預設炭灰＋燒陶土橙，執行時由程式碼整套換走 -->
         <SolidColorBrush x:Key="BaseBrush" Color="#18181B"/>
@@ -53,12 +54,12 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Trigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.EnterActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="Bd" Storyboard.TargetProperty="Opacity" To="0.9" Duration="0:0:0.12"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.02" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.18" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.02" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.18" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
                                 </Storyboard></BeginStoryboard></Trigger.EnterActions>
-                                <Trigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.ExitActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="Bd" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.18"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.20"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.20"/>
@@ -67,7 +68,7 @@
                             <Trigger Property="IsPressed" Value="True">
                                 <Trigger.EnterActions>
                                     <BeginStoryboard>
-                                        <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                        <Storyboard>
                                             <DoubleAnimation Storyboard.TargetName="BdScale"
                                                 Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.09"/>
                                             <DoubleAnimation Storyboard.TargetName="BdScale"
@@ -77,7 +78,7 @@
                                 </Trigger.EnterActions>
                                 <Trigger.ExitActions>
                                     <BeginStoryboard>
-                                        <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                        <Storyboard>
                                             <DoubleAnimation Storyboard.TargetName="BdScale"
                                                 Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.20"/>
                                             <DoubleAnimation Storyboard.TargetName="BdScale"
@@ -111,23 +112,23 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Trigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.EnterActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="Bd" Storyboard.TargetProperty="Opacity" To="0.9" Duration="0:0:0.12"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.02" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.18" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.02" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.18" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
                                 </Storyboard></BeginStoryboard></Trigger.EnterActions>
-                                <Trigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.ExitActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="Bd" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.18"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.20"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.20"/>
                                 </Storyboard></BeginStoryboard></Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Trigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.EnterActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.09"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.09"/>
                                 </Storyboard></BeginStoryboard></Trigger.EnterActions>
-                                <Trigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.ExitActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.20"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.20"/>
                                 </Storyboard></BeginStoryboard></Trigger.ExitActions>
@@ -162,23 +163,23 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Trigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.EnterActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="Bd" Storyboard.TargetProperty="Opacity" To="0.92" Duration="0:0:0.12"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.04" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.18" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.04" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.18" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
                                 </Storyboard></BeginStoryboard></Trigger.EnterActions>
-                                <Trigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.ExitActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="Bd" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.18"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.20"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.20"/>
                                 </Storyboard></BeginStoryboard></Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Trigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.EnterActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="0.96" Duration="0:0:0.09"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="0.96" Duration="0:0:0.09"/>
                                 </Storyboard></BeginStoryboard></Trigger.EnterActions>
-                                <Trigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.ExitActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.20"/>
                                     <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.20"/>
                                 </Storyboard></BeginStoryboard></Trigger.ExitActions>
@@ -206,23 +207,23 @@
             </Grid>
             <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Trigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                    <Trigger.EnterActions><BeginStoryboard><Storyboard>
                         <DoubleAnimation Storyboard.TargetName="Bd" Storyboard.TargetProperty="Opacity" To="0.92" Duration="0:0:0.12"/>
                         <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.04" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.18" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
                         <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.04" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.18" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
                     </Storyboard></BeginStoryboard></Trigger.EnterActions>
-                    <Trigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                    <Trigger.ExitActions><BeginStoryboard><Storyboard>
                         <DoubleAnimation Storyboard.TargetName="Bd" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.18"/>
                         <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.20"/>
                         <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.20"/>
                     </Storyboard></BeginStoryboard></Trigger.ExitActions>
                 </Trigger>
                 <Trigger Property="IsPressed" Value="True">
-                    <Trigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                    <Trigger.EnterActions><BeginStoryboard><Storyboard>
                         <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="0.96" Duration="0:0:0.09"/>
                         <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="0.96" Duration="0:0:0.09"/>
                     </Storyboard></BeginStoryboard></Trigger.EnterActions>
-                    <Trigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                    <Trigger.ExitActions><BeginStoryboard><Storyboard>
                         <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.20"/>
                         <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.20"/>
                     </Storyboard></BeginStoryboard></Trigger.ExitActions>
@@ -331,13 +332,13 @@
                             <Trigger Property="IsDropDownOpen" Value="True">
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
                                 <Setter TargetName="Chevron" Property="Stroke" Value="{DynamicResource TextBrush}"/>
-                                <Trigger.EnterActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.EnterActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="ChevronRot" Storyboard.TargetProperty="Angle"
                                                      To="180" Duration="0:0:0.22">
                                         <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                                     </DoubleAnimation>
                                 </Storyboard></BeginStoryboard></Trigger.EnterActions>
-                                <Trigger.ExitActions><BeginStoryboard><Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                <Trigger.ExitActions><BeginStoryboard><Storyboard>
                                     <DoubleAnimation Storyboard.TargetName="ChevronRot" Storyboard.TargetProperty="Angle"
                                                      To="0" Duration="0:0:0.22">
                                         <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
@@ -489,7 +490,7 @@
                                                                 Value="{DynamicResource TextBrush}"/>
                                                         <DataTrigger.EnterActions>
                                                             <BeginStoryboard>
-                                                                <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                                                <Storyboard>
                                                                     <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
                                                                         <SplineThicknessKeyFrame KeyTime="0:0:0.16" Value="0.5,2,0.5,2" KeySpline="0.16,1 0.3,1"/>
                                                                         <SplineThicknessKeyFrame KeyTime="0:0:0.30" Value="1.5,2,1.5,2" KeySpline="0.25,0.8 0.35,1"/>
@@ -503,7 +504,7 @@
                                                         </DataTrigger.EnterActions>
                                                         <DataTrigger.ExitActions>
                                                             <BeginStoryboard>
-                                                                <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                                                <Storyboard>
                                                                     <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
                                                                                         To="4.5,2,4.5,2" Duration="0:0:0.24">
                                                                         <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
@@ -519,7 +520,7 @@
                                                                 Value="{DynamicResource TextBrush}"/>
                                                         <Trigger.EnterActions>
                                                             <BeginStoryboard>
-                                                                <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                                                <Storyboard>
                                                                     <ThicknessAnimationUsingKeyFrames Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin">
                                                                         <SplineThicknessKeyFrame KeyTime="0:0:0.14" Value="1,2,1,2" KeySpline="0.16,1 0.3,1"/>
                                                                         <SplineThicknessKeyFrame KeyTime="0:0:0.26" Value="1,2,1,2" KeySpline="0.25,0.8 0.35,1"/>
@@ -531,7 +532,7 @@
                                                         </Trigger.EnterActions>
                                                         <Trigger.ExitActions>
                                                             <BeginStoryboard>
-                                                                <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                                                <Storyboard>
                                                                     <ThicknessAnimation Storyboard.TargetName="ThumbBd" Storyboard.TargetProperty="Margin"
                                                                                         To="1.5,2,1.5,2" Duration="0:0:0.2">
                                                                         <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
@@ -572,7 +573,7 @@
                                 </MultiDataTrigger.Conditions>
                                 <MultiDataTrigger.EnterActions>
                                     <BeginStoryboard>
-                                        <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                        <Storyboard>
                                             <DoubleAnimation Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.20">
                                                 <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                                             </DoubleAnimation>
@@ -581,7 +582,7 @@
                                 </MultiDataTrigger.EnterActions>
                                 <MultiDataTrigger.ExitActions>
                                     <BeginStoryboard>
-                                        <Storyboard SpeedRatio="{DynamicResource MotionSpeedRatio}">
+                                        <Storyboard>
                                             <DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.38">
                                                 <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction>
                                             </DoubleAnimation>
