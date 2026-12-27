@@ -103,10 +103,11 @@ public partial class MainWindow
         }
         if (_albumDragHeights.TryGetValue(b, out double cached)) return cached;
         // 未實現區塊估高（照模板實量校準）：上下 padding 24 +
-        // 左欄封面 CoverSize+8+專輯名約17 / 右欄標題區約56+曲目49/首
-        // 取大者。舊估法細專輯每張高估約20px，累計幾百張差幾千px，
-        // 係落點偏移太大主因；估高只作後備，落點以實際容器位置為準。
-        return 24 + Math.Max(b.CoverSize + 25, 56 + b.Tracks.Count * 49);
+        // 左欄封面 CoverSize（下面唔再寫專輯名）/ 右欄標題區
+        // 約56+曲目49/首取大者。舊估法細專輯每張高估約20px，
+        // 累計幾百張差幾千px，係落點偏移太大主因；估高只作
+        // 後備，落點以實際容器位置為準。
+        return 24 + Math.Max(b.CoverSize, 56 + b.Tracks.Count * 49);
     }
 
     private double IntendedAlbumShift(int restIndex)
@@ -127,6 +128,7 @@ public partial class MainWindow
     private void BeginAlbumDrag(Point pos)
     {
         var block = _albumDragBlock!;
+        _dblClickCandidate = null; // 拉專輯唔播歌
         _albumDragging = true;
         _albumDragFrom = _albumBlocks.IndexOf(block);
         _albumDragRest = _albumBlocks.Where(b => b != block).ToList();
@@ -420,6 +422,7 @@ public partial class MainWindow
                 item.RenderTransform = null;
                 item.Opacity = 1;
             }
+        NoteDragEnded();
         if (!drop || block == null || insert == _albumDragFrom) return;
 
         // 專輯段落插入 rest 專輯邊界：以 rest 目標專輯第一首為錨

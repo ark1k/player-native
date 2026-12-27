@@ -1266,18 +1266,6 @@ public partial class MainWindow
         ReportSaveResult(ok, $"已新增播放清單「{name}」");
     }
 
-    private void AddTrackToPlaylist(string id, Track t)
-    {
-        int i = _playlists.FindIndex(p => p.Id == id);
-        if (i < 0) return;
-        if (!_playlists[i].Paths.Contains(t.Path,
-                StringComparer.OrdinalIgnoreCase))
-            _playlists[i].Paths.Add(t.Path);
-        bool ok = SaveNativePlaylists();
-        BuildPlaylistNav();
-        ReportSaveResult(ok, $"已加入「{_playlists[i].Name}」：{t.Title}");
-    }
-
     internal void RenamePlaylist(string id)
     {
         int i = _playlists.FindIndex(p => p.Id == id);
@@ -1863,6 +1851,9 @@ public partial class MainWindow
             customBg || materialOn || (!xp && FrostedGlassEnabled),
             materialOn);
         if (xp) StyleXpChrome();
+        // 材質開關改變四角剪法（區域剪/內容 Clip），即時重套，
+        // 唔等下次改窗大細先至冇黑邊/方形材質角。
+        ApplyWindowCorners();
     }
 
     // 背景層喺 RootGrid 最底，主清單區透明透到；側欄/底欄/歌詞/佇列

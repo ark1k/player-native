@@ -324,12 +324,24 @@ public partial class MainWindow
 
     private void SmoothWheel_Handler(object sender, MouseWheelEventArgs e)
     {
-        // 平滑捲動開關熄咗、或者界面動畫熄咗，就唔攔截，
-        // 行原生滾輪即時捲（功能照用，唔係捲唔到）。
-        if (!SmoothScrollEnabled || !Motion.Enabled) return;
         if (sender is not DependencyObject root) return;
         var sv = FindScrollViewer(root);
         if (sv == null || sv.ScrollableHeight <= 0) return;
+        // 拉住歌/專輯碌滾輪：即時捲動（唔行平滑動畫，免同
+        // 邊緣自動捲動打架拉返轉頭），落點由拖動 timer 每幀
+        // 跟捲動量重計，插入線跟住走。平滑開關熄咗都照捲到。
+        if ((_trackDragging && root == TrackList)
+            || (_albumDragging && root == AlbumList))
+        {
+            e.Handled = true;
+            CancelSmoothScroll(sv);
+            sv.ScrollToVerticalOffset(Math.Clamp(
+                sv.VerticalOffset - e.Delta, 0, sv.ScrollableHeight));
+            return;
+        }
+        // 平滑捲動開關熄咗、或者界面動畫熄咗，就唔攔截，
+        // 行原生滾輪即時捲（功能照用，唔係捲唔到）。
+        if (!SmoothScrollEnabled || !Motion.Enabled) return;
         e.Handled = true;
         HookScrollStamp(sv);
         if (!_smoothScroll.TryGetValue(sv, out var st))

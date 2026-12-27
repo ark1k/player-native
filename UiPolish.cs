@@ -41,6 +41,9 @@ public partial class MainWindow
         // 字體唔再另外乘 scale（LayoutTransform 已縮埋），
         // 唔係會雙重縮放。
         FontSize = 14;
+        // 材質模式內容 Clip 半徑係本地座標除 scale，縮放即時
+        // 重套四角，唔等去抖嗰次外觀套用。
+        ApplyWindowCorners();
     }
 
     // 靜態封面（左下底欄／右欄／全螢幕三頁）圓角剪裁主動重剪：

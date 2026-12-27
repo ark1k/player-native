@@ -1063,6 +1063,8 @@ public static class Appearance
 
     private static int WindowsBuild => Environment.OSVersion.Version.Build;
 
+    public static bool IsWindows11 => WindowsBuild >= 22000;
+
     public static bool IsMaterialSupported(WindowMaterial material) => material switch
     {
         WindowMaterial.None => true,
@@ -1073,6 +1075,9 @@ public static class Appearance
     };
 
     private const int DwmwaUseImmersiveDarkMode = 20;
+    private const int DwmwaWindowCornerPreference = 33;
+    private const int DwmwcpDefault = 0;
+    private const int DwmwcpRound = 2;
     private const int DwmwaSystemBackdropType = 38;
     private const int DwmwaMicaEffect = 1029; // Win11 22000 舊路
     private const int DwmsbtNone = 1;
@@ -1149,6 +1154,18 @@ public static class Appearance
             int dark = darkMode ? 1 : 0;
             DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode,
                 ref dark, sizeof(int));
+            // 材質模式 GlassFrameThickness=-1，WindowChrome 圓角
+            // 唔生效，backdrop 四角要靠 DWM 系統圓角剪，唔係
+            // 內容圓角外面會留方形材質角。非材質還原預設，
+            // 圓角由 WindowChrome 視窗區域管（實際半徑 12）。
+            if (IsWindows11)
+            {
+                int corner = wantBackdrop
+                    ? DwmwcpRound : DwmwcpDefault;
+                DwmSetWindowAttribute(hwnd,
+                    DwmwaWindowCornerPreference,
+                    ref corner, sizeof(int));
+            }
 
             bool ok;
             if (material == WindowMaterial.None)

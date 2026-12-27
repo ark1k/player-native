@@ -214,7 +214,7 @@ public partial class MainWindow
 
     private void FileDrop_PreviewDragOver(object sender, DragEventArgs e)
     {
-        if (_lyricsEditorOverlay != null)
+        if (_lyricsEditorOverlay != null || _playlistPickerOverlay != null)
         {
             // 歌詞編輯覆蓋彈窗開住：唔俾拖檔入庫喺彈窗底下發生。
             if (TryGetFileDropPaths(e, out _))
@@ -281,7 +281,7 @@ public partial class MainWindow
 
     private async void FileDrop_PreviewDrop(object sender, DragEventArgs e)
     {
-        if (_lyricsEditorOverlay != null)
+        if (_lyricsEditorOverlay != null || _playlistPickerOverlay != null)
         {
             if (TryGetFileDropPaths(e, out _))
             {

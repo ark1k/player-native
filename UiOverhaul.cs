@@ -166,6 +166,8 @@ public partial class MainWindow
     private void CoverPlayButton_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
+        // 拉歌放手嗰下唔當撳封面播放掣，免播嗰個位置嘅歌。
+        if (DragJustEnded) return;
         if (sender is not Button b || b.DataContext is not Track t)
             return;
         if (_current == t && _output != null)

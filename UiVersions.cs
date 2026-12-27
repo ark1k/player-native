@@ -170,6 +170,32 @@ public partial class MainWindow
     private Track? _pendingCollapse;
     private bool _pendingCtrlToggle;
     private Track? _selectionAnchor;
+    // 手動拖動（唔用 OLE DoDragDrop）：OLE 拖動期間滾輪事件
+    // 唔會送到清單，拉住首歌碌唔到 scroll；改 CaptureMouse
+    // 手動拖（同專輯拖動一樣），滾輪照常入嚟捲動，Esc 取消、
+    // 拖出清單放手取消。內部拖歌原本淨係放返入清單排序，
+    // 冇拖去側欄/外部嘅目標，改手動唔會唔見功能。
+    private bool _trackDragging;
+    private bool _trackDragHooksAttached;
+    // 雙擊播放唔喺第二下撳落嗰刻播：撳一下選歌、即刻再撳住
+    // 拉嗰下會俾系統當雙擊，未拉完就播咗嗰個位置嘅歌（有時
+    // 拉完先發現播錯）。改記低雙擊候選，放手嗰陣確認冇拖動、
+    // 冇移位先播撳嗰首；一開始拖就取消候選。拖完短時間內
+    // 嘅撳掣都唔當雙擊/封面播放，免放手嗰下誤觸。
+    private Track? _dblClickCandidate;
+    private Point _dblClickPos;
+    private long _lastDragEndMs;
+
+    private bool DragJustEnded =>
+        _trackDragging || _albumDragging
+        || (_lastDragEndMs > 0
+            && Environment.TickCount64 - _lastDragEndMs < 600);
+
+    private void NoteDragEnded()
+    {
+        _lastDragEndMs = Environment.TickCount64;
+        _dblClickCandidate = null;
+    }
 
     private sealed class DragInsertAdorner : Adorner
     {
@@ -556,9 +582,12 @@ public partial class MainWindow
             {
                 sv.ScrollToVerticalOffset(Math.Clamp(
                     sv.VerticalOffset + dy, 0, sv.ScrollableHeight));
-                UpdateDragTarget(_dragLastPos);
             }
         }
+        // 每幀重計落點：拉住首歌碌滾輪捲動嗰陣指標冇郁，
+        // 淨靠滑鼠移動更新嘅話插入線/空位會停喺舊位置，
+        // 放手就落錯位。捲動量已計入 UpdateDragTarget。
+        if (_trackDragging) UpdateDragTarget(_dragLastPos);
         ApplyDragShifts(animate: false);
         // 插入線平滑跟隨空位；捲動嗰陣即時貼住（跟內容一齊郁），
         // 唔平滑追趕造成線離開空位同行重疊。
@@ -596,15 +625,6 @@ public partial class MainWindow
         _dragAdorner.GhostPos = _dragGhostShown;
         _dragAdorner.Opacity = _dragInside ? 1 : 0;
         _dragAdorner.InvalidateVisual();
-    }
-
-    private void ShowDragAdorner(DragEventArgs e, List<Track> moving)
-    {
-        Point pos = e.GetPosition(TrackList);
-        if (_dragAdorner == null) BeginDragVisual(moving, pos);
-        _dragInside = true;
-        UpdateDragTarget(pos);
-        ApplyDragShifts(animate: true);
     }
 
     private void HideDragAdorner()
@@ -705,12 +725,21 @@ public partial class MainWindow
         _dragTrack = FindTrackFromSource(e.OriginalSource as DependencyObject);
         _pendingCollapse = null;
         _pendingCtrlToggle = false;
-        if (_dragTrack == null || e.ClickCount > 1) return;
-        if (FindAncestorButton(e.OriginalSource as DependencyObject) != null)
-            return;
         var mods = Keyboard.Modifiers;
         bool ctrl = (mods & ModifierKeys.Control) != 0;
         bool shift = (mods & ModifierKeys.Shift) != 0;
+        // 雙擊只記候選、唔即刻播：呢下撳住跟住拉走就係拖動，
+        // 唔係想播歌。放手確認冇拖先播（見 PreviewMouseLeftButtonUp）。
+        // 拖完即刻再撳嗰下唔當雙擊，免放手誤觸播嗰個位置嘅歌。
+        _dblClickCandidate =
+            e.ClickCount >= 2 && _dragTrack != null && !ctrl && !shift
+            && !DragJustEnded
+            && FindAncestorButton(e.OriginalSource as DependencyObject) == null
+                ? _dragTrack : null;
+        _dblClickPos = _dragStart;
+        if (_dragTrack == null || e.ClickCount > 1) return;
+        if (FindAncestorButton(e.OriginalSource as DependencyObject) != null)
+            return;
         if (!shift) _selectionAnchor = _dragTrack;
         // 已多選撳落選中行：WPF 會即時收縮成一首，拖多選變拖一首。
         // 延遲到放手：拖得郁就成批拖，冇拖先收縮（Ctrl 就取消選取）。
@@ -727,7 +756,33 @@ public partial class MainWindow
 
     private void TrackList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
+        // 拖動放手：落點排序（拖出清單就取消），唔當撳掣，
+        // 唔播嗰個位置嘅歌、唔清選取。
+        if (_trackDragging)
+        {
+            FinishTrackDrag(drop: true);
+            e.Handled = true;
+            return;
+        }
         CompleteBlankPress(e.GetPosition(TrackList), dragged: false);
+        // 雙擊放手先播，播撳嗰首（唔用 SelectedItem，選取
+        // 未跟上嗰陣會播錯隔籬嗰首）；移位大過門檻當拖動取消。
+        if (_dblClickCandidate != null)
+        {
+            var cand = _dblClickCandidate;
+            _dblClickCandidate = null;
+            Point upPos = e.GetPosition(TrackList);
+            if (!DragJustEnded
+                && Math.Abs(upPos.X - _dblClickPos.X) < 12
+                && Math.Abs(upPos.Y - _dblClickPos.Y) < 12
+                && FindTrackFromSource(
+                    e.OriginalSource as DependencyObject) == cand)
+            {
+                PlayFromVisible(cand);
+                e.Handled = true;
+                return;
+            }
+        }
         if (_pendingCollapse == null) return;
         var t = _pendingCollapse;
         bool ctrlToggle = _pendingCtrlToggle;
@@ -747,11 +802,23 @@ public partial class MainWindow
 
     private void TrackList_PreviewMouseMove(object sender, MouseEventArgs e)
     {
+        Point pos = e.GetPosition(TrackList);
+        // 拖動進行中：手動 capture，指標出清單都收到移動/放手；
+        // 滾輪事件照常入嚟（UiV19 SmoothWheel_Handler 拖動時
+        // 即時捲動），落點由 timer 每幀跟捲動量重計。
+        if (_trackDragging)
+        {
+            _dragInside = pos.X >= 0 && pos.Y >= 0
+                && pos.X <= TrackList.ActualWidth
+                && pos.Y <= TrackList.ActualHeight;
+            UpdateDragTarget(pos);
+            ApplyDragShifts(animate: true);
+            return;
+        }
         if (e.LeftButton != MouseButtonState.Pressed || _dragTrack == null) return;
         if (FindAncestorButton(e.OriginalSource as DependencyObject) != null)
             return; // 封面播放掣／心心唔觸發拖動排序
         if (!string.IsNullOrWhiteSpace(SearchBox.Text)) return;
-        Point pos = e.GetPosition(TrackList);
         if (Math.Abs(pos.X - _dragStart.X) < SystemParameters.MinimumHorizontalDragDistance
             && Math.Abs(pos.Y - _dragStart.Y) < SystemParameters.MinimumVerticalDragDistance)
             return;
@@ -761,15 +828,50 @@ public partial class MainWindow
         if (!selected.Contains(_dragTrack)) selected = new List<Track> { _dragTrack };
         // 跟返清單次序（SelectedItems 次序唔保證），堆疊層先對
         selected = _visible.Where(selected.Contains).ToList();
-        try
+        BeginTrackDrag(selected, pos);
+    }
+
+    private void BeginTrackDrag(List<Track> moving, Point pos)
+    {
+        // 一開始拖就取消雙擊候選：拉歌唔播歌。
+        _dblClickCandidate = null;
+        _pendingBlankClear = false;
+        _trackDragging = true;
+        TrackList.CaptureMouse();
+        if (!_trackDragHooksAttached)
         {
-            DragDrop.DoDragDrop(TrackList, selected, DragDropEffects.Move);
+            _trackDragHooksAttached = true;
+            // Esc 取消拖動；capture 俾人搶走（彈窗/切視窗）都要
+            // 清理幽靈/隱藏行/讓位，唔好留低半套狀態。
+            PreviewKeyDown += (_, e) =>
+            {
+                if (_trackDragging && e.Key == Key.Escape)
+                {
+                    e.Handled = true;
+                    FinishTrackDrag(drop: false);
+                }
+            };
+            TrackList.LostMouseCapture += (_, _) =>
+            {
+                if (_trackDragging) FinishTrackDrag(drop: false);
+            };
         }
-        finally
-        {
-            HideDragAdorner();
-            _dragTrack = null;
-        }
+        BeginDragVisual(moving, pos);
+    }
+
+    private void FinishTrackDrag(bool drop)
+    {
+        if (!_trackDragging) return;
+        var moving = _dragMoving;
+        int insertRest = _dragInsertRest;
+        bool inside = _dragInside;
+        _trackDragging = false;
+        _dragTrack = null;
+        NoteDragEnded();
+        TrackList.ReleaseMouseCapture();
+        HideDragAdorner();
+        if (drop && inside && moving.Count > 0)
+            ApplyTrackDrop(moving, insertRest);
     }
 
     private void TrackList_DragOver(object sender, DragEventArgs e)
@@ -778,17 +880,8 @@ public partial class MainWindow
         // 唔好 set Effects=None 拒絕——舊版就係咁令拖檔去主清單
         // （最大面積）冇反應。內部拖歌排序照舊行下面邏輯。
         if (e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-        if (e.Data.GetData(typeof(List<Track>)) is List<Track> moving
-            && moving.Count > 0)
-        {
-            e.Effects = DragDropEffects.Move;
-            ShowDragAdorner(e, moving);
-        }
-        else
-        {
-            e.Effects = DragDropEffects.None;
-            HideDragAdorner();
-        }
+        // 內部拖歌已改手動 capture，唔經 OLE；其他 OLE 數據唔收。
+        e.Effects = DragDropEffects.None;
         e.Handled = true;
     }
 
@@ -805,27 +898,21 @@ public partial class MainWindow
 
     private void TrackList_Drop(object sender, DragEventArgs e)
     {
+        // 內部拖歌已改手動 capture（FinishTrackDrag），呢度淨係
+        // 擋住外部 OLE 數據，檔案拖放由 FileDrop Preview 處理。
         if (e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-        if (e.Data.GetData(typeof(List<Track>)) is not List<Track> moving
-            || moving.Count == 0)
-            return;
-        // 插入位即拖動空位（_dragInsertRest，抽走被拖歌後嘅序號），
-        // 同插入線/讓位空位完全一致；冇空位先退回目標行邏輯。
+        e.Handled = true;
+    }
+
+    private void ApplyTrackDrop(List<Track> moving, int insertRest)
+    {
+        // 插入位即拖動空位（insertRest，抽走被拖歌後嘅序號），
+        // 同插入線/讓位空位完全一致。
         var movingSet = new HashSet<Track>(moving);
         var rest = _visible.Where(t => !movingSet.Contains(t)).ToList();
-        int insertAt;
-        if (_dragInsertRest >= 0)
-        {
-            insertAt = Math.Clamp(_dragInsertRest, 0, rest.Count);
-        }
-        else
-        {
-            Track? target = FindTrackFromSource(
-                e.OriginalSource as DependencyObject);
-            insertAt = target != null && !movingSet.Contains(target)
-                ? rest.IndexOf(target) : rest.Count;
-        }
-        HideDragAdorner();
+        int insertAt = insertRest >= 0
+            ? Math.Clamp(insertRest, 0, rest.Count)
+            : rest.Count;
         rest.InsertRange(insertAt, moving);
         _visible = new System.Collections.ObjectModel.ObservableCollection<Track>(rest);
         TrackList.ItemsSource = _visible;
@@ -864,8 +951,12 @@ public partial class MainWindow
         SaveCustomOrder();
         SaveNativeLibrary();
         RefreshMainView();
+        // 選取跟返被拖嘅歌：換 ItemsSource 會清走選取，唔還原
+        // 嘅話之後撳掣/雙擊容易對住錯嘅歌。
+        TrackList.SelectedItems.Clear();
+        foreach (var t in moving) TrackList.SelectedItems.Add(t);
+        SyncMultiSelectedVisual();
         StatusText.Text = $"已重新排序（{moving.Count} 首）";
-        e.Handled = true;
     }
 
     private void ReorderAllToMatchVisible()

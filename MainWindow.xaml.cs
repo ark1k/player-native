@@ -1415,8 +1415,15 @@ endlessNewRound = false;
 
     private void TrackList_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
+        // 專輯曲目行右鍵先喺行 Border 處理，再冒泡到 AlbumList：
+        // 嗰次跳過，免重複；標題區冇行處理，靠 AlbumList 呢次。
+        if (sender == AlbumList
+            && e.OriginalSource is FrameworkElement rfe
+            && rfe.DataContext is Track)
+            return;
         if (e.OriginalSource is FrameworkElement fe && fe.DataContext is Track t)
         {
+            _contextAlbumTracks = null;
             _contextTrack = t;
             // 右鍵嗰行唔喺選取入面就選佢（跟正常軟件行為）；
             // 已多選就保留多選，選單對成批操作。
@@ -1429,6 +1436,14 @@ endlessNewRound = false;
             StatusText.Text = $"{t.Title}：{t.CoverDiag}";
             ClearCoverNegative(t); // 右鍵即重試，唔受負快取擋
             _ = EnsureCoverAsync(t);
+        }
+        else if (e.OriginalSource is FrameworkElement afe
+            && afe.DataContext is AlbumBlock block)
+        {
+            // 右鍵專輯標題/封面區：成張專輯做選單目標，唔好用
+            // 上次右鍵嗰首（stale _contextTrack 會加錯歌）。
+            _contextAlbumTracks = new List<Track>(block.Tracks);
+            _contextTrack = block.Tracks.FirstOrDefault();
         }
     }
 
@@ -1586,6 +1601,10 @@ endlessNewRound = false;
 
     private void QueueList_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
+        // 行尾「＋」加入播放清單掣唔好順手播嗰首。
+        if (e.OriginalSource is DependencyObject src
+            && FindAncestorButton(src) != null)
+            return;
         if (e.OriginalSource is FrameworkElement fe && fe.DataContext is QueueItem item
             && !item.Track.IsMissing)
         {
@@ -1635,11 +1654,6 @@ endlessNewRound = false;
 
     private void PrevButton_Click(object sender, RoutedEventArgs e) => PlayRelative(-1);
     private void NextButton_Click(object sender, RoutedEventArgs e) => PlayRelative(1);
-
-    private void TrackList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
-    {
-        if (TrackList.SelectedItem is Track t) PlayFromVisible(t);
-    }
 
     private void TrackList_KeyDown(object sender, KeyEventArgs e)
     {

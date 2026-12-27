@@ -17,30 +17,55 @@ public partial class MainWindow
     private Track? _largeCoverTrack;
 
     // ---------- 無邊框視窗 ----------
-    private void InitFrameless()
+    // 視窗圓角照舊版（12px），最大化時直角。
+    // 黑邊根源（截圖四角嗰圈 #18181B 就係 BaseBrush）：WPF
+    // WindowChrome 將 CornerRadius 直接當 CreateRoundRectRgn 嘅
+    // 橢圓闊高（直徑）用，寫 12 實際視窗區域半徑得 6；內容
+    // RootGrid Clip 半徑 12 剪得深過視窗區域，兩條弧之間露出
+    // 視窗底色，custom 背景/淺色嗰陣就係一圈黑邊，四角一樣。
+    // 修法：chrome 寫 24（實際半徑 12）；非材質模式唔再疊
+    // RootGrid Clip——視窗區域本身已經剪走四角，內容填滿去
+    // 區域邊，冇第二條弧同抗鋸齒混底色嘅黑圈。
+    // 材質模式 GlassFrameThickness=-1，chrome 圓角唔生效，
+    // 靠 DWM 系統圓角（Win11 半徑 8，見 Appearance 設定
+    // DWMWA_WINDOW_CORNER_PREFERENCE）剪 backdrop，內容 Clip
+    // 跟返 8 先唔會喺弧邊留一圈材質楔形；Win10 Acrylic 冇
+    // 系統圓角，內容維持 12。
+    internal void ApplyWindowCorners()
     {
-        // 視窗圓角照舊版（12px），最大化時直角。WindowChrome
-        // CornerRadius 管視窗外框，RootGrid Clip 管內容唔好
-        // 喺四角突出方形。
-        void ApplyWindowCorners()
+        bool max = WindowState == WindowState.Maximized;
+        var chrome = System.Windows.Shell.WindowChrome
+            .GetWindowChrome(this);
+        if (chrome != null)
+            chrome.CornerRadius = new CornerRadius(max ? 0 : 24);
+        // RootGrid 喺 ScaleHost LayoutTransform 入面：ActualWidth
+        // 係未縮版面尺寸，Clip 半徑同最大化 margin 都係本地
+        // 座標，要除返 uiScale 先等於視覺半徑/7px 補償，唔係
+        // 縮大嗰陣圓角過圓、最大化邊位俾 resize 框食咗。
+        double scale = Math.Max(0.1, UiScale);
+        RootGrid.Margin = max
+            ? new Thickness(7 / scale) : new Thickness(0);
+        if (max)
         {
-            bool max = WindowState == WindowState.Maximized;
-            var chrome = System.Windows.Shell.WindowChrome
-                .GetWindowChrome(this);
-            if (chrome != null)
-                chrome.CornerRadius = new CornerRadius(max ? 0 : 12);
-            // RootGrid 喺 ScaleHost LayoutTransform 入面：ActualWidth
-            // 係未縮版面尺寸，Clip 半徑同最大化 margin 都係本地
-            // 座標，要除返 uiScale 先等於視覺 12px 圓角/7px 補償，
-            // 唔係縮大嗰陣圓角過圓、最大化邊位俾 resize 框食咗。
-            double scale = Math.Max(0.1, UiScale);
-            double r = max ? 0 : 12 / scale;
-            RootGrid.Margin = max
-                ? new Thickness(7 / scale) : new Thickness(0);
+            RootGrid.Clip = new RectangleGeometry(
+                new Rect(0, 0, RootGrid.ActualWidth,
+                    RootGrid.ActualHeight), 0, 0);
+        }
+        else if (Appearance.MaterialActive)
+        {
+            double r = (Appearance.IsWindows11 ? 8 : 12) / scale;
             RootGrid.Clip = new RectangleGeometry(
                 new Rect(0, 0, RootGrid.ActualWidth,
                     RootGrid.ActualHeight), r, r);
         }
+        else
+        {
+            RootGrid.Clip = null;
+        }
+    }
+
+    private void InitFrameless()
+    {
         StateChanged += (_, _) =>
         {
             MaxIcon.Visibility = WindowState == WindowState.Maximized
@@ -124,6 +149,12 @@ public partial class MainWindow
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && _closePlaylistPicker != null)
+        {
+            _closePlaylistPicker();
+            e.Handled = true;
+            return;
+        }
         // 歌詞編輯覆蓋彈窗開住：Esc 先閂彈窗，唔順手退出全螢幕。
         if (e.Key == Key.Escape && _closeLyricsEditorOverlay != null)
         {

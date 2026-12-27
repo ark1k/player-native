@@ -134,8 +134,10 @@
         </Style>
     </Window.Resources>
     <shell:WindowChrome.WindowChrome>
+        <!-- CornerRadius 24：WPF 當直徑用，實際圓角半徑 12，
+             寫 12 會同內容剪裁弧唔對位，四角露底色黑邊 -->
         <shell:WindowChrome CaptionHeight="40" ResizeBorderThickness="6"
-                      GlassFrameThickness="0" CornerRadius="12"
+                      GlassFrameThickness="0" CornerRadius="24"
                       UseAeroCaptionButtons="False"/>
     </shell:WindowChrome.WindowChrome>
     <!-- 介面縮放宿主：LayoutTransform 縮成個內容（底欄/側欄/清單/
@@ -179,7 +181,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.35" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.36" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -490,6 +492,7 @@
                          PreviewMouseLeftButtonDown="AlbumList_PreviewMouseLeftButtonDown"
                          PreviewMouseMove="AlbumList_PreviewMouseMove"
                          PreviewMouseLeftButtonUp="AlbumList_PreviewMouseLeftButtonUp"
+                         MouseRightButtonUp="TrackList_MouseRightButtonUp"
                          Foreground="{DynamicResource TextBrush}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
@@ -530,6 +533,7 @@
                                                 Tag="{Binding}" Click="PlayAlbumButton_Click">
                                             <Button.ContextMenu>
                                                 <ContextMenu>
+                                                    <MenuItem Header="加入播放清單…" Click="AlbumCoverAddToPlaylist_Click"/>
                                                     <MenuItem Header="下載內嵌封面原圖…" Click="AlbumCoverDownload_Click"/>
                                                 </ContextMenu>
                                             </Button.ContextMenu>
@@ -564,28 +568,22 @@
                                             </Button.Style>
                                         </Button>
                                     </Grid>
-                                    <TextBlock Text="{Binding Album}" FontSize="12" Margin="0,8,16,0"
-                                               Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1">
-                                    <Grid>
-                                        <StackPanel Margin="0,0,120,0">
-                                            <TextBlock Text="{Binding Album}" FontSize="19" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock Text="{Binding MetaText}" FontSize="12.5" Margin="0,4,0,0"
-                                                       Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-                                        </StackPanel>
-                                        <Button Content="播放專輯" FontSize="12.5" Width="96" Height="36"
-                                                HorizontalAlignment="Right" VerticalAlignment="Top"
-                                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                                                Tag="{Binding}" Click="PlayAlbumButton_Click"/>
-                                    </Grid>
+                                    <StackPanel Background="Transparent" Cursor="Hand"
+                                                    MouseLeftButtonDown="AlbumHeader_MouseLeftButtonDown">
+                                        <TextBlock Text="{Binding Album}" FontSize="19" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding MetaText}" FontSize="12.5" Margin="0,4,0,0"
+                                                   Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
                                     <ItemsControl ItemsSource="{Binding Tracks}" Margin="0,10,0,0">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <Border x:Name="RowBd" Background="Transparent"
                                                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1"
                                                         MouseLeftButtonDown="AlbumTrack_MouseLeftButtonDown"
+                                                        MouseLeftButtonUp="AlbumTrack_MouseLeftButtonUp"
                                                         MouseRightButtonUp="TrackList_MouseRightButtonUp">
                                                     <Grid Height="48">
                                                         <Grid.ColumnDefinitions>
@@ -654,7 +652,7 @@
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                      VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                      VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
-                     MouseDoubleClick="TrackList_MouseDoubleClick" KeyDown="TrackList_KeyDown"
+                     KeyDown="TrackList_KeyDown"
                      MouseRightButtonUp="TrackList_MouseRightButtonUp"
                      SelectionMode="Extended" AllowDrop="True"
                      PreviewMouseLeftButtonDown="TrackList_PreviewMouseLeftButtonDown"
@@ -1098,7 +1096,7 @@
                             <Border x:Name="QBd" Background="Transparent" CornerRadius="6" Padding="6,0">
                                 <Grid Height="50">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="46"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="18"/>
+                                        <ColumnDefinition Width="46"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="18"/><ColumnDefinition Width="34"/>
                                     </Grid.ColumnDefinitions>
                                     <Border Width="38" Height="38" CornerRadius="6" Background="{DynamicResource SelectedBrush}"
                                             VerticalAlignment="Center" HorizontalAlignment="Left" ClipToBounds="True">
@@ -1113,6 +1111,7 @@
                                     <TextBlock Grid.Column="2" Text="{Binding Track.DurationText}" FontSize="12"
                                                Foreground="{DynamicResource FaintBrush}" VerticalAlignment="Center"/>
                                     <local:PlayingBars x:Name="QMark" Grid.Column="3" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,2,0" IsPlaying="{Binding Track.IsPlayingNow}"/>
+                                    <Button Grid.Column="4" Content="＋" Width="30" Height="30" FontSize="15" VerticalAlignment="Center" HorizontalAlignment="Center" Background="Transparent" BorderThickness="0" Cursor="Hand" Foreground="{DynamicResource MutedBrush}" Click="QueueAddToPlaylist_Click"/>
                                 </Grid>
                             </Border>
                             <DataTemplate.Triggers>
@@ -1498,7 +1497,7 @@
                                 <DataTemplate>
                                     <Grid Height="48">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="34"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="34"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="38"/>
                                         </Grid.ColumnDefinitions>
                                         <Grid Grid.Column="0" VerticalAlignment="Center">
                                             <TextBlock x:Name="QPos" Text="{Binding PosText}" FontSize="13" Foreground="{DynamicResource FaintBrush}"/>
@@ -1510,6 +1509,7 @@
                                         </StackPanel>
                                         <TextBlock Grid.Column="2" Text="{Binding Track.DurationText}" FontSize="13"
                                                    Foreground="{DynamicResource FaintBrush}" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="3" Content="＋" Width="32" Height="32" FontSize="16" VerticalAlignment="Center" HorizontalAlignment="Center" Background="Transparent" BorderThickness="0" Cursor="Hand" Foreground="{DynamicResource MutedBrush}" Click="QueueAddToPlaylist_Click"/>
                                     </Grid>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding IsCurrent}" Value="True">

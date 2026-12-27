@@ -64,6 +64,8 @@ public partial class MainWindow
     // SelectedItem 係專輯唔係歌，成個選單唔郁。
     private List<Track> ContextTracks()
     {
+        if (_contextAlbumTracks is { Count: > 0 })
+            return new List<Track>(_contextAlbumTracks);
         var selected = TrackList.SelectedItems.Cast<Track>().ToList();
         if (_contextTrack != null && selected.Contains(_contextTrack))
             return selected;
@@ -76,6 +78,9 @@ public partial class MainWindow
     private ContextMenu BuildTrackContextMenu()
     {
         var menu = new ContextMenu();
+        // 專輯成批目標只限今次選單，閂咗清走免下次右鍵空白
+        // 用返 stale 專輯加錯歌。
+        menu.Closed += (_, _) => _contextAlbumTracks = null;
         MenuItem Item(string text, Action<List<Track>> act)
         {
             var mi = new MenuItem { Header = text };
@@ -95,35 +100,10 @@ public partial class MainWindow
                 : $"已加入佇列 {ts.Count} 首（共 {_manualQueue.Count} 首）";
             RefreshQueuePanel();
         }));
-        var addTo = new MenuItem { Header = "加入播放清單" };
-        addTo.SubmenuOpened += (_, _) =>
-        {
-            addTo.Items.Clear();
-            foreach (var pl in _playlists)
-            {
-                var mi = new MenuItem { Header = pl.Name };
-                string id = pl.Id;
-                mi.Click += (_, _) =>
-                {
-                    foreach (var t in ContextTracks())
-                        AddTrackToPlaylist(id, t);
-                };
-                addTo.Items.Add(mi);
-            }
-            var create = new MenuItem { Header = "新增播放清單…" };
-            create.Click += (_, _) =>
-            {
-                string? name = PromptText("新增播放清單");
-                if (name == null) return;
-                string id = Guid.NewGuid().ToString("N");
-                _playlists.Add((id, name, new List<string>()));
-                foreach (var t in ContextTracks())
-                    AddTrackToPlaylist(id, t);
-            };
-            addTo.Items.Add(new Separator());
-            addTo.Items.Add(create);
-        };
-        menu.Items.Add(addTo);
+        // 加入播放清單開選擇面板（搜尋/新建/剔號開關，照舊版），
+        // 唔再係子選單逐個名——睇唔出邊個已加、冇得移除。
+        menu.Items.Add(Item("加入播放清單…",
+            ts => OpenAddToPlaylistPicker(ts)));
         menu.Items.Add(Item("釘選封面…", ts => PinCoverFor(ts[0])));
         menu.Items.Add(Item("清除釘選封面", ts => UnpinCoverFor(ts[0])));
         menu.Items.Add(Item("下載內嵌封面原圖…", ts =>

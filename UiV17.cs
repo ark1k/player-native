@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace MusicPlayerNative;
 
@@ -60,12 +61,13 @@ public sealed class AlbumBlock : INotifyPropertyChanged
     public GridLength CoverColumnWidth => new(_coverSize + 26);
 
     // 區塊定高（照模板計）：容器上下 padding 24＋左欄封面
-    // CoverSize+8+專輯名一行約 18，或者右欄標題/歌手約 58＋
-    // 每首 49（48 行高＋1 分隔線，歌名下加歌手名兩行），取大者。定高令虛擬化
-    // 實現嗰陣唔使逐個量度、高度唔會因封面載入/文字而變，
-    // 捲動 extent 修正同跳位少好多。
+    // CoverSize（封面下面唔再寫專輯名，右欄標題已有），或者
+    // 右欄標題/歌手約 58＋每首 49（48 行高＋1 分隔線，歌名下
+    // 加歌手名兩行），取大者。定高令虛擬化實現嗰陣唔使逐個
+    // 量度、高度唔會因封面載入/文字而變，捲動 extent 修正同
+    // 跳位少好多。
     public double BlockHeight =>
-        24 + Math.Max(_coverSize + 26, 58 + 49.0 * Tracks.Count);
+        24 + Math.Max(_coverSize, 58 + 49.0 * Tracks.Count);
 
     // 側欄四格拼貼：頭 4 首封面，唔夠就重用填滿四格
     public List<Track> CollageTracks
@@ -386,12 +388,134 @@ public partial class MainWindow
 
     private void SetMainView(bool album)
     {
+        // 轉清單/專輯分組停返同一個位，唔返最上：切換前記低
+        // 畫面頂嗰首歌做錨點（連佢俾頂邊切走幾多），切換後
+        // 捲到同一首歌返同一個畫面位置。兩邊行高唔同（清單
+        // 55/首、專輯行 49/首加區塊標題），淨還原像素 offset
+        // 會落咗去第二首歌，要以歌做錨。
+        bool switching = album != _albumView && _uiVersion == 1;
+        (Track? anchor, double intra) = switching
+            ? CaptureMainViewAnchor(_albumView)
+            : (null, 0.0);
         NavBeforeChange();
         _albumView = album;
         AppSettings.Set("mainView", album ? "album" : "list");
         UpdateViewToggleButtons();
         RefreshMainView();
         NavRecord();
+        if (switching)
+        {
+            _mainViewSwitchGen++;
+            RestoreMainViewAnchor(album, anchor, intra);
+        }
+    }
+
+    private int _mainViewSwitchGen;
+    // 專輯行 49（48+分隔線），區塊內第一行頂 = 上 padding 14
+    // + 標題區約 56。清單行高 55，錨點直接量容器唔使常數。
+    private const double AlbumRowH = 49;
+    private const double AlbumRowTop = 70;
+
+    // 錨點：畫面頂邊切緊嗰首歌 + 佢行頂俾切走嘅距離
+    // （intra 正數=行頂喺畫面頂之上；專輯標題區嗰陣 intra
+    // 負數=第一行仲喺畫面頂之下）。用已實現容器嘅實際位置
+    // 量，唔用 offset+估高累計——虛擬化 offset 係估算空間，
+    // 同真高度累計可以差幾千 px（專輯拖動偏移同一根源）。
+    // 捲到最頂回 null，切換後照樣去返最頂。
+    private (Track?, double) CaptureMainViewAnchor(bool album)
+    {
+        var list = album ? AlbumList : TrackList;
+        var sv = FindScrollViewer(list);
+        if (sv == null || sv.VerticalOffset <= 0
+            || _visible.Count == 0)
+            return (null, 0);
+        CancelSmoothScroll(sv); // 飛輪滑行中途切換，停喺而家位置做錨
+        for (int i = 0; i < list.Items.Count; i++)
+        {
+            if (list.ItemContainerGenerator.ContainerFromIndex(i)
+                    is not FrameworkElement c
+                || c.ActualHeight <= 0)
+                continue;
+            double top = c.TranslatePoint(new Point(0, 0), list).Y;
+            if (top + c.ActualHeight <= 0) continue; // 快取區，喺畫面之上
+            if (!album)
+                return (c.DataContext as Track, -top);
+            if (c.DataContext is not AlbumBlock block
+                || block.Tracks.Count == 0)
+                return (null, 0);
+            double y = -top; // 畫面頂喺區塊入面幾深
+            if (y < AlbumRowTop)
+                return (block.Tracks[0], y - AlbumRowTop);
+            int row = Math.Min(block.Tracks.Count - 1,
+                (int)((y - AlbumRowTop) / AlbumRowH));
+            return (block.Tracks[row],
+                y - AlbumRowTop - row * AlbumRowH);
+        }
+        return (null, 0);
+    }
+
+    private void RestoreMainViewAnchor(bool album, Track? anchor,
+        double intra)
+    {
+        var list = album ? AlbumList : TrackList;
+        object? item = anchor;
+        double rowTopInItem = 0;
+        if (album && anchor != null)
+        {
+            item = null;
+            foreach (var block in _albumBlocks)
+            {
+                int row = block.Tracks.IndexOf(anchor);
+                if (row < 0) continue;
+                item = block;
+                rowTopInItem = AlbumRowTop + row * AlbumRowH;
+                break;
+            }
+            if (item == null) return; // 錨點歌唔喺目前分組，唔亂捲
+        }
+        void Apply()
+        {
+            if (list.Visibility != Visibility.Visible) return;
+            var sv = FindScrollViewer(list);
+            if (sv == null) return;
+            CancelSmoothScroll(sv);
+            if (anchor == null || item == null)
+            {
+                // 切換前喺最頂：目標清單可能留住上次捲動位置
+                // （清單收起唔重置 offset），明確捲返最頂。
+                sv.ScrollToVerticalOffset(0);
+                return;
+            }
+            // 先 ScrollIntoView 令目標容器實現，再量佢實際位置
+            // 校正：唔可以直接 ScrollToVerticalOffset(真高度累計)，
+            // 虛擬化 offset 係估算空間，落點會差好遠。
+            list.ScrollIntoView(item!);
+            list.UpdateLayout();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                if (list.ItemContainerGenerator.ContainerFromItem(item!)
+                        is not FrameworkElement c)
+                    break;
+                double itemTop =
+                    c.TranslatePoint(new Point(0, 0), list).Y;
+                // 想錨點行頂停喺畫面頂之上 intra px，即 shift 咁多
+                double shift = itemTop + rowTopInItem + intra;
+                if (Math.Abs(shift) < 1) break;
+                double next = Math.Clamp(sv.VerticalOffset + shift,
+                    0, Math.Max(0, sv.ScrollableHeight));
+                if (Math.Abs(next - sv.VerticalOffset) < 0.5) break;
+                sv.ScrollToVerticalOffset(next);
+                list.UpdateLayout();
+            }
+        }
+        Apply();
+        // 版面未計好嗰陣即時校正可能俾夾住，Loaded 再校一次；
+        // 世代守衛免快速來回切換嗰陣舊校正覆寫新位置。
+        int gen = _mainViewSwitchGen;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (gen == _mainViewSwitchGen) Apply();
+        });
     }
 
     private void UpdateViewToggleButtons() => SlideViewToggleIndicator();
@@ -602,6 +726,8 @@ public partial class MainWindow
     // ---------- 專輯區塊互動 ----------
     private void PlayAlbumButton_Click(object sender, RoutedEventArgs e)
     {
+        // 拖專輯/拖歌放手嗰下唔當撳播放掣，免播錯嗰個位置。
+        if (DragJustEnded) { e.Handled = true; return; }
         if (sender is Button b && b.Tag is AlbumBlock block)
         {
             var first = block.Tracks.FirstOrDefault(t => !t.IsMissing);
@@ -622,7 +748,10 @@ public partial class MainWindow
         if (sender is not FrameworkElement fe || fe.DataContext is not Track t)
             return;
         if (FindAncestorButton(e.OriginalSource as DependencyObject) != null)
+        {
+            _dblClickCandidate = null;
             return; // 心心掣唔改選取
+        }
         var mods = Keyboard.Modifiers;
         bool ctrl = (mods & ModifierKeys.Control) != 0;
         bool shift = (mods & ModifierKeys.Shift) != 0;
@@ -653,7 +782,27 @@ public partial class MainWindow
             _selectionAnchor = t;
         }
         SyncMultiSelectedVisual();
-        if (e.ClickCount >= 2 && !ctrl && !shift) PlayFromVisible(t);
+        // 雙擊唔即刻播：撳一下選歌、即刻再撳住想拉嗰下會俾
+        // 系統當雙擊，未拉就播咗。記候選，放手冇拖先播。
+        _dblClickCandidate =
+            e.ClickCount >= 2 && !ctrl && !shift && !DragJustEnded
+                ? t : null;
+        _dblClickPos = e.GetPosition(AlbumList);
+    }
+
+    private void AlbumTrack_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not Track t)
+            return;
+        if (_dblClickCandidate != t) return;
+        _dblClickCandidate = null;
+        Point upPos = e.GetPosition(AlbumList);
+        if (DragJustEnded || _albumDragging) return;
+        if (Math.Abs(upPos.X - _dblClickPos.X) >= 12
+            || Math.Abs(upPos.Y - _dblClickPos.Y) >= 12)
+            return;
+        PlayFromVisible(t);
+        e.Handled = true;
     }
 
     // ---------- 格式標籤（右面板） ----------
