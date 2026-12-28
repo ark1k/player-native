@@ -51,18 +51,24 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
-        // Tab 選取虛線框全部取消：每個 Control 載入嗰陣清走
-        // FocusVisualStyle（本機值壓過任何 style/模板預設，連
-        // code 砌嘅控件、右鍵選單、模板入面嘅部件都包）。撳掣、
-        // 方向鍵選歌、撳入輸入框打字照舊，只係唔再出虛線框。
+        // Tab 選取虛線框全部取消：每個 Control 載入嗰陣將
+        // FocusVisualStyle 換做空模板樣式（本機值壓過任何
+        // style/模板預設，連 code 砌嘅控件、右鍵選單、模板
+        // 入面嘅部件都包；掣本身喺 App.xaml 隱含樣式亦有
+        // 同一 setter 雙保險）。之前 set 做 null，用戶部機
+        // 撳歌詞掣虛線框照出——null 唔係冇裝飾，係用返
+        // 主題預設虛線框，空模板先真係冇。撳掣、方向鍵
+        // 選歌、撳入輸入框打字照舊，只係唔再出虛線框。
         // Tab 移動焦點本身喺 MainWindow/MiniWindow 根節點用
         // KeyboardNavigation.TabNavigation=None 停咗。
+        var noFocusVisual =
+            Resources["NoFocusVisualStyle"] as Style;
         EventManager.RegisterClassHandler(typeof(Control),
             FrameworkElement.LoadedEvent,
             new RoutedEventHandler((sender, _) =>
             {
-                if (sender is Control control)
-                    control.FocusVisualStyle = null;
+                if (sender is Control control && noFocusVisual != null)
+                    control.FocusVisualStyle = noFocusVisual;
             }));
         // 舊編碼歌詞檔（GBK/Big5/Shift-JIS）解碼要註冊碼頁，
         // 對齊舊版 decode_text_bytes。

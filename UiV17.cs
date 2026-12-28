@@ -48,13 +48,18 @@ public sealed class AlbumBlock : INotifyPropertyChanged
         set
         {
             if (Math.Abs(_coverSize - value) < 0.01) return;
+            double oldBlockHeight = BlockHeight;
             _coverSize = value;
             PropertyChanged?.Invoke(this,
                 new PropertyChangedEventArgs(nameof(CoverSize)));
             PropertyChanged?.Invoke(this,
                 new PropertyChangedEventArgs(nameof(CoverColumnWidth)));
-            PropertyChanged?.Invoke(this,
-                new PropertyChangedEventArgs(nameof(BlockHeight)));
+            // 大專輯區塊高由曲目數決定，封面放大唔改高：唔好
+            // 逐幀通知 BlockHeight 令虛擬化面板以為高度變咗
+            // 重計 extent／重排，淨係真係變高變矮先通知。
+            if (Math.Abs(BlockHeight - oldBlockHeight) >= 0.01)
+                PropertyChanged?.Invoke(this,
+                    new PropertyChangedEventArgs(nameof(BlockHeight)));
         }
     }
     // 左欄闊 = 封面 + 26 間距（180→206、220→246）
@@ -205,8 +210,13 @@ public partial class MainWindow
         if (!IsLoaded || ms <= 0 || Math.Abs(from - target) < 0.5)
         {
             SetAlbumCoverSize(target);
+            SetAlbumCoverScalingMode(animating: false);
             return;
         }
+        // 動畫期間封面圖改 Linear 縮放：HighQuality（Fant）
+        // 逐幀跟住尺寸重縮幾張大圖係專輯收欄 lag 嘅一截；
+        // 完咗還原 HighQuality，靜止嗰陣清晰度不變。
+        SetAlbumCoverScalingMode(animating: true);
         TimeSpan? lastFrame = null;
         double elapsed = 0;
         EventHandler? handler = null;
@@ -217,22 +227,29 @@ public partial class MainWindow
                 CompositionTarget.Rendering -= handler;
                 return;
             }
-            // 同欄寬動畫同一逐幀 dt 上限 33ms：幀遲到唔瞬移
-            // （收起欄後彈一下根源），封面同欄寬保持同步。
+            // 同欄寬動畫同一逐幀 dt 上限 20ms：幀遲到唔行
+            // 雙倍路程跳一格（收起欄彈一下根源），封面同
+            // 欄寬保持同步。
             var now = ((RenderingEventArgs)args).RenderingTime;
             if (lastFrame.HasValue)
                 elapsed += Math.Min(
-                    (now - lastFrame.Value).TotalMilliseconds, 33);
+                    (now - lastFrame.Value).TotalMilliseconds, 20);
             lastFrame = now;
             double t = elapsed / ms;
             if (t >= 1)
             {
                 CompositionTarget.Rendering -= handler;
                 SetAlbumCoverSize(target);
+                SetAlbumCoverScalingMode(animating: false);
                 return;
             }
             double eased = EasePanelSlide(t);
-            SetAlbumCoverSize(Math.Round(from + (target - from) * eased));
+            // 2px 一步：40px 路程 320ms，逐幀 1px 改尺寸即係
+            // 逐幀通知全部區塊重排右欄曲目；2px 一步通知減半，
+            // 欄寬本身逐幀行緊，封面步距睇唔出分別。尾段
+            // 上面直接落 target，唔會停喺差 1px。
+            SetAlbumCoverSize(
+                Math.Round((from + (target - from) * eased) / 2) * 2);
         };
         CompositionTarget.Rendering += handler;
     }
@@ -244,6 +261,31 @@ public partial class MainWindow
         if (Math.Abs(_albumCoverSize - size) < 0.01) return;
         _albumCoverSize = size;
         foreach (var b in _albumBlocks) b.CoverSize = size;
+    }
+
+    // 已實現專輯封面圖嘅縮放模式：動畫期間 Linear、靜止
+    // HighQuality（模板預設）。專輯區塊入面得封面一張 Image
+    // （曲目行冇細圖），行視覺樹搵 Image 就係封面。淨喺
+    // 動畫開始／完結各行一次，唔逐幀行。
+    private bool _albumCoverScalingLinear;
+
+    private void SetAlbumCoverScalingMode(bool animating)
+    {
+        if (_albumCoverScalingLinear == animating) return;
+        _albumCoverScalingLinear = animating;
+        var mode = animating
+            ? BitmapScalingMode.Linear
+            : BitmapScalingMode.HighQuality;
+        void Walk(DependencyObject node)
+        {
+            if (node is Image img
+                && RenderOptions.GetBitmapScalingMode(img) != mode)
+                RenderOptions.SetBitmapScalingMode(img, mode);
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+                Walk(VisualTreeHelper.GetChild(node, i));
+        }
+        Walk(AlbumList);
     }
 
     // ---------- 配色圓點（預覽左下） ----------
@@ -884,6 +926,9 @@ public partial class MainWindow
         if (pane == "queue") RefreshQueuePanel(scrollToCurrent: true);
         if (pane == "lyrics")
         {
+            // 取消同步掣字跟設定開關（開機嗰陣設定可能已經係熄，
+            // XAML 預設字未必啱，入頁先對一次）。
+            RefreshLyricsSyncButton();
             if (_current != null && _lyricsPendingTrack == _current)
                 _ = LoadLyricsAsync(_current);
             else

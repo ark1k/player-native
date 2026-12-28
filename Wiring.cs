@@ -243,6 +243,28 @@ public partial class MainWindow
     private void LyricsResearchButton_Click(object sender, RoutedEventArgs e)
         => ResearchCurrentLyrics();
 
+    // 全螢幕「取消同步」掣（舊版歌詞頁跟隨掣）：停同步跟隨捲動，
+    // 自由捲去其他段落唔俾拉返目前句，高亮照跟唱到邊句。
+    // 同設定「跟隨捲動」同一個 lyricsFollow 開關，兩邊即時同步
+    // （watcher 負責更新掣字/設定勾選，開返即刻置中目前行）；
+    // 選擇存設定檔，重開程式記得。
+    private void LyricsSyncButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool on = !LyricsFollowSetting;
+        AppSettings.Set("lyricsFollow", on ? "1" : "0");
+        RefreshLyricsSyncButton();
+        StatusText.Text = on
+            ? "歌詞同步跟隨已恢復"
+            : "已取消歌詞同步跟隨，可自由捲動";
+    }
+
+    private void RefreshLyricsSyncButton()
+    {
+        if (FsLyricsSyncButton != null)
+            FsLyricsSyncButton.Content =
+                LyricsFollowSetting ? "取消同步" : "恢復同步";
+    }
+
     private void LyricsOffsetMinus_Click(object sender, RoutedEventArgs e)
         => AdjustCurrentLyricsOffset(-0.5);
 

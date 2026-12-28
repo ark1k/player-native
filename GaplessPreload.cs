@@ -14,8 +14,10 @@ namespace MusicPlayerNative;
 // 唔改變下一首，deck 保持有效；seek 去尾令剩餘時間入窗，即刻
 // 開始預備。預載失敗靜靜記低，結尾 fallback 返同步砌 deck 舊路。
 //
-// 只喺無縫開或者 crossfade>0 先預載；兩樣都關就唔好白 hold 一個
-// 解碼器+輸出裝置。預填只讀頭 0.3 秒，唔成首解入記憶體。
+// 一般播放都預載下一首（唔再淨係無縫/crossfade）：手動撳下一首、
+// 自然播完自動下一首都即刻換入，唔使等開檔解碼。壓力得一副
+// deck（一個解碼器+輸出裝置+0.3 秒預填），唔成首解入記憶體；
+// 目前歌啱啱開始嗰陣延遲少少先砌，唔同目前歌載入/封面/歌詞爭。
 public partial class MainWindow
 {
     // 預載身份：邊首播緊、下一首邊首、由邊個位置入（CUE 起點）、
@@ -108,17 +110,12 @@ public partial class MainWindow
     private void UpdateGaplessPreload()
     {
         double crossfade = AudioSettings.CrossfadeSecs;
-        if (crossfade <= 0 && !AudioSettings.Gapless)
-        {
-            InvalidateGaplessPreload();
-            return;
-        }
         // 背景 seek/切歌預備期間 _current/_reader 係過渡狀態，
         // 唔好用舊目前歌預載；StopPlayback 已失效，換入完成後
         // FinishStartPlayback 會再叫呢度。
         if (_current == null || _reader == null || _seekPreparing) return;
-        if (RemainingSourceSecs(out double speed, out _) is not double remaining)
-            return;
+        // 時長未知都照預載（延遲後砌），淨係結尾窗判定用唔到。
+        double? remainingOpt = RemainingSourceSecs(out double speed, out _);
         // PeekNext 同實際自動下一首同一邏輯：手動佇列優先、單首
         // 循環返自己、隨機+冇循環用抽定嗰首（_pendingRandomNext，
         // 唔會因為預載而重抽或者改變抽歌行為）、伴奏略過、CUE
@@ -136,17 +133,17 @@ public partial class MainWindow
             if (_preloadedDeck?.Key == key || _preloadPreparingKey == key)
                 return; // 已預備好/預備緊同一首，唔好重做
         }
-        // 預載窗：結尾前 30 秒牆鐘開始（crossfade 淡出牆鐘長度
-        // 再加 15 秒緩衝，夾 30–90 秒）。開檔+砌鏈+預填正常一秒
-        // 內，ALAC 第一次成首解碼都夠；太早開始只係白 hold 裝置。
+        // 預載時機：目前歌開始後約 1.5 秒先砌下一首 deck（避開
+        // 目前歌開檔/封面/歌詞載入嗰下爭資源），之後成首歌期間
+        // 都 hold 住一副，手動下一首隨時即刻換入；短歌/ seek 去尾
+        // 剩餘入結尾窗（30–90 秒）就唔等延遲即刻砌，免趕唔切接。
         double windowWall = Math.Clamp(
             Math.Max(30, crossfade / speed + 15), 30, 90);
-        if (remaining / speed > windowWall)
-        {
-            // 未入窗：唔好 hold 住一副已經唔啱下一首嘅 deck。
-            InvalidateGaplessPreload();
-            return;
-        }
+        bool nearEnd = remainingOpt is double remaining
+            && remaining / speed <= windowWall;
+        if (!nearEnd
+            && DateTime.UtcNow - _outputStartedAt < TimeSpan.FromSeconds(1.5))
+            return; // 計時器約 100ms 再對照，唔使失效舊 deck
         lock (_preloadLock)
         {
             // 預載失敗（壞檔等）唔好每 100ms 重試狂開檔；10 秒後

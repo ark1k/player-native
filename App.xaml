@@ -37,7 +37,23 @@
              再寫死唔同半徑（之前大封面 12／清單 8／專輯 10）。 -->
         <CornerRadius x:Key="CoverCornerRadius">6</CornerRadius>
 
+        <!-- 焦點虛線框取消：空模板樣式。之前 code 將
+             FocusVisualStyle set 做 null，用戶部機撳歌詞掣
+             虛線框照出（null 唔係冇裝飾，係用返主題預設
+             虛線框）；要真係冇，就俾一個空模板樣式。 -->
+        <Style x:Key="NoFocusVisualStyle" TargetType="Control">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Control">
+                        <Border Background="Transparent"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style TargetType="Button">
+            <Setter Property="FocusVisualStyle"
+                    Value="{StaticResource NoFocusVisualStyle}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource SubBrush}"/>
             <Setter Property="BorderThickness" Value="0"/>

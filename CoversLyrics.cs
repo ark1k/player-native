@@ -1020,7 +1020,11 @@ public partial class MainWindow
         ApplyLyricsFontSize();
         LyricsList.ItemsSource = _lyricLines;
             FsLyricsList.ItemsSource = _lyricLines;
-        if (_lyricLines.Count > 0) LyricsList.ScrollIntoView(_lyricLines[0]);
+        // 唔好先捲去第一行：未載入過嘅歌詞（線上搜尋等幾秒）
+        // 載入完成嗰陣首歌已經唱到中段，先跳返開頭再置中，
+        // 置中嗰步一俾虛擬化估算／舊捲動動畫干擾就停喺開頭。
+        // 直接 force 對目前行；未唱到第一行／純文字歌詞就
+        // UpdateActiveLyric 入面捲返頂（右欄同全螢幕一致）。
         UpdateActiveLyric(force: true);
         UpdateFormatPill();
     }
@@ -1149,8 +1153,14 @@ public partial class MainWindow
         }
         if (idx == _activeLyricIndex && !force) return;
         int prevIdx = _activeLyricIndex;
-        if (prevIdx >= 0 && prevIdx < _lyricLines.Count)
-            _lyricLines[prevIdx].IsActive = false;
+        // 改延遲／重播同一首會先將 _activeLyricIndex 設 -1 再 force
+        // 更新，淨清 prevIdx 嗰行會漏清舊高亮行：每撳一次 +0.5 秒
+        // 高亮行向前移一格、舊嗰行橙色留低，撳多幾次成版都係
+        // 橙色。呢度只喺高亮行變／force 先行到，清晒新行以外
+        // 所有 IsActive，保證同一時間得一行高亮。
+        for (int i = 0; i < _lyricLines.Count; i++)
+            if (i != idx && _lyricLines[i].IsActive)
+                _lyricLines[i].IsActive = false;
         _activeLyricIndex = idx;
         if (idx >= 0)
         {
@@ -1166,48 +1176,98 @@ public partial class MainWindow
             if (force || LyricsFollowSetting)
             {
                 if (_lyricsVisible)
-                    CenterLyricLine(LyricsList, idx, instant: force);
+                    CenterLyricLine(LyricsList, idx, instant: force,
+                        respectFollow: !force);
                 if (_fullscreen)
-                    CenterLyricLine(FsLyricsList, idx, instant: force);
+                    CenterLyricLine(FsLyricsList, idx, instant: force,
+                        respectFollow: !force);
             }
+        }
+        else if (force)
+        {
+            // 未唱到第一行／純文字歌詞冇目前行：捲返頂。
+            // 舊版淨係右欄載入嗰陣 ScrollIntoView 第一行，
+            // 全螢幕清單保留上一首捲到邊就停喺邊。
+            if (_lyricsVisible) ScrollLyricsToTop(LyricsList);
+            if (_fullscreen) ScrollLyricsToTop(FsLyricsList);
         }
     }
 
-    private void CenterLyricLine(ListBox list, int idx,
-        bool instant = false, int attempt = 0)
+    private void ScrollLyricsToTop(ListBox list)
     {
+        // 取消進行中嘅平滑捲動／置中重試，唔好捲頂之後
+        // 俾舊動畫逐幀拉返去舊位置。
+        _lyricScrollGen[list] =
+            _lyricScrollGen.TryGetValue(list, out int g) ? g + 1 : 1;
+        FindScrollViewer(list)?.ScrollToVerticalOffset(0);
+    }
+
+    // 置中目前行。每次新請求先升世代，取消同一清單進行中嘅
+    // 平滑捲動同重試鏈：舊版即時置中冇升世代，上一首／上一行
+    // 嘅平滑捲動會喺置中之後繼續逐幀覆寫捲動位置，將清單拉
+    // 返去舊目標（載入完成嗰下最易中招，睇落跳返開頭）。
+    // respectFollow：自然唱到新行嘅跟隨捲動，用戶中途取消
+    // 同步就即刻停；force 對位（載入完成／開面板／seek）唔受
+    // 跟隨開關影響，照舊即刻見到目前行。
+    private void CenterLyricLine(ListBox list, int idx,
+        bool instant = false, bool respectFollow = false)
+    {
+        int gen = _lyricScrollGen.TryGetValue(list, out int g) ? g + 1 : 1;
+        _lyricScrollGen[list] = gen;
+        CenterLyricLineCore(list, idx, instant, respectFollow,
+            gen, attempt: 0, expectedOffset: null);
+    }
+
+    private void CenterLyricLineCore(ListBox list, int idx,
+        bool instant, bool respectFollow, int gen, int attempt,
+        double? expectedOffset)
+    {
+        if (respectFollow && !LyricsFollowSetting) return;
         var sv = FindScrollViewer(list);
-        // 開返右欄嗰陣欄寬仲動畫緊、行未實體化、viewport 係 0：
-        // 舊版 ScrollIntoView 完就走，之後 idx 冇變唔再捲，
-        // 要等唱到下一行先對位。而家重試到版面就緒即刻置中。
+        // 開返右欄嗰陣欄寬仲動畫緊、行未實體化、viewport 係 0；
+        // 載入完成嗰陣目前行喺中段，虛擬化清單未實現嗰行容器。
+        // ScrollIntoView 令佢實現，再重試量實際位置置中。
+        // 舊版淨係 instant 先重試：重試期間唱到下一行、改行
+        // 平滑置中嗰陣容器未實現，就淨係貼邊顯示唔置中。
         if (sv == null || sv.ViewportHeight <= 0
             || list.ItemContainerGenerator.ContainerFromIndex(idx)
                 is not FrameworkElement el)
         {
             if (idx >= 0 && idx < _lyricLines.Count)
                 list.ScrollIntoView(_lyricLines[idx]);
-            if (instant && attempt < 16)
-            {
-                _ = System.Threading.Tasks.Task.Delay(40).ContinueWith(
-                    _ => Dispatcher.BeginInvoke(new Action(() =>
-                    {
-                        if (idx == _activeLyricIndex)
-                            CenterLyricLine(list, idx,
-                                instant: true, attempt: attempt + 1);
-                    })));
-            }
+            ScheduleLyricCenterRetry(list, idx, respectFollow,
+                gen, attempt, expectedOffset: null);
             return;
         }
+        double from = sv.VerticalOffset;
+        // 校正輪次：我哋捲完之後位置俾人改過（用戶自己捲／
+        // 其他捲動接手）就唔好再拉返，免同用戶爭。
+        if (expectedOffset is double expected
+            && Math.Abs(from - expected) > 2)
+            return;
         double y = el.TranslatePoint(new Point(0, 0), sv).Y
-                 + sv.VerticalOffset
+                 + from
                  - sv.ViewportHeight / 2 + el.ActualHeight / 2;
         double target = Math.Round(Math.Max(0, y));
-        double from = sv.VerticalOffset;
         if (instant)
         {
-            // 即刻對位，唔行 450ms 平滑捲動
+            // 即刻對位，唔行 450ms 平滑捲動。捲完要校正幾輪：
+            // 虛擬化清單行高唔一（長行摺行），未實現嘅行用估算
+            // 高度計位置，捲過去實現咗新行之後實際位置會漂移，
+            // 淨捲一次有時目前行唔喺中間甚至出咗畫面，之後
+            // idx 冇變就冇人再對位。校正到置中穩定先停，
+            // 最多跟重試上限一齊封頂，唔無限追。
             if (Math.Abs(target - from) >= 1)
                 sv.ScrollToVerticalOffset(target);
+            bool centered = Math.Abs(target - from) < 2;
+            // 尾段捲到盡都置唔到中（下面冇咁多行）：捲唔郁
+            // 就唔好校正到上限，試幾輪確認唔係漂移就停。
+            bool clamped = Math.Abs(sv.VerticalOffset - from) < 1;
+            if ((!centered && !(clamped && attempt >= 3))
+                || attempt < 3)
+                ScheduleLyricCenterRetry(list, idx, respectFollow,
+                    gen, attempt,
+                    expectedOffset: sv.VerticalOffset);
             return;
         }
         if (Math.Abs(target - from) < 2) return;
@@ -1217,12 +1277,12 @@ public partial class MainWindow
         double durationMs = Motion.DurationMs(450);
         if (durationMs <= 0)
         {
-            sv.ScrollToVerticalOffset(target);
+            // 動畫熄咗即時對位，照行上面校正輪次，唔好淨捲一次
+            // 俾虛擬化估算漂移走。
+            CenterLyricLineCore(list, idx, instant: true,
+                respectFollow, gen, attempt, expectedOffset: null);
             return;
         }
-        // 逐清單世代守衛：右面板同全螢幕互唔取消
-        int gen = _lyricScrollGen.TryGetValue(list, out int g) ? g + 1 : 1;
-        _lyricScrollGen[list] = gen;
         // RenderingTime 同幀同步：DateTime.UtcNow 約 15.6ms 粒度，
         // 歌詞置中捲動會幾幀唔郁跟住跳一格（同欄寬動畫之前
         // 震嘅成因一樣）。逐幀 dt 上限 33ms，幀遲到唔瞬移。
@@ -1231,7 +1291,8 @@ public partial class MainWindow
         EventHandler? handler = null;
         handler = (_, args) =>
         {
-            if (!_lyricScrollGen.TryGetValue(list, out int cur) || cur != gen)
+            if (!_lyricScrollGen.TryGetValue(list, out int cur) || cur != gen
+                || (respectFollow && !LyricsFollowSetting))
             {
                 CompositionTarget.Rendering -= handler;
                 return;
@@ -1252,5 +1313,25 @@ public partial class MainWindow
                 from + (target - from) * EaseTension(Math.Clamp(t, 0, 1))));
         };
         CompositionTarget.Rendering += handler;
+    }
+
+    private void ScheduleLyricCenterRetry(ListBox list, int idx,
+        bool respectFollow, int gen, int attempt,
+        double? expectedOffset)
+    {
+        if (attempt >= 16) return;
+        _ = System.Threading.Tasks.Task.Delay(40).ContinueWith(
+            _ => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                // 世代俾新請求升咗（切歌／seek／唱到下一行／
+                // 捲頂）或者目前行已經唔係呢行，舊重試作廢。
+                if (!_lyricScrollGen.TryGetValue(list, out int cur)
+                    || cur != gen || idx != _activeLyricIndex)
+                    return;
+                // 重試一律即時對位：ScrollIntoView 已經跳咗去
+                // 嗰行附近，唔使再平滑行一次。
+                CenterLyricLineCore(list, idx, instant: true,
+                    respectFollow, gen, attempt + 1, expectedOffset);
+            })));
     }
 }

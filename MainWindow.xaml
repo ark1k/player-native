@@ -182,7 +182,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.41" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.42" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -1412,6 +1412,13 @@
                                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                                         Foreground="{DynamicResource TextBrush}"
                                         Style="{StaticResource PillTabButton}" Click="LyricsResearchButton_Click"/>
+                                <!-- 取消同步：停跟隨捲動自由睇其他段落，高亮照跟；
+                                     同設定「跟隨捲動」同一個開關，撳返恢復即刻置中 -->
+                                <Button x:Name="FsLyricsSyncButton" Content="取消同步" FontSize="12.5" Height="34" MinWidth="82" Padding="12,0" Margin="6,0,0,0"
+                                        Background="{DynamicResource SelectedBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                        Foreground="{DynamicResource TextBrush}"
+                                        Style="{StaticResource PillTabButton}" Click="LyricsSyncButton_Click"/>
                             </StackPanel>
                             <Border Margin="0,8,0,0" HorizontalAlignment="Left" Padding="5"
                                     Background="{DynamicResource InputBrush}"

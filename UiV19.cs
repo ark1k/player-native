@@ -83,23 +83,32 @@ public partial class MainWindow
     // ---------- 主清單重排節流（欄寬動畫／拉窗期間） ----------
     // 欄寬逐幀變，主清單每幀全寬重排：虛擬化快取 0.5 版上下
     // 令已實現行約係可見兩倍（清單約 30 行），快取嗰半睇唔到
-    // 都照逐幀量度文字截斷／星號欄分配。動畫期間暫時將可見
-    // 主清單快取縮到 0，逐幀淨重排可見行；完咗還原 0.5 版，
-    // 捲動手感不變。背景漂移同時暫停相位（全窗層逐幀重合成
-    // 唔同清單重排爭幀）。左右欄同時動畫／拉窗疊加用計數，
-    // 最後一個完先還原。
+    // 都照逐幀量度文字截斷／星號欄分配。動畫期間暫時將清單
+    // 快取縮到 0，逐幀淨重排可見行；完咗還原 0.5 版，捲動
+    // 手感不變。背景漂移同時暫停相位（全窗層逐幀重合成唔同
+    // 清單重排爭幀）。左右欄同時動畫／拉窗疊加用計數，最後
+    // 一個完先還原。
+    // 專輯分組唔縮快取：區塊入面曲目唔虛擬化，縮快取即係
+    // 動畫開始拆走快取區塊、完咗再重砌成張專輯嘅行加封面
+    // 載入，嗰兩下重過逐幀重排快取區塊——清單 lag 修好之後
+    // 專輯收欄反而 lag，正係呢截（專輯原本冇事）。保留快取
+    // 仲免封面放大令區塊變高嗰陣中途實現新區塊。
     private int _mainListThrottleCount;
     private readonly List<ListBox> _throttledMainLists = new();
+    private System.Windows.Threading.DispatcherTimer? _cacheRestoreTimer;
 
     private void BeginMainListLayoutThrottle()
     {
+        // 上次動畫完咗未還原快取又再收放：取消延遲還原，
+        // 快取本身仲係 0，唔好重複加入清單。
+        _cacheRestoreTimer?.Stop();
         if (_mainListThrottleCount++ > 0) return;
-        foreach (var list in new[] { TrackList, AlbumList })
+        if (TrackList.Visibility == Visibility.Visible
+            && !_throttledMainLists.Contains(TrackList))
         {
-            if (list.Visibility != Visibility.Visible) continue;
-            VirtualizingPanel.SetCacheLength(list,
+            VirtualizingPanel.SetCacheLength(TrackList,
                 new VirtualizationCacheLength(0));
-            _throttledMainLists.Add(list);
+            _throttledMainLists.Add(TrackList);
         }
         BackgroundDrift.Hold();
     }
@@ -108,11 +117,33 @@ public partial class MainWindow
     {
         if (_mainListThrottleCount <= 0) return;
         if (--_mainListThrottleCount > 0) return;
+        BackgroundDrift.Release();
+        if (_throttledMainLists.Count == 0) return;
+        // 快取還原延遲到動畫完咗之後先做：還原即係一幀
+        // 實現返上下半版快取行，之前同欄寬落終值、面板
+        // 收起、內容解凍全部疊喺同一幀，用戶見到收起
+        // 尾段彈一下。延遲 150ms，嗰陣仲捲緊清單就再等，
+        // 唔好喺捲動中途實現快取行爭幀；延遲期間再收放
+        // 欄，Begin 會取消計時、快取照舊 0。
+        _cacheRestoreTimer ??=
+            new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(150),
+            };
+        _cacheRestoreTimer.Tick -= CacheRestoreTimer_Tick;
+        _cacheRestoreTimer.Tick += CacheRestoreTimer_Tick;
+        _cacheRestoreTimer.Stop();
+        _cacheRestoreTimer.Start();
+    }
+
+    private void CacheRestoreTimer_Tick(object? sender, EventArgs e)
+    {
+        if (ListScrollActive) return; // 捲緊就下一格再試
+        _cacheRestoreTimer?.Stop();
         foreach (var list in _throttledMainLists)
             VirtualizingPanel.SetCacheLength(list,
                 new VirtualizationCacheLength(0.5, 0.5));
         _throttledMainLists.Clear();
-        BackgroundDrift.Release();
     }
 
     // 直接定欄寬（轉 UI／收起側欄唔動畫）前取消進行中動畫：
@@ -215,15 +246,17 @@ public partial class MainWindow
                 return;
             }
             // RenderingTime 同幀同步，唔受系統計時器粒度影響；
-            // 首幀 t=0，唔會一開始就跳一截。逐幀 dt 上限 33ms：
-            // 收起嗰下主區重排＋封面放大令幀遲到（影片逐幀見
-            // 一幀跳幾十 px、跟住先順返，睇落彈一下），遲到幀
-            // 只行兩幀份量，動畫拉長少少都唔瞬移（同平滑捲動
-            // 嗰次修法一致）。封面放大用同一上限，兩邊同步。
+            // 首幀 t=0，唔會一開始就跳一截。逐幀 dt 上限 20ms：
+            // 清單逐幀全寬重排成本唔穩，中段有一幀遲到，之前
+            // 上限 33ms 即係遲到嗰幀行雙倍路程（影片逐幀量到
+            // 速度一幀跌半、下一幀跳雙倍，睇落彈一下）。上限
+            // 收到 20ms，遲到幀最多行約一幀二份量，動畫拉長
+            // 少少都唔瞬移；60fps 正常幀 16.7ms 唔受影響。
+            // 封面放大用同一上限，兩邊同步。
             var now = ((RenderingEventArgs)args).RenderingTime;
             if (lastFrame.HasValue)
                 elapsed += Math.Min(
-                    (now - lastFrame.Value).TotalMilliseconds, 33);
+                    (now - lastFrame.Value).TotalMilliseconds, 20);
             lastFrame = now;
             double t = elapsed / ms;
             if (t >= 1)

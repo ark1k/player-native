@@ -11,7 +11,9 @@ namespace MusicPlayerNative;
 // 唔好喺度自行放寬配對——舊版每一道把關都係入錯詞之後先加返嚟嘅。
 //
 // 來源次序（完整歌名搵到即停，唔多發請求，唔俾原版搶走已啱嘅詞）：
-//   LRCLIB：1 歌名+歌手 → 2 拆歌手逐段（只喺完整查詢失敗後）→ 3 淨歌名
+//   LRCLIB：1 歌名+歌手 → 2 拆歌手逐段（只喺完整查詢失敗後）
+//           → 2.5 剝 emoji 核心歌名+歌手（查詢召回唔靠伺服器點處理 emoji）
+//           → 3 淨歌名
 //           → 4 剝括號歌名 → 5 清潔後綴歌名（空格/黐住 cover 名、Ver、feat.，
 //             只喺清楚可分先剝）→ 6 「 + 」合併歌名逐段（只限無歌手）
 //           → 7 羅馬拼音歌名 → 8 羅馬拼音歌手
@@ -94,6 +96,17 @@ public static class OnlineLyrics
             {
                 if (await LrclibStepAsync(ctx, "LRCLIB 拆歌手", title, seg, durationGate: false, ct).ConfigureAwait(false)) return;
             }
+        }
+
+        // 2.5) 剝 emoji 核心歌名 + 歌手：候選評分本身剝走 emoji（核心名
+        //    相同即 100%），但查詢嗰邊之前保留原 emoji，資料庫點處理
+        //    emoji 查詢冇保證，召回唔穩陣。核心名帶歌手查，歌手把關
+        //    照舊，唔放寬入錯詞；同原歌名一樣（冇 emoji）就跳過。
+        string emojiCore = StripEmojiTitle(title);
+        if (emojiCore.Length > 0
+            && !emojiCore.Equals(title, StringComparison.OrdinalIgnoreCase))
+        {
+            if (await LrclibStepAsync(ctx, "LRCLIB 剝emoji核心歌名", emojiCore, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
         }
 
         // 3) 淨歌名（cover 歌手標籤同原作者唔同）：時長把關 ±5 秒。
@@ -242,7 +255,14 @@ public static class OnlineLyrics
         // 搵到歌手對得上嘅先用，冇先用返呢個後備。
         if (best.PoorMatch && !best.FullRomaji)
         {
-            if (best.SyncedLyrics.Length > 0) ctx.DeferSynced(best.SyncedLyrics, "LRCLIB 在線歌詞", best.DurationDiff, best.Score);
+            // 歌手唔啱嘅同步後備證據門檻：核心名 100% + 時長差 ≤5 秒
+            // +（歌名 feat. 對得上或專輯對得上）先贏純文字正確版；
+            // 同曲跨版本（feat. 喺名入面）照用到，同名唔同歌唔入錯。
+            bool canBeatPlain = best.ArtistState != "mismatch"
+                || (best.TitleRatio >= 0.999
+                    && best.DurationDiff is <= 5
+                    && (best.FeatEvidence || best.AlbumState is "match" or "partial"));
+            if (best.SyncedLyrics.Length > 0) ctx.DeferSynced(best.SyncedLyrics, "LRCLIB 在線歌詞", best.DurationDiff, best.Score, canBeatPlain);
             else ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞", best.Score);
             ctx.Log("  → 配對欠佳，延後作為後備，繼續尋找");
             return false;
@@ -420,7 +440,7 @@ public static class OnlineLyrics
 
         // 延後後備按質素（候選分數）升級，唔係先到先得：早期步
         // 嘅配對欠佳/錯版本後備，唔好擋住之後步搵到嘅精確版。
-        private (string Text, string Source, double? Dd, double Quality)? _deferredSynced;
+        private (string Text, string Source, double? Dd, double Quality, bool CanBeatPlain)? _deferredSynced;
         private (string Text, string Source, double Quality)? _deferredPlain;
         private (string Text, string Source, double Quality)? _deferredRomaji;
         private readonly List<string> _log = new();
@@ -453,17 +473,23 @@ public static class OnlineLyrics
                 _deferredPlain = (text, source, quality);
         }
 
+        // canBeatPlain：歌手唔啱嘅同步後備要有證據（核心名 100% +
+        // 時長差 ≤5 秒 + feat./專輯對得上，見 ApplyBest）先可以贏
+        // 自己歌手嘅純文字後備；冇證據就純文字正確版優先，免同名
+        // 唔同歌嘅同步詞蓋過啱嗰份。升級比較先睇證據、再睇分數。
         public void DeferSynced(string text, string source, double? dd,
-            double quality = 0)
+            double quality = 0, bool canBeatPlain = true)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             if (_deferredSynced == null
-                || quality > _deferredSynced.Value.Quality
-                || (quality == _deferredSynced.Value.Quality
-                    && dd != null
-                    && (_deferredSynced.Value.Dd == null
-                        || dd < _deferredSynced.Value.Dd)))
-                _deferredSynced = (text, source, dd, quality);
+                || (canBeatPlain && !_deferredSynced.Value.CanBeatPlain)
+                || (canBeatPlain == _deferredSynced.Value.CanBeatPlain
+                    && (quality > _deferredSynced.Value.Quality
+                        || (quality == _deferredSynced.Value.Quality
+                            && dd != null
+                            && (_deferredSynced.Value.Dd == null
+                                || dd < _deferredSynced.Value.Dd)))))
+                _deferredSynced = (text, source, dd, quality, canBeatPlain);
         }
 
         public void DeferRomaji(string text, string source, double quality = 0)
@@ -475,8 +501,11 @@ public static class OnlineLyrics
 
         public void FinishWithDeferred()
         {
-            if (_deferredSynced is { } s && Accept(s.Text, s.Source)) return;
+            // 有證據嘅同步後備照舊贏純文字；冇證據（歌手唔啱又冇
+            // feat./專輯/時長支持）就純文字正確版行先，同步做之後。
+            if (_deferredSynced is { CanBeatPlain: true } s0 && Accept(s0.Text, s0.Source)) return;
             if (_deferredPlain is { } p && Accept(p.Text, p.Source)) return;
+            if (_deferredSynced is { } s && Accept(s.Text, s.Source)) return;
             if (_deferredRomaji is { } r && Accept(r.Text, r.Source)) return;
             Log("找不到歌詞（全部來源均沒有結果或未通過審核）");
         }
@@ -498,6 +527,9 @@ public static class OnlineLyrics
         public bool FullRomaji;
         public bool PoorMatch;
         public string ArtistState = "unknown";
+        public double TitleRatio;
+        public bool FeatEvidence;
+        public string AlbumState = "unknown";
     }
 
     // ---------- 候選揀選（歌手/專輯/歌名/時長/語言一齊評分，唔淨靠歌名） ----------
@@ -527,11 +559,11 @@ public static class OnlineLyrics
             // 查詢歌名（拼音/清潔/剝括號版）都要入配對：候選名對上
             // 查詢版但對唔上原歌名嗰陣，舊版一律 mismatch 拒絕，
             // 拼音步等於白查。
-            if (TitleMatchState(ctx, queryTitle, x.TrackName) == "mismatch") continue;
+            if (TitleMatchState(ctx, queryTitle, x.TrackName, out _) == "mismatch") continue;
             if (durationGate && duration > 0 && x.Duration > 0 && Math.Abs(x.Duration - duration) > 5) continue;
             string an = NormMatchName(x.ArtistName);
             if (an.Length > 0) distinctArtists.Add(an);
-            string st = NameMatchState(artist, x.ArtistName);
+            string st = EffectiveArtistState(ctx, x, out _);
             if (st is "match" or "partial") hasArtistMatch = true;
         }
         ambiguousTitle = distinctArtists.Count >= 3 && !hasArtistMatch;
@@ -547,9 +579,9 @@ public static class OnlineLyrics
             if (IsRomajiLyrics(ctx, text)) continue; // 完整拼音/英文錯配/外文錯配，睇下一個
             bool fullRomaji = IsFullRomajiLyrics(ctx, text);
 
-            string artistState = NameMatchState(artist, x.ArtistName);
+            string artistState = EffectiveArtistState(ctx, x, out bool featEvidence);
             string albumState = AlbumMatchState(ctx.Track.Album, x.AlbumName);
-            string titleState = TitleMatchState(ctx, queryTitle, x.TrackName);
+            string titleState = TitleMatchState(ctx, queryTitle, x.TrackName, out double titleRatio);
             double? ddEarly = duration > 0 && x.Duration > 0 ? Math.Abs(x.Duration - duration) : null;
             if (titleState == "mismatch" && artistState != "match") continue;
             if (artistState == "mismatch")
@@ -557,13 +589,34 @@ public static class OnlineLyrics
                 if (ambiguousTitle) continue;
                 if (ddEarly is > 5) continue;
             }
+            // 百分比跟長度收緊：75–85% 只做延後後備，要歌手+專輯+
+            // 時長三樣齊先入池，唔齊直接拒；85–92% 要歌手啱加
+            // （專輯啱或時長差 ≤2 秒），唔齊就延後唔即用。
+            if (titleRatio >= 0.75 && titleRatio < 0.85
+                && !(artistState == "match" && albumState == "match" && ddEarly is <= 5))
+                continue;
             bool poorMatch = artistState == "mismatch"
-                || (titleState == "partial" && artistState != "match" && albumState != "match");
+                || titleState == "mismatch"
+                || (titleState == "partial" && artistState != "match" && albumState != "match")
+                || (titleRatio >= 0.85 && titleRatio < 0.92
+                    && !(artistState == "match"
+                         && (albumState == "match" || ddEarly is <= 2)));
 
             double score = x.SyncedLyrics.Length > 0 ? 30 : 0;
             score += artistState switch { "match" => 55, "partial" => 30, "mismatch" => -55, _ => 0 };
             score += albumState switch { "match" => 25, "partial" => 12, "mismatch" => -12, _ => 0 };
             score += titleState switch { "match" => 20, "partial" => 8, _ => -40 };
+            // emoji 當簽名唔當門檻：核心名相同嗰陣，emoji 序列相同
+            // 加少少分、兩邊都有但唔同扣少少分、一邊冇就中性（資料庫
+            // 好多時唔登記 emoji，硬性要求相同會搵唔返）。只做同分
+            // 候選 tie-break，唔凌駕歌手/專輯分。
+            if (titleState == "match")
+            {
+                string wantEmoji = EmojiSignature(ctx.Title);
+                string gotEmoji = EmojiSignature(x.TrackName);
+                if (wantEmoji.Length > 0 && gotEmoji.Length > 0)
+                    score += wantEmoji == gotEmoji ? 6 : -6;
+            }
             if (fullRomaji) score -= 80;
             else if (hasFullRomaji && Regex.IsMatch(text[..Math.Min(1500, text.Length)], @"[぀-ヿ一-鿿가-힣]"))
                 score += 60;
@@ -608,6 +661,9 @@ public static class OnlineLyrics
                 x.FullRomaji = fullRomaji;
                 x.PoorMatch = poorMatch;
                 x.ArtistState = artistState;
+                x.TitleRatio = titleRatio;
+                x.FeatEvidence = featEvidence;
+                x.AlbumState = albumState;
             }
         }
         return best;
@@ -696,24 +752,110 @@ public static class OnlineLyrics
         return "mismatch";
     }
 
-    private static string TitleMatchState(SearchContext ctx, string title, string? got)
+    // 歌名入面嘅 feat. 當歌手證據：候選歌手同本曲歌手對唔上嗰陣，
+    // 候選歌名 (feat. X) 對得上本曲歌手、或者本曲歌名 feat. 對得上
+    // 候選歌手、或者兩邊 feat. 對得上，都算 partial（唔算 match，
+    // 唔凌駕真歌手配對），跨版本同步詞有證據支持，唔使靠歌手唔啱
+    // 都照用。featEvidence 俾後備證據門檻用。
+    private static string EffectiveArtistState(
+        SearchContext ctx, LrclibResult x, out bool featEvidence)
+    {
+        string state = NameMatchState(ctx.Artist, x.ArtistName);
+        featEvidence = false;
+        var ctxFeat = ExtractFeatNames(ctx.Title);
+        var gotFeat = ExtractFeatNames(x.TrackName);
+        foreach (string f in gotFeat)
+            if (NameMatchState(f, ctx.Artist) is "match" or "partial")
+                featEvidence = true;
+        foreach (string f in ctxFeat)
+            if (NameMatchState(f, x.ArtistName) is "match" or "partial")
+                featEvidence = true;
+        foreach (string a in ctxFeat)
+        foreach (string b in gotFeat)
+            if (NameMatchState(a, b) is "match" or "partial")
+                featEvidence = true;
+        if (state is "match" or "partial") return state;
+        return featEvidence ? "partial" : state;
+    }
+
+    private static List<string> ExtractFeatNames(string? title)
+    {
+        var names = new List<string>();
+        foreach (Match m in Regex.Matches(title ?? "",
+            @"(?:feat\.?|ft\.?|featuring)\s+([^()\[\]【】]+)",
+            RegexOptions.IgnoreCase))
+        {
+            string name = Regex.Replace(m.Groups[1].Value,
+                @"[\s\-–—~・]+$", "").Trim();
+            if (name.Length >= 2) names.Add(name);
+        }
+        return names;
+    }
+
+    // emoji 簽名：抽出圖形符號序列（唔計變體選擇符/ZWJ/膚色修飾，
+    // 同一個 emoji 唔同寫法當同一個）；冇 emoji 回空字串。
+    private static string EmojiSignature(string? title)
+    {
+        var sb = new StringBuilder();
+        foreach (Rune rune in (title ?? "").EnumerateRunes())
+            if (IsEmojiRune(rune)
+                && rune.Value is not (>= 0x1F3FB and <= 0x1F3FF))
+                sb.Append(rune.ToString());
+        return sb.ToString();
+    }
+
+    private static bool IsEmojiRune(Rune rune)
+    {
+        int v = rune.Value;
+        if (v >= 0x1F000) return true; // 表情/圖形平面
+        if (v is >= 0x2600 and <= 0x27BF) return true; // 雜項符號/裝飾符號
+        return Rune.GetUnicodeCategory(rune) == UnicodeCategory.OtherSymbol;
+    }
+
+    // 剝 emoji 核心歌名（查詢用）：emoji/變體選擇符/ZWJ/膚色修飾
+    // 剝走，文字標點保留，空格收斂；顯示歌名唔變。
+    private static string StripEmojiTitle(string? title)
+    {
+        var sb = new StringBuilder();
+        foreach (Rune rune in (title ?? "").EnumerateRunes())
+        {
+            int v = rune.Value;
+            if (IsEmojiRune(rune) || v == 0xFE0F || v == 0x200D
+                || v is >= 0x1F3FB and <= 0x1F3FF || v == 0x20E3)
+                continue;
+            sb.Append(rune.ToString());
+        }
+        string outText = Regex.Replace(sb.ToString(), @"\s+", " ");
+        outText = Regex.Replace(outText, @"^[\s\-–—~・]+|[\s\-–—~・]+$", "");
+        return outText.Trim();
+    }
+
+    private static string TitleMatchState(SearchContext ctx, string title, string? got,
+        out double ratio)
     {
         var cands = new[]
         {
             title, ctx.Title, StripBracketTitle(title), CleanSearchTitle(title, ctx.Artist),
         };
         string g = NormMatchName(got);
+        ratio = 0;
         if (g.Length == 0) return "unknown";
         double best = 0;
         foreach (string c in cands)
         {
             string w = NormMatchName(c);
             if (w.Length == 0) continue;
-            if (w == g) best = Math.Max(best, 1);
+            double r;
+            if (w == g) r = 1;
+            // 短歌名（核心 ≤4 字）百分比好誤導：一字之差都係 75%，
+            // 包含關係亦唔算數，要核心全等先算 match，唔全等即 mismatch。
+            else if (Math.Min(w.Length, g.Length) <= 4) r = 0;
             else if (w.Length >= 3 && g.Length >= 3 && (w.Contains(g) || g.Contains(w)))
-                best = Math.Max(best, 0.85);
-            else best = Math.Max(best, EditDistanceRatio(w, g));
+                r = 0.85;
+            else r = EditDistanceRatio(w, g);
+            best = Math.Max(best, r);
         }
+        ratio = best;
         if (best >= 0.92) return "match";
         if (best >= 0.75) return "partial";
         return "mismatch";
@@ -1029,7 +1171,7 @@ return outText;
 
 private static string CleanSearchTitle(string? title, string? artist)
 {
-string outText = StripBracketTitle(title);
+string outText = StripEmojiTitle(StripBracketTitle(title));
 outText = Regex.Replace(outText, @"\s*(?:feat\.?|ft\.?|featuring)\b.*$", "",
 RegexOptions.IgnoreCase).Trim();
 // 黐住後綴同空格後綴交替剝到穩定；次序要緊：先行認得準嘅黐住規則

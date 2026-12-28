@@ -65,6 +65,53 @@ public sealed class DiscordPresence : IDisposable
         }
     }
     private readonly Dictionary<string, (string Url, DateTime Expires)> _coverCache = new();
+    // 歌路徑→已上載封面連結：暫停再播同一首（或暫停顯示）嗰陣
+    // 第一個活動直接用快取連結，唔好先送預設圖再送封面——兩次
+    // SET_ACTIVITY 密密送會俾 Discord 限速/合併，第二下封面要等
+    // 一陣先顯示，睇落好似重新 upload。快取連結未過期就一次送啱。
+    private readonly Dictionary<string,
+        (string Url, DateTime Expires, string Hash)> _trackCoverUrl = new();
+
+    private string? CachedTrackCoverUrl(string trackPath)
+    {
+        lock (_coverCache)
+        {
+            if (_trackCoverUrl.TryGetValue(trackPath, out var hit)
+                && hit.Expires > DateTime.UtcNow)
+                return hit.Url;
+            _trackCoverUrl.Remove(trackPath);
+            return null;
+        }
+    }
+
+    private void RememberTrackCover(string trackPath, string hash,
+        string url, DateTime expires)
+    {
+        lock (_coverCache)
+        {
+            // 順手清過期，封頂免成個音樂庫嘅連結一直留喺記憶體
+            foreach (string k in _trackCoverUrl
+                .Where(kv => kv.Value.Expires <= DateTime.UtcNow)
+                .Select(kv => kv.Key).ToList())
+                _trackCoverUrl.Remove(k);
+            _trackCoverUrl[trackPath] = (url, expires, hash);
+            while (_trackCoverUrl.Count > 128)
+                _trackCoverUrl.Remove(_trackCoverUrl.Keys.First());
+        }
+    }
+
+    private void ForgetTrackCover(string trackPath)
+    {
+        lock (_coverCache)
+        {
+            // 連 hash 快取一齊清：連結死咗/被拒嗰陣唔清，重新上載
+            // 嗰步會再攞返同一條死連結，永遠修唔返。
+            if (_trackCoverUrl.TryGetValue(trackPath, out var hit))
+                _coverCache.Remove(hit.Hash);
+            _trackCoverUrl.Remove(trackPath);
+        }
+    }
+
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
 
     // 目前管道用緊邊個 Client ID 握手（內置定自訂）：自訂 ID 變更
@@ -137,15 +184,23 @@ public sealed class DiscordPresence : IDisposable
             _lastRate = rate;
             generation = ++_generation;
         }
+        // 呢首歌封面連結仲喺快取（暫停再播/切返嚟）就第一個活動
+        // 直接送封面，唔行預設圖→封面兩步，免第二次更新俾
+        // Discord 限速拖慢、封面遲遲唔出。
+        string? cachedCoverUrl = uploadCover && details.ShowCover
+            && !details.HideDetails
+            ? CachedTrackCoverUrl(track.Path) : null;
         // 即刻入串行佇列定序（唔等背景線程排程），執行時核對
         // generation：已被切歌/暫停取代就唔送，唔會覆蓋新活動。
         var initialSend = EnqueueSend(generation, () =>
             SendActivity(track, paused, posSecs, durSecs,
-                details.ShowCover && !details.HideDetails ? fallbackImage : null,
+                details.ShowCover && !details.HideDetails
+                    ? cachedCoverUrl ?? fallbackImage : null,
                 details, clientId, generation));
         _ = System.Threading.Tasks.Task.Run(async () =>
         {
-            // 即刻送活動（預設圖），唔好等封面上傳；上載好再更新封面。
+            // 即刻送活動（快取封面/預設圖），唔好等封面上傳；
+            // 未有快取先上載好再更新封面。
             string? err = await initialSend;
             lock (_lock) { if (generation != _generation) return; }
             if (err != null && err.Contains("未連接"))
@@ -159,7 +214,20 @@ public sealed class DiscordPresence : IDisposable
                 return;
             }
             if (err == null) _connectRetryAttempt = 0;
-            if (err != null) CoverDiag = $"預設圖活動被拒：{err}";
+            if (cachedCoverUrl != null && err == null)
+            {
+                // 快取封面第一下已送啱，唔使再解碼/上載/送第二次
+                CoverDiag = $"快取封面連結直接送出（{new Uri(cachedCoverUrl).Host}）";
+                return;
+            }
+            if (cachedCoverUrl != null && err != null)
+            {
+                // 快取連結被拒（圖床提早刪檔等）：清走死連結，
+                // 跌落下面重新上載，唔好下次再用返同一條。
+                ForgetTrackCover(track.Path);
+                CoverDiag = $"快取封面活動被拒：{err}，重新上載";
+            }
+            else if (err != null) CoverDiag = $"預設圖活動被拒：{err}";
             if (!uploadCover || !details.ShowCover || details.HideDetails)
             {
                 CoverDiag = details.HideDetails
@@ -212,9 +280,12 @@ public sealed class DiscordPresence : IDisposable
 
     // 封面釘選/清除後強制重送：去重 key 冇包封面內容，唔清 key
     // 下一次 Update 會俾去重擋住，Discord 繼續顯示舊封面。
+    // 歌→連結對照一齊清（同專輯組員可能借用咗舊封面），hash
+    // 快取保留：新封面 hash 唔同自然重新上載，同一張就命中。
     public void ForceResend()
     {
         lock (_lock) { _lastKey = ""; _lastTimelineAnchor = 0; }
+        lock (_coverCache) _trackCoverUrl.Clear();
     }
 
     private void ScheduleConnectRetry(Track track, bool enabled,
@@ -287,14 +358,20 @@ public sealed class DiscordPresence : IDisposable
         // 只快取成功，失敗唔入快取（舊版失敗後同首歌永遠唔再試）。
         string cacheKey = Convert.ToHexString(
             System.Security.Cryptography.SHA256.HashData(jpeg));
+        (string Url, DateTime Expires)? cacheHit = null;
         lock (_coverCache)
         {
             if (_coverCache.TryGetValue(cacheKey, out var hit)
                 && hit.Expires > DateTime.UtcNow)
-            {
-                CoverDiag = $"{providerDiag}；{jpeg.Length / 1024}KB；快取連結（{new Uri(hit.Url).Host}）";
-                return hit.Url;
-            }
+                cacheHit = hit;
+        }
+        if (cacheHit != null)
+        {
+            // 記低歌→連結，下次暫停再播第一下直接送封面
+            RememberTrackCover(track.Path, cacheKey,
+                cacheHit.Value.Url, cacheHit.Value.Expires);
+            CoverDiag = $"{providerDiag}；{jpeg.Length / 1024}KB；快取連結（{new Uri(cacheHit.Value.Url).Host}）";
+            return cacheHit.Value.Url;
         }
         var errors = new List<string>();
         // 圖床次序跟舊版：Litterbox > Uguu > tmpfiles，逐個試、驗證係圖片
@@ -311,7 +388,12 @@ public sealed class DiscordPresence : IDisposable
         {
             try
             {
-                var (status, text) = await PostMultipartAsync(a.Url, a.Fields, a.FileField, jpeg);
+                // 每個圖床自己逾時：一個 hang 住唔好等足 HttpClient
+                // 嘅 12 秒先試下一個，封面嗰陣已經遲晒。
+                using var uploadCts = new CancellationTokenSource(
+                    TimeSpan.FromSeconds(8));
+                var (status, text) = await PostMultipartAsync(
+                    a.Url, a.Fields, a.FileField, jpeg, uploadCts.Token);
                 string? url = text.Split('\n').Select(l => l.Trim())
                     .FirstOrDefault(l => a.Prefixes.Any(p => l.StartsWith(p)));
                 if (url == null)
@@ -319,14 +401,17 @@ public sealed class DiscordPresence : IDisposable
                     errors.Add($"{a.Name} HTTP {status} 無有效連結（{Snippet(text)}）");
                     continue;
                 }
-                var (ok, detail) = await VerifyImageAsync(url);
+                using var verifyCts = new CancellationTokenSource(
+                    TimeSpan.FromSeconds(5));
+                var (ok, detail) = await VerifyImageAsync(url, verifyCts.Token);
                 if (!ok)
                 {
                     errors.Add($"{a.Name} 連結驗證失敗（{detail}）");
                     continue;
                 }
-                lock (_coverCache)
-                    _coverCache[cacheKey] = (url, DateTime.UtcNow.AddMinutes(a.TtlMin));
+                var expires = DateTime.UtcNow.AddMinutes(a.TtlMin);
+                lock (_coverCache) _coverCache[cacheKey] = (url, expires);
+                RememberTrackCover(track.Path, cacheKey, url, expires);
                 CoverDiag = $"{providerDiag}；{jpeg.Length / 1024}KB；已上載 {a.Name} 並驗證";
                 return url;
             }
@@ -337,9 +422,12 @@ public sealed class DiscordPresence : IDisposable
         }
         try
         {
+            using var uploadCts = new CancellationTokenSource(
+                TimeSpan.FromSeconds(8));
             var (status, text) = await PostMultipartAsync(
                 "https://tmpfiles.org/api/v1/upload",
-                Array.Empty<(string, string)>(), "file", jpeg);
+                Array.Empty<(string, string)>(), "file", jpeg,
+                uploadCts.Token);
             using var doc = JsonDocument.Parse(text);
             string? view = doc.RootElement.GetProperty("data").GetProperty("url").GetString();
             if (string.IsNullOrEmpty(view))
@@ -348,7 +436,9 @@ public sealed class DiscordPresence : IDisposable
             }
             else
             {
-                string html = await Http.GetStringAsync(view);
+                using var viewCts = new CancellationTokenSource(
+                    TimeSpan.FromSeconds(5));
+                string html = await Http.GetStringAsync(view, viewCts.Token);
                 var m = System.Text.RegularExpressions.Regex.Match(
                     html, @"https://tmpfiles\.org/dl/[^""'<\s]+");
                 if (!m.Success)
@@ -358,11 +448,14 @@ public sealed class DiscordPresence : IDisposable
                 else
                 {
                     string url = m.Value.Replace("&amp;", "&");
-                    var (ok, detail) = await VerifyImageAsync(url);
+                    using var verifyCts = new CancellationTokenSource(
+                        TimeSpan.FromSeconds(5));
+                    var (ok, detail) = await VerifyImageAsync(url, verifyCts.Token);
                     if (ok)
                     {
-                        lock (_coverCache)
-                            _coverCache[cacheKey] = (url, DateTime.UtcNow.AddMinutes(4));
+                        var expires = DateTime.UtcNow.AddMinutes(4);
+                        lock (_coverCache) _coverCache[cacheKey] = (url, expires);
+                        RememberTrackCover(track.Path, cacheKey, url, expires);
                         CoverDiag = $"{providerDiag}；{jpeg.Length / 1024}KB；已上載 tmpfiles 並驗證";
                         return url;
                     }
@@ -385,7 +478,8 @@ public sealed class DiscordPresence : IDisposable
     }
 
     private static async System.Threading.Tasks.Task<(int Status, string Text)> PostMultipartAsync(
-        string url, (string, string)[] fields, string fileField, byte[] jpeg)
+        string url, (string, string)[] fields, string fileField, byte[] jpeg,
+        CancellationToken token)
     {
         using var form = new MultipartFormDataContent();
         foreach (var (k, v) in fields) form.Add(new StringContent(v), k);
@@ -396,11 +490,13 @@ public sealed class DiscordPresence : IDisposable
         using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = form };
         req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) MusicPlayer/1.0");
         req.Headers.Accept.ParseAdd("*/*");
-        using var resp = await Http.SendAsync(req);
-        return ((int)resp.StatusCode, await resp.Content.ReadAsStringAsync());
+        using var resp = await Http.SendAsync(req, token);
+        return ((int)resp.StatusCode,
+            await resp.Content.ReadAsStringAsync(token));
     }
 
-    private static async System.Threading.Tasks.Task<(bool Ok, string Detail)> VerifyImageAsync(string url)
+    private static async System.Threading.Tasks.Task<(bool Ok, string Detail)> VerifyImageAsync(
+        string url, CancellationToken token)
     {
         // 驗證真係圖片：content-type 係 image/*，或者開頭係 JPEG/PNG
         // magic bytes（部分圖床回 octet-stream，舊版淨睇 content-type
@@ -411,16 +507,17 @@ public sealed class DiscordPresence : IDisposable
             req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) MusicPlayer/1.0");
             req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 2047);
             using var resp = await Http.SendAsync(req,
-                HttpCompletionOption.ResponseHeadersRead);
+                HttpCompletionOption.ResponseHeadersRead, token);
             string ct = resp.Content.Headers.ContentType?.MediaType ?? "";
             if (!resp.IsSuccessStatusCode)
                 return (false, $"HTTP {(int)resp.StatusCode}，content-type {ct}");
             byte[] head = new byte[16];
             int read = 0;
-            using var stream = await resp.Content.ReadAsStreamAsync();
+            using var stream = await resp.Content.ReadAsStreamAsync(token);
             while (read < head.Length)
             {
-                int n = await stream.ReadAsync(head, read, head.Length - read);
+                int n = await stream.ReadAsync(
+                    head.AsMemory(read, head.Length - read), token);
                 if (n == 0) break;
                 read += n;
             }

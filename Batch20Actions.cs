@@ -1645,6 +1645,9 @@ public partial class MainWindow
 
     // ---------- 逐首偏移微調 ----------
     private TextBlock? _lyricsOffsetLabel;
+    // 設定「跟隨捲動」勾選框：全螢幕取消同步掣改同一個開關，
+    // watcher 要更新返勾選狀態，唔好兩邊顯示唔一致。
+    private CheckBox? _lyricsFollowCheck;
 
     private void RefreshLyricsOffsetLabel()
     {
@@ -2087,6 +2090,12 @@ public partial class MainWindow
                 // 誤判未接通。平滑捲動熄咗即刻行原生滾輪。
                 break;
             case "lyricsFollow":
+                // 全螢幕取消同步掣同設定勾選框共用呢個開關，邊邊改
+                // 都更新返另一邊顯示（直接 set IsChecked 唔觸發 Click，
+                // 唔會遞迴 Set）。
+                RefreshLyricsSyncButton();
+                if (_lyricsFollowCheck != null)
+                    _lyricsFollowCheck.IsChecked = LyricsFollowSetting;
                 // 啱啱開返跟隨即刻置中目前行，唔等下一句。
                 if (LyricsFollowSetting && _current != null)
                     UpdateActiveLyric(force: true);

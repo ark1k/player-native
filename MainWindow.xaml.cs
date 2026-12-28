@@ -802,7 +802,12 @@ public partial class MainWindow : Window
         {
             _ = EnsureCoverAsync(track);
             _ = LoadLyricsAsync(track);
-            _ = PreloadNextLyricsAsync(PeekNext(auto: true, out _));
+            var nextForPreload = PeekNext(auto: true, out _);
+            _ = PreloadNextLyricsAsync(nextForPreload);
+            // 下一首封面一齊預載（入現有封面快取，封頂照舊）：
+            // 切過去嗰陣封面即刻出，唔使等讀檔解碼。
+            if (nextForPreload != null && nextForPreload != track)
+                _ = EnsureCoverAsync(nextForPreload);
         }
         else
         {
@@ -1211,14 +1216,29 @@ endlessNewRound = false;
             return;
         }
         var next = PeekNext(auto, out _);
-        if (next != null && _manualQueue.Count > 0 && _manualQueue[0] == next)
-            ConsumeManualQueue();
-        _pendingRandomNext = null; // 抽咗就用，下一首再重新抽
         if (next == null)
         {
             if (auto) SyncPlayState(false);
             return;
         }
+        // 有預載好嘅下一首 deck 就即刻換入（手動下一首/自動下一首
+        // 都係），唔使等背景開檔；SwapToNext 自己消費手動佇列同
+        // pending 隨機、記歷史。deck 唔啱身份/未砌好就照舊路，
+        // 佇列消費喺下面做返，唔好兩邊都消費。
+        if (!auto) { _manualNavTarget = next; _manualNavAt = DateTime.UtcNow; }
+        if (SwapToNext(next, wantFade: false, remainingSource: 0,
+                EffectivePlaySpeed, requirePreloaded: true))
+        {
+            if (_shuffle && _repeatMode == 0)
+            {
+                BuildShuffleQueue(next);
+                RefreshQueuePanel();
+            }
+            return;
+        }
+        if (_manualQueue.Count > 0 && _manualQueue[0] == next)
+            ConsumeManualQueue();
+        _pendingRandomNext = null; // 抽咗就用，下一首再重新抽
         PlayTrack(next, manualNav: !auto);
     }
 
@@ -2347,8 +2367,7 @@ endlessNewRound = false;
     // 等背景開檔。冇預載/設定關咗就回傳 false，行返 PlayRelative。
     private bool TryAutoAdvanceWithPreload()
     {
-        if (AudioSettings.CrossfadeSecs <= 0 && !AudioSettings.Gapless)
-            return false;
+        // 一般播放都預載下一首 deck，自然播完即刻接上。
         if (_current == null || _reader == null || _fadingOutput != null)
             return false;
         var next = PeekNext(auto: true, out _);

@@ -587,7 +587,8 @@ public partial class MainWindow
         playback.Children.Add(SettingCheck("loopListAtEnd", "清單播完自動由頭播"));
 
         // 歌詞（線上搜尋開關喺 XAML 卡入面，喺呢啲之前）
-        lyrics.Children.Add(SettingCheck("lyricsFollow", "跟隨捲動", def: true));
+        _lyricsFollowCheck = SettingCheck("lyricsFollow", "跟隨捲動", def: true);
+        lyrics.Children.Add(_lyricsFollowCheck);
         var s2t = SettingCheck("lyricsS2T", "簡體歌詞顯示轉繁體", def: true);
         s2t.Click += (_, _) => { if (_current != null) _ = LoadLyricsAsync(_current); };
         lyrics.Children.Add(s2t);
