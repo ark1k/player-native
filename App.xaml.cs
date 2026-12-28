@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
+using System.Windows.Controls;
 using Velopack;
 
 namespace MusicPlayerNative;
@@ -43,6 +44,19 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Tab 選取虛線框全部取消：每個 Control 載入嗰陣清走
+        // FocusVisualStyle（本機值壓過任何 style/模板預設，連
+        // code 砌嘅控件、右鍵選單、模板入面嘅部件都包）。撳掣、
+        // 方向鍵選歌、撳入輸入框打字照舊，只係唔再出虛線框。
+        // Tab 移動焦點本身喺 MainWindow/MiniWindow 根節點用
+        // KeyboardNavigation.TabNavigation=None 停咗。
+        EventManager.RegisterClassHandler(typeof(Control),
+            FrameworkElement.LoadedEvent,
+            new RoutedEventHandler((sender, _) =>
+            {
+                if (sender is Control control)
+                    control.FocusVisualStyle = null;
+            }));
         // 舊編碼歌詞檔（GBK/Big5/Shift-JIS）解碼要註冊碼頁，
         // 對齊舊版 decode_text_bytes。
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);

@@ -192,18 +192,11 @@ public partial class MainWindow
         {
             if (e.Key == Key.Enter) { Confirm(); e.Handled = true; }
         };
-        // Tab 焦點困喺卡入面循環，唔好跳去遮罩底下嘅控件。
+        // Tab 選取全部取消：撳 Tab 唔移動焦點（主窗根節點
+        // TabNavigation=None 之外再吞埋，免焦點跳去遮罩底下）。
         overlay.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key != Key.Tab) return;
-            var stops = new Control[] { box, cancelBtn, okBtn, closeBtn }
-                .Where(c => c.IsEnabled).ToList();
-            int i = stops.FindIndex(c => c.IsKeyboardFocused);
-            bool back = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
-            int next = i < 0 ? 0
-                : (i + (back ? -1 : 1) + stops.Count) % stops.Count;
-            stops[next].Focus();
-            e.Handled = true;
+            if (e.Key == Key.Tab) e.Handled = true;
         };
 
         if (Motion.Enabled)

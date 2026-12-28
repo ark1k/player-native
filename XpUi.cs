@@ -371,12 +371,25 @@ public partial class MainWindow
     // WMP 分頁（照舊版 XP）：音樂庫／正在播放（中央封面歌詞＋
     // 右邊正在播放清單）／視覺效果（整合入分頁 bar）／設定。
     // 冇播放清單分頁——清單喺左欄。右邊面板兩個分頁都保留。
+    // v2 分頁即時切換：清走任何進行中淡入留低嘅透明度/位移，
+    // 唔好切完仲半透明閃一下。
+    private static void ResetXpPanelMotion(FrameworkElement el)
+    {
+        el.BeginAnimation(OpacityProperty, null);
+        el.Opacity = 1;
+        if (el.RenderTransform is TranslateTransform tt)
+        {
+            tt.BeginAnimation(TranslateTransform.XProperty, null);
+            tt.BeginAnimation(TranslateTransform.YProperty, null);
+            tt.X = 0;
+            tt.Y = 0;
+        }
+    }
+
     private void SetXpTab(bool now, string? tab = null)
     {
         if (_uiVersion != 2) return;
         NavBeforeChange();
-        bool tabChanged = _xpNowTab != now
-            || _xpTab != (tab ?? (now ? "now" : "library"));
         _xpNowTab = now;
         _xpTab = tab ?? (now ? "now" : "library");
         StyleXpTabs();
@@ -400,10 +413,8 @@ public partial class MainWindow
             if (_xpTab == "library")
                 ForceCloseSettingsPanel();
             RefreshMainView();
-            // XP 分頁切換輕淡入（比 ui_V1 收斂，唔失時代感）；
-            // 同一分頁重入唔重播，免撳側欄清單閃一下。
-            if (tabChanged && IsLoaded)
-                FadeSlideIn(MainPanel, fromY: 6, ms: 200, fromOpacity: 0.35);
+            // v2 轉分頁唔行 motion：淡入會閃，用戶講明唔搞。
+            ResetXpPanelMotion(MainPanel);
         }
         else
         {
@@ -416,19 +427,15 @@ public partial class MainWindow
             SetXpPane(_xpTab == "visual" ? "visualizer"
                 : _xpPane == "visualizer" ? "cover" : _xpPane);
             SyncXpNowInfo();
-            if (tabChanged && IsLoaded)
-            {
-                if (NowPanel.Visibility == Visibility.Visible)
-                    FadeSlideIn(NowPanel, fromY: 6, ms: 200, fromOpacity: 0.35);
-                FadeSlideIn(QueuePanel, fromY: 6, ms: 200, fromOpacity: 0.35);
-            }
+            // v2 轉分頁唔行 motion（淡入閃），即時切換。
+            ResetXpPanelMotion(NowPanel);
+            ResetXpPanelMotion(QueuePanel);
         }
         NavRecord();
     }
 
     private void SetXpPane(string pane)
     {
-        string prevPane = _xpPane;
         _xpPane = pane;
         if (_uiVersion != 2 || !_xpNowTab) return;
         if (pane == "visualizer")
@@ -442,9 +449,8 @@ public partial class MainWindow
             SetVisualiserVisible(false);
             Grid.SetColumn(NowPanel, 1);
             NowPanel.Visibility = Visibility.Visible;
-            // 由視覺效果切返封面/歌詞輕淡入，唔硬彈出嚟
-            if (prevPane == "visualizer" && IsLoaded)
-                FadeSlideIn(NowPanel, fromY: 6, ms: 200, fromOpacity: 0.35);
+            // v2 轉分頁唔行 motion（淡入閃），即時切換。
+            ResetXpPanelMotion(NowPanel);
             SyncNowPlayingPanel(animate: false);
             if (_current != null)
                 _ = LoadLyricsAsync(_current);

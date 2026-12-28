@@ -950,6 +950,23 @@ public partial class MainWindow
         }
         _lyricsPendingTrack = null;
         int loadGen = ++_lyricsLoadGen;
+        // 用戶清除過呢首歌詞：唔自動載入本地、唔線上搜尋，
+        // 切歌返嚟/開面板/重開都照顯示找不到；親手重新搜尋、
+        // 編輯儲存、手動載入先解除（Wiring/LyricsExtra 處理）。
+        if (LyricsExtra.IsLyricsCleared(track))
+        {
+            _currentLyricsRaw = null;
+            _currentLyricsRawPath = null;
+            _activeLyricIndex = -1;
+            _lyricLines = new List<LyricLine>
+                { new() { Text = "找不到歌詞" } };
+            _lyricLinesTrackPath = track.Path;
+            ApplyLyricsFontSize();
+            LyricsList.ItemsSource = _lyricLines;
+            FsLyricsList.ItemsSource = _lyricLines;
+            UpdateFormatPill();
+            return;
+        }
         _activeLyricIndex = -1;
         RefreshLyricsOffsetLabel();
         string? localText;

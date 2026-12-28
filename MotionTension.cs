@@ -157,12 +157,20 @@ public partial class MainWindow
         CancelSettingsClose();
         SettingsPanel.BeginAnimation(OpacityProperty, null);
         SettingsPanel.Opacity = 1;
+        if (SettingsPanel.RenderTransform is TranslateTransform shift)
+        {
+            shift.BeginAnimation(TranslateTransform.XProperty, null);
+            shift.BeginAnimation(TranslateTransform.YProperty, null);
+            shift.X = 0;
+            shift.Y = 0;
+        }
         SettingsPanel.Visibility = Visibility.Collapsed;
     }
 
     private void CloseSettingsPanelAnimated()
     {
-        if (!Motion.Enabled)
+        // v2 設定係分頁，轉分頁唔行 motion（淡出閃），即時收起。
+        if (!Motion.Enabled || _uiVersion == 2)
         {
             ForceCloseSettingsPanel();
             return;

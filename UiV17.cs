@@ -747,7 +747,7 @@ public partial class MainWindow
             _queue = new List<Track>(block.Tracks);
             _pendingRandomNext = null;
             if (_shuffle) BuildShuffleQueue(first);
-            PlayTrack(first);
+            PlayTrack(first, manualNav: true);
         }
         e.Handled = true;
     }

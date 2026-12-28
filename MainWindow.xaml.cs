@@ -275,6 +275,20 @@ public partial class MainWindow : Window
     private WaveOutEvent? _endWatchOutput;
     private DateTime _endWatchDeadline = DateTime.MaxValue;
     private WaveOutEvent? _endWatchAdvancedOutput;
+    // 播放中斷（例外）唔好當自然播完自動跳下一首：開淡入淡出嗰陣
+    // 預載 deck 一出事就自動向前跳，撳上一首就會彈返去下一首。
+    // 記低用戶手動揀嘅歌、邊副輸出出事、重試過邊首，例外嗰陣
+    // 先用正常管線重試一次，唔得就停喺嗰首，唔向前彈。
+    private Track? _manualNavTarget;
+    private DateTime _manualNavAt = DateTime.MinValue;
+    private WaveOutEvent? _failedOutput;
+    private Track? _retryTrack;
+    private DateTime _retryAt = DateTime.MinValue;
+    private int _consecutivePlaybackFailures;
+    private bool _outputFromPreloadDeck;
+    private DateTime _outputStartedAt = DateTime.MinValue;
+    private WaveOutEvent? _stoppedSeenOutput;
+    private DateTime _stoppedSeenAt = DateTime.MinValue;
     private bool _settingsReady;
     private static MainWindow? _secondInstanceOwner;
     private static bool _secondInstanceHooked;
@@ -655,8 +669,15 @@ public partial class MainWindow : Window
 
     // ---------- 播放 ----------
 
-    private void PlayTrack(Track track, bool recordHistory = true)
+    private void PlayTrack(Track track, bool recordHistory = true,
+        bool manualNav = false)
     {
+        if (manualNav)
+        {
+            _manualNavTarget = track;
+            _manualNavAt = DateTime.UtcNow;
+            _consecutivePlaybackFailures = 0;
+        }
         if (StartPlayback(track, track.CueStartSecs ?? 0, autoplay: true)
             && recordHistory)
         {
@@ -686,7 +707,7 @@ public partial class MainWindow : Window
             _pendingRandomNext = null;
             if (_shuffle) BuildShuffleQueue(track);
         }
-        PlayTrack(track);
+        PlayTrack(track, manualNav: true);
     }
 
     // 建立 reader/output 並由指定位置開始。seek 亦用呢條路：
@@ -731,6 +752,8 @@ public partial class MainWindow : Window
                     Math.Max(-1, CachedDeviceCount() - 1)),
             };
             _output.Volume = (float)(VolumeSlider.Value / 100.0);
+            _outputFromPreloadDeck = false;
+            _outputStartedAt = DateTime.UtcNow;
             // 音訊鏈三條路共用 BuildAudioChain（Wiring.cs）
             var built = BuildAudioChain(_reader.ToSampleProvider(), startSecs);
             _fxFront = built.Front;
@@ -864,6 +887,8 @@ public partial class MainWindow : Window
         _fxBack = fxBack;
         _chainHead = chainHead;
         _manualStop = false;
+        _outputFromPreloadDeck = false;
+        _outputStartedAt = DateTime.UtcNow;
         // 預備期間改過嘅音量/EQ/正常化/音效即刻套用返
         _output.Volume = (float)(VolumeSlider.Value / 100.0);
         _norm?.SetEnabled(AudioSettings.Normalize);
@@ -906,8 +931,55 @@ public partial class MainWindow : Window
         {
             // 過期 deck 嘅停止事件（用戶已切歌）唔好誤觸自動下一首。
             if (!ReferenceEquals(sender, _output)) return;
-            if (e.Exception != null)
-                StatusText.Text = $"播放中斷：{e.Exception.Message}";
+            if (e.Exception == null)
+            {
+                _consecutivePlaybackFailures = 0;
+                AutoAdvanceOnce();
+                return;
+            }
+            StatusText.Text =
+                $"播放中斷：{e.Exception.GetType().Name} {e.Exception.Message}";
+            // 例外中斷唔係自然播完：舊版照 AutoAdvanceOnce 向前跳，
+            // 開淡入淡出用預載 deck 嗰陣一出事就跳歌，撳上一首去
+            // 嗰首出事仲會即刻彈返去下一首，好似上一首掣調轉咗。
+            // 早期出事（尤其預載 deck／用戶啱啱手動揀）先用正常
+            // 管線重試同一首一次；重試都唔得、或者係手動揀嘅歌，
+            // 就停喺嗰首俾用戶決定，唔向前彈。自動序列連續出事
+            // 最多跳三首就停，唔好成個清單逐首跳晒。
+            _failedOutput = _output;
+            bool early = DateTime.UtcNow - _outputStartedAt
+                < TimeSpan.FromSeconds(15);
+            bool manualRecent = _current != null
+                && _current == _manualNavTarget
+                && DateTime.UtcNow - _manualNavAt < TimeSpan.FromSeconds(30);
+            bool alreadyRetried = _current != null
+                && _retryTrack == _current
+                && DateTime.UtcNow - _retryAt < TimeSpan.FromSeconds(60);
+            if (early && _current != null && !alreadyRetried
+                && (_outputFromPreloadDeck || manualRecent))
+            {
+                _retryTrack = _current;
+                _retryAt = DateTime.UtcNow;
+                var track = _current;
+                double cueStart = track.CueStartSecs ?? 0;
+                double pos = Math.Max(cueStart, HeardAbsSecs() - 0.25);
+                if (track.CueEndSecs is double cueEnd)
+                    pos = Math.Min(pos, Math.Max(cueStart, cueEnd - 0.5));
+                _failedOutput = null;
+                StartPlayback(track, pos, autoplay: true);
+                return;
+            }
+            if (manualRecent)
+            {
+                SyncPlayState(false);
+                return;
+            }
+            if (++_consecutivePlaybackFailures >= 3)
+            {
+                SyncPlayState(false);
+                return;
+            }
+            _failedOutput = null;
             AutoAdvanceOnce();
         });
     }
@@ -950,9 +1022,24 @@ public partial class MainWindow : Window
         }
         if (_output.PlaybackState == PlaybackState.Stopped)
         {
+            // 例外中斷已決定停喺嗰首／重試，唔好俾保底又向前跳。
+            if (ReferenceEquals(_failedOutput, _output)) return false;
+            // 等 PlaybackStopped 事件先分類係自然播完定例外中斷：
+            // 舊版計時器見輸出停就即刻自動下一首，事件未到已經跳咗，
+            // 例外嗰陣一樣彈去下一首。事件真係俾吞咗，先喺寬限後保底。
+            if (!ReferenceEquals(_stoppedSeenOutput, _output))
+            {
+                _stoppedSeenOutput = _output;
+                _stoppedSeenAt = DateTime.UtcNow;
+                return false;
+            }
+            if (DateTime.UtcNow - _stoppedSeenAt
+                < TimeSpan.FromMilliseconds(600))
+                return false;
             AutoAdvanceOnce();
             return true;
         }
+        _stoppedSeenOutput = null;
         if (_output.PlaybackState != PlaybackState.Playing
             || _fxFront is not { SkipTrailingSilenceEnabled: true } front
             || !double.IsFinite(front.AudibleEndSeconds)
@@ -1089,7 +1176,8 @@ endlessNewRound = false;
             if (_historyPos > 0)
             {
                 _historyPos--;
-                PlayTrack(_history[_historyPos], recordHistory: false);
+                PlayTrack(_history[_historyPos], recordHistory: false,
+                    manualNav: true);
                 return;
             }
             var order = ActiveOrder();
@@ -1099,7 +1187,8 @@ endlessNewRound = false;
             {
                 idx--;
                 if (idx < 0) idx = order.Count - 1;
-                if (!order[idx].IsMissing) { PlayTrack(order[idx]); return; }
+                if (!order[idx].IsMissing)
+                { PlayTrack(order[idx], manualNav: true); return; }
             }
             return;
         }
@@ -1108,7 +1197,8 @@ endlessNewRound = false;
             && _historyPos >= 0 && _historyPos < _history.Count - 1)
         {
             _historyPos++;
-            PlayTrack(_history[_historyPos], recordHistory: false);
+            PlayTrack(_history[_historyPos], recordHistory: false,
+                manualNav: !auto);
             return;
         }
         var next = PeekNext(auto, out _);
@@ -1120,7 +1210,7 @@ endlessNewRound = false;
             if (auto) SyncPlayState(false);
             return;
         }
-        PlayTrack(next);
+        PlayTrack(next, manualNav: !auto);
     }
 
     // 真隨機：Fisher-Yates 均勻洗牌，再修復相鄰同一歌手（同後面唔同歌手交換）。
@@ -1620,7 +1710,7 @@ endlessNewRound = false;
         if (e.OriginalSource is FrameworkElement fe && fe.DataContext is QueueItem item
             && !item.Track.IsMissing)
         {
-            PlayTrack(item.Track);
+            PlayTrack(item.Track, manualNav: true);
         }
     }
 
@@ -1654,6 +1744,20 @@ endlessNewRound = false;
         {
             var target = TrackList.SelectedItem as Track ?? _visible.FirstOrDefault(t => !t.IsMissing);
             if (target != null) PlayFromVisible(target);
+            return;
+        }
+        if (_current != null && _output != null
+            && ReferenceEquals(_failedOutput, _output))
+        {
+            // 中斷後停喺嗰首：撳播放用正常管線由頭／目前位置重試，
+            // 唔好對已死輸出再 Play、又唔好自動跳去下一首。
+            _failedOutput = null;
+            _retryTrack = null;
+            _manualNavTarget = _current;
+            _manualNavAt = DateTime.UtcNow;
+            double cueStart = _current.CueStartSecs ?? 0;
+            StartPlayback(_current,
+                Math.Max(cueStart, HeardAbsSecs() - 0.25), autoplay: true);
             return;
         }
         if (_output.PlaybackState == PlaybackState.Playing)
@@ -2282,6 +2386,8 @@ endlessNewRound = false;
             _chainHead = deck.ChainHead;
             _lastSeekRoute = deck.Route;
             _manualStop = false;
+            _outputFromPreloadDeck = true;
+            _outputStartedAt = DateTime.UtcNow;
             // 預載之後改過嘅設定（速度/移調/keepPitch/混響/EQ/
             // 正常化/略過靜音）換入嗰刻重套，唔播舊設定。
             ApplyAudioFxSettings(deck.Front, deck.Back, next);
@@ -2412,9 +2518,12 @@ endlessNewRound = false;
             double fromOpacity = reopening ? SettingsPanel.Opacity : 0.96;
             CancelSettingsClose();
             SettingsPanel.Visibility = Visibility.Visible;
-            // 設定頁疊喺歌單上面：淡入唔好由 25% 開始透穿後面，
-            // 近乎不透明起步，保留滑上 motion 就夠。
-            FadeSlideIn(SettingsPanel, fromY: 10, fromOpacity: fromOpacity);
+            // v2 設定係分頁之一，轉分頁唔行 motion（淡入閃）；
+            // ui_V1 照舊淡入輕升，唔由 25% 透穿後面。
+            if (_uiVersion == 2)
+                ResetXpPanelMotion(SettingsPanel);
+            else
+                FadeSlideIn(SettingsPanel, fromY: 10, fromOpacity: fromOpacity);
             EnsureOutputDeviceListAsync(); // 背景列舉+過期失效，唔卡開設定嗰下
         }
         else

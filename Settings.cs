@@ -79,6 +79,15 @@ public static class AppSettings
         return v;
     }
 
+    // 播放速度開關＋倍率：開關未存過預設開（舊存檔已拉好嘅
+    // 倍率照舊生效，唔會升級後靜默變返正常速度）；熄咗實際
+    // 1.00×，拉桿存低嘅倍率保留，開返即刻用返。所有消費端
+    // （音效鏈、結尾判定、Discord 時間軸）共用呢度，唔好各自
+    // 讀 playSpeed，免開關熄咗仲有邊度照用倍率。
+    public static bool PlaySpeedEnabled => Get("playSpeedEnabled") != "0";
+    public static double EffectivePlaySpeed => PlaySpeedEnabled
+        ? Math.Clamp(GetDouble("playSpeed", 1.0), 0.5, 2.0) : 1.0;
+
     // 安全模式啟動用：刪走指定 key（例如令啟動崩潰嘅外觀設定），
     // 即時寫檔。刪之前呼叫端要先備份成個 settings.ini。
     public static void Remove(params string[] keys)

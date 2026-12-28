@@ -75,6 +75,8 @@ public static class LyricsExtra
         string content = SongPathMarkerPrefix + track.Path + "]\n" + body + "\n";
         await WriteFileAtomicAsync(path, content, bom: false, cancellationToken)
             .ConfigureAwait(false);
+        // 用戶親手編輯/手動載入即解除「清除後唔自動搵」。
+        SetLyricsCleared(track, false);
         ClearPreloadedLyrics(track);
         return path;
     }
@@ -263,6 +265,8 @@ public static class LyricsExtra
     /// </summary>
     public static void CacheOnlineLyrics(Track track, string text)
     {
+        // 清除過嗰首唔寫線上快取，免搜尋跑到一半清除又寫返。
+        if (IsLyricsCleared(track)) return;
         try
         {
             string body = NormalizeLyricsBody(text);
@@ -952,6 +956,61 @@ public static class LyricsExtra
         return map;
     }
 
+    // ---------- 清除歌詞後唔自動搵 ----------
+    // 用戶撳一次「清除歌詞」嗰首，記低唔再自動載入/線上搜尋/
+    // 預載（切歌返嚟、開面板、重開程式都唔好自己搵返出嚟）。
+    // 唔刪歌詞檔/快取/編輯版；用戶親手重新搜尋、編輯儲存或者
+    // 手動載入先解除。存原生資料夾，一行一個 Track.Path
+    // （CUE 分曲 Path 本身已分開，唔會連累成張專輯）。
+    private static string ClearedFilePath =>
+        Path.Combine(NativeDataDir, "lyrics-cleared.txt");
+    private static readonly object _clearedLock = new();
+    private static HashSet<string>? _clearedPaths;
+
+    private static HashSet<string> LoadClearedLocked()
+    {
+        if (_clearedPaths != null) return _clearedPaths;
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (File.Exists(ClearedFilePath))
+                foreach (string line in File.ReadAllLines(ClearedFilePath))
+                    if (line.Trim().Length > 0) set.Add(line.Trim());
+        }
+        catch { /* 讀唔到當冇記錄 */ }
+        _clearedPaths = set;
+        return set;
+    }
+
+    private static void PersistClearedLocked()
+    {
+        try
+        {
+            Directory.CreateDirectory(NativeDataDir);
+            string tmp = ClearedFilePath + ".tmp";
+            File.WriteAllLines(tmp, LoadClearedLocked());
+            File.Move(tmp, ClearedFilePath, overwrite: true);
+        }
+        catch { /* 存唔到唔阻播放，今次程序內照生效 */ }
+    }
+
+    public static bool IsLyricsCleared(Track track)
+    {
+        lock (_clearedLock) return LoadClearedLocked().Contains(track.Path);
+    }
+
+    public static void SetLyricsCleared(Track track, bool cleared)
+    {
+        lock (_clearedLock)
+        {
+            bool changed = cleared
+                ? LoadClearedLocked().Add(track.Path)
+                : LoadClearedLocked().Remove(track.Path);
+            if (changed) PersistClearedLocked();
+        }
+        if (cleared) ClearPreloadedLyrics(track);
+    }
+
     // ---------- 下一首預載槽 ----------
     // 只存一首（下一首），唔預載成張專輯。MainWindow.PreloadNextLyricsAsync
     // 負責填入（重用 ReadLyricsText + OnlineLyrics），LoadLyricsAsync
@@ -969,6 +1028,8 @@ public static class LyricsExtra
     public static void SetPreloadedLyrics(Track track, string text, string source)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
+        // 清除過嗰首唔入預載槽，預載跑到一半用戶清除都唔塞返。
+        if (IsLyricsCleared(track)) return;
         lock (_preloadLock) _preloaded = (track.Path, text, source);
     }
 
@@ -1014,7 +1075,8 @@ public partial class MainWindow
     public async Task PreloadNextLyricsAsync(
         Track? next, CancellationToken cancellationToken = default)
     {
-        if (next == null || AppSettings.Get("lyricsPreloadNext") == "0")
+        if (next == null || AppSettings.Get("lyricsPreloadNext") == "0"
+            || LyricsExtra.IsLyricsCleared(next))
         {
             // 舊預載仲跑緊要取消+升世代，唔係佢返嚟會填返入槽
             _lyricsPreloadCts?.Cancel();

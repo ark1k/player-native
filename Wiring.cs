@@ -28,7 +28,6 @@ public partial class MainWindow
         LyricsList.ContextMenu = BuildLyricsContextMenu();
         FsLyricsList.ContextMenu = BuildLyricsContextMenu();
         PlaylistPanel.ContextMenu = BuildPlaylistAreaContextMenu();
-        HookSeekHover(SeekBar);
         UpdateMuteIcon();
         ApplyLyricsFontSize();
         ApplyAppearanceExtras();
@@ -53,7 +52,7 @@ public partial class MainWindow
     {
         var front = new AudioFxFrontEnd(source)
         {
-            Speed = Math.Clamp(AppSettings.GetDouble("playSpeed", 1.0), 0.5, 2.0),
+            Speed = AppSettings.EffectivePlaySpeed,
             // 保持音高預設開（跟舊版）；熄咗音高跟速度變（黑膠式）。
             Mode = AppSettings.Get("keepPitch") == "0"
                 ? SpeedMode.Resample : SpeedMode.KeepPitch,
@@ -79,7 +78,7 @@ public partial class MainWindow
     // 目前實際播放速度（音樂秒數/牆鐘秒數）：結尾/crossfade 判定
     // 全部用呢個換算，唔好直接用設定值猜（keepPitch 有夾範圍）。
     private double EffectivePlaySpeed => _fxFront?.EffectiveSpeed
-        ?? Math.Clamp(AppSettings.GetDouble("playSpeed", 1.0), 0.5, 2.0);
+        ?? AppSettings.EffectivePlaySpeed;
 
     // 設定頁改音效即時套用到播緊嗰條鏈，唔使切歌。
     private void ApplyLiveAudioFx()
@@ -93,8 +92,7 @@ public partial class MainWindow
     {
         if (front != null)
         {
-            front.Speed = Math.Clamp(
-                AppSettings.GetDouble("playSpeed", 1.0), 0.5, 2.0);
+            front.Speed = AppSettings.EffectivePlaySpeed;
             front.Mode = AppSettings.Get("keepPitch") == "0"
                 ? SpeedMode.Resample : SpeedMode.KeepPitch;
             front.PitchSemitones = Math.Clamp(
@@ -254,12 +252,14 @@ public partial class MainWindow
     private void LyricsOffsetReset_Click(object sender, RoutedEventArgs e)
         => ResetCurrentLyricsOffset();
 
-    // 照舊版「清除歌詞」：只清目前顯示，唔刪歌詞檔／快取／編輯版；
-    // 之後撳重新搜尋會再載入。generation 令清除前未返嘅載入唔好
-    // 將歌詞塞返出嚟。
+    // 「清除歌詞」：清目前顯示，唔刪歌詞檔／快取／編輯版，
+    // 同時記低呢首唔再自動載入/線上搜尋/預載（重開都記得）；
+    // 用戶親手重新搜尋、編輯儲存、手動載入先解除。
+    // generation 令清除前未返嘅載入唔好將歌詞塞返出嚟。
     private void LyricsClearButton_Click(object sender, RoutedEventArgs e)
     {
         if (_current == null) { StatusText.Text = "未播放歌曲"; return; }
+        LyricsExtra.SetLyricsCleared(_current, true);
         _lyricsLoadGen++;
         _currentLyricsRaw = null;
         _currentLyricsRawPath = null;
@@ -270,7 +270,7 @@ public partial class MainWindow
         LyricsList.ItemsSource = _lyricLines;
         FsLyricsList.ItemsSource = _lyricLines;
         UpdateFormatPill();
-        StatusText.Text = "歌詞已清除";
+        StatusText.Text = "歌詞已清除，不會再自動搜尋";
     }
 
     // 重新搜尋要先清呢首嘅線上快取先真係上網搵（舊版設定掣淨係
@@ -280,6 +280,8 @@ public partial class MainWindow
     {
         if (_current == null) { StatusText.Text = "未播放歌曲"; return; }
         var track = _current;
+        // 親手重新搜尋即解除清除記號，之後照常自動載入。
+        LyricsExtra.SetLyricsCleared(track, false);
         bool hasEdited = LyricsExtra.TryReadEditedLyrics(track) != null;
         LyricsExtra.ClearLyricsCacheForTrack(track);
         StatusText.Text = hasEdited
@@ -770,27 +772,4 @@ public partial class MainWindow
         _coverRotateSpeed = Motion.Speed;
     }
 
-    // ---------- 進度條懸停時間 ----------
-    private readonly Dictionary<FrameworkElement, ToolTip> _seekTips = new();
-
-    private void HookSeekHover(FrameworkElement bar)
-    {
-        var tip = new ToolTip
-        {
-            Placement = System.Windows.Controls.Primitives.PlacementMode.Top,
-            PlacementTarget = bar,
-        };
-        _seekTips[bar] = tip;
-        bar.MouseMove += (_, e) =>
-        {
-            if (_seekDragging || _current == null) { tip.IsOpen = false; return; }
-            double dur = CurrentRelDuration();
-            if (dur <= 0) { tip.IsOpen = false; return; }
-            double frac = SeekFractionFromMouse(e, bar);
-            tip.Content = Track.FormatTime(frac * dur);
-            tip.HorizontalOffset = e.GetPosition(bar).X - 18;
-            tip.IsOpen = true;
-        };
-        bar.MouseLeave += (_, _) => tip.IsOpen = false;
-    }
 }

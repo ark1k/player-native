@@ -193,7 +193,8 @@ public partial class MainWindow
     }
 
     private StackPanel SettingSlider(string key, string label, double min, double max,
-        double def, string unit = "", Action? onChanged = null)
+        double def, string unit = "", Action? onChanged = null,
+        bool multiplierDisplay = false)
     {
         var panel = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
         var grid = new Grid();
@@ -216,7 +217,11 @@ public partial class MainWindow
             IsMoveToPointEnabled = true,
             TickFrequency = step, IsSnapToTickEnabled = true,
         };
-        void Show() => val.Text = unit == "×"
+        // multiplierDisplay：倍率直接顯示 0.50×–2.00×（播放速度照
+        // 舊版咁，唔顯示百分比）；其餘 × 滑桿照舊百分比整數。
+        void Show() => val.Text = multiplierDisplay
+            ? $"{slider.Value:0.00}×"
+            : unit == "×"
             ? $"{Math.Round(slider.Value * 100):0}%"
             : unit.Contains('秒')
                 ? $"{Math.Round(slider.Value * 1000):0} 毫秒"
@@ -335,9 +340,7 @@ public partial class MainWindow
 
     private void RefreshAppIconChoice()
     {
-        string path = (AppSettings.Get("appIcon")
-            ?? AppSettings.Get("customIcon")
-            ?? AppSettings.Get("iconPath") ?? "").Trim();
+        string path = AppearanceSettings.ResolveCustomIconPath();
         bool custom = path.Length > 0;
         void Style(Button? b, bool active)
         {
@@ -361,6 +364,7 @@ public partial class MainWindow
         AppSettings.Set("appIcon", "");
         AppSettings.Set("customIcon", "");
         AppSettings.Set("iconPath", "");
+        AppSettings.Flush(); // 即刻落檔，唔等去抖/關閉先存
         // 狀態列等捷徑真係寫完先報結果，唔預先話「即時更新」。
         StatusText.Text = "程式圖標還原中，正在更新桌面捷徑…";
         ApplyAppearanceSettings(result => Dispatcher.BeginInvoke(
@@ -571,7 +575,11 @@ public partial class MainWindow
         playlists.Children.Add(plRow);
 
         // 播放
-        playback.Children.Add(SettingSlider("playSpeed", "播放速度", 0.5, 2.0, 1.0, "×"));
+        // 播放速度開關：熄咗即刻返 1.00×，拉桿倍率保留開返用返；
+        // 未存過預設開，舊存檔倍率照舊生效。數值顯示倍率唔顯示百分比。
+        playback.Children.Add(SettingCheck("playSpeedEnabled", "啟用播放速度", def: true));
+        playback.Children.Add(SettingSlider("playSpeed", "播放速度", 0.5, 2.0, 1.0, "×",
+            multiplierDisplay: true));
         playback.Children.Add(SettingCheck("keepPitch", "變速保持音高", def: true));
         playback.Children.Add(SettingSlider("pitchSemitones", "移調（半音）", -12, 12, 0));
         playback.Children.Add(SettingCheck("skipSilence", "略過結尾靜音"));

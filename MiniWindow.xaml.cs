@@ -11,8 +11,12 @@ public partial class MiniWindow : Window
 {
     // 橫條高度同歌詞區高度（未縮座標，跟 uiScale 一齊縮）。
     // 歌詞區唔加底時間膠囊、唔寫格式字（用戶揀上面橫條版）。
+    // 歌詞開住嗰陣唔鎖垂直：用戶拉高個窗，歌詞區跟住伸展，
+    // 拉到嘅高度記低，下次展開同重開程式都用返嗰個高度。
     private const double StripHeight = 104;
-    private const double LyricsHeight = 184;
+    private const double DefaultLyricsHeight = 184;
+    private const double MinLyricsHeight = 120;
+    private const double MaxLyricsHeight = 760;
 
     private readonly MainWindow _main;
     private bool _seekDragging;
@@ -21,6 +25,10 @@ public partial class MiniWindow : Window
     private double _uiScaleApplied = 1;
     private bool? _miniPlayIconState;
     private bool _lyricsOpen;
+    private double _lyricsHeight = DefaultLyricsHeight;
+    private bool _lyricsAnimating;
+    private System.Windows.Threading.DispatcherTimer?
+        _lyricsResizeTimer;
     private int _lyricsAnimGen;
     private EventHandler? _lyricsAnimHandler;
     private ImageSource? _bgCoverSource;
@@ -36,7 +44,13 @@ public partial class MiniWindow : Window
         Motion.MorphPlayPause(MiniPlayIcon, _main.IsPlayingState,
             immediate: true);
         _miniPlayIconState = _main.IsPlayingState;
+        _lyricsHeight = Math.Clamp(
+            AppSettings.GetDouble(
+                "miniLyricsHeight", DefaultLyricsHeight),
+            MinLyricsHeight, MaxLyricsHeight);
+        SizeChanged += OnMiniSizeChanged;
         ApplyUiScale();
+        UpdateHeightBounds();
         AllowDrop = true;
         PreviewDragOver += (_, e) =>
         {
@@ -84,14 +98,66 @@ public partial class MiniWindow : Window
     }
 
     private double TargetHeight =>
-        (StripHeight + (_lyricsOpen ? LyricsHeight : 0))
+        (StripHeight + (_lyricsOpen ? _lyricsHeight : 0))
         * _uiScaleApplied;
+
+    // 高度上下限：歌詞收起鎖返橫條高度；開住就放寬俾用戶
+    // 拉高拉矮歌詞區，唔再 Min=Max 鎖死。
+    private void UpdateHeightBounds()
+    {
+        if (_lyricsOpen)
+        {
+            MinHeight = (StripHeight + MinLyricsHeight)
+                * _uiScaleApplied;
+            MaxHeight = (StripHeight + MaxLyricsHeight)
+                * _uiScaleApplied;
+        }
+        else
+        {
+            MinHeight = MaxHeight =
+                StripHeight * _uiScaleApplied;
+        }
+    }
+
+    // 用戶拉窗改高（歌詞開住、唔係展開動畫期間）：記低新
+    // 歌詞高度存設定，停低先將高亮行重新置中，唔好拉緊
+    // 嗰陣逐格同用戶捲歌詞打架。
+    private void OnMiniSizeChanged(
+        object sender, SizeChangedEventArgs e)
+    {
+        if (!_lyricsOpen || _lyricsAnimating) return;
+        double h = Math.Clamp(
+            Height / _uiScaleApplied - StripHeight,
+            MinLyricsHeight, MaxLyricsHeight);
+        if (Math.Abs(h - _lyricsHeight) > 0.5)
+        {
+            _lyricsHeight = h;
+            AppSettings.SetDouble(
+                "miniLyricsHeight", Math.Round(h));
+        }
+        _lyricsResizeTimer ??=
+            new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(150),
+            };
+        _lyricsResizeTimer.Stop();
+        _lyricsResizeTimer.Tick -= OnLyricsResizeSettled;
+        _lyricsResizeTimer.Tick += OnLyricsResizeSettled;
+        _lyricsResizeTimer.Start();
+    }
+
+    private void OnLyricsResizeSettled(object? sender, EventArgs e)
+    {
+        _lyricsResizeTimer?.Stop();
+        if (_lyricsOpen && !_lyricsAnimating)
+            SyncLyrics(forceCenter: true);
+    }
 
     // 迷你播放器跟主窗 uiScale 一齊縮（決定跟，唔好主窗放大
     // 迷你窗仲係細字）：內容 LayoutTransform，視窗大細/上下限
     // 同比例；用戶拉闊過嘅闊度按比例保留，唔重置返 440。
-    // 高度由歌詞開關狀態定（橫條 104／展開 +184），唔俾用戶
-    // 拉高拉矮，Min/Max 鎖返目標高度。
+    // 高度：收起係橫條 104，展開係橫條加用戶拉到嘅歌詞
+    // 高度（未縮座標記低，縮放按比例換算，唔重置用戶高度）。
     private void ApplyUiScale()
     {
         double scale = Math.Clamp(
@@ -104,6 +170,7 @@ public partial class MiniWindow : Window
         // 縮放改咗就取消進行中嘅展開動畫，直接去目標高度，
         // 免舊動畫用舊比例逐幀寫返錯高度。
         _lyricsAnimGen++;
+        _lyricsAnimating = false;
         if (_lyricsAnimHandler != null)
         {
             CompositionTarget.Rendering -= _lyricsAnimHandler;
@@ -117,7 +184,7 @@ public partial class MiniWindow : Window
                 ? Transform.Identity
                 : new ScaleTransform(scale, scale);
         MinWidth = 380 * scale;
-        MinHeight = MaxHeight = TargetHeight;
+        UpdateHeightBounds();
         Width = Math.Max(MinWidth, Width * ratio);
         Height = TargetHeight;
     }
@@ -160,6 +227,7 @@ public partial class MiniWindow : Window
     private void AnimateLyricsHeight()
     {
         int gen = ++_lyricsAnimGen;
+        _lyricsAnimating = true;
         if (_lyricsAnimHandler != null)
         {
             CompositionTarget.Rendering -= _lyricsAnimHandler;
@@ -175,9 +243,11 @@ public partial class MiniWindow : Window
             if (toTop + toH > work.Bottom)
                 toTop = Math.Max(work.Top, work.Bottom - toH);
         }
-        // 動畫期間放寬上下限，完咗先鎖返目標高度
+        // 動畫期間放寬上下限，完咗先按開關狀態定返上下限
+        // （開住唔鎖死，俾用戶拉高歌詞區）
         MinHeight = StripHeight * _uiScaleApplied;
-        MaxHeight = (StripHeight + LyricsHeight) * _uiScaleApplied;
+        MaxHeight = (StripHeight + MaxLyricsHeight)
+            * _uiScaleApplied;
         double durationMs = Motion.DurationMs(460);
         if (durationMs <= 0 || Math.Abs(toH - fromH) < 0.5)
         {
@@ -203,7 +273,7 @@ public partial class MiniWindow : Window
             // 內容進度跟高度比例計，快速反向嗰陣都接得返
             double progress = Math.Clamp(
                 (Height / _uiScaleApplied - StripHeight)
-                / LyricsHeight, 0, 1);
+                / _lyricsHeight, 0, 1);
             SetLyricsProgress(progress);
             if (t >= 1)
             {
@@ -228,7 +298,8 @@ public partial class MiniWindow : Window
 
     private void FinishLyricsAnim()
     {
-        MinHeight = MaxHeight = TargetHeight;
+        _lyricsAnimating = false;
+        UpdateHeightBounds();
         if (!_lyricsOpen)
             MiniLyricsInner.Visibility = Visibility.Collapsed;
         else

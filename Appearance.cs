@@ -291,6 +291,20 @@ public sealed class AppearanceSettings : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 
+    // appIcon 空字串唔可以遮住舊 key：之前用 ??，appIcon 存過
+    // 空值（還原預設寫入）就永遠讀唔返 customIcon/iconPath 入面
+    // 嘅自訂路徑，明明揀咗自訂都當預設，桌面唔轉。
+    // 一律攞第一個非空值，設定頁標示同套用共用同一條路。
+    public static string ResolveCustomIconPath()
+    {
+        foreach (string key in new[] { "appIcon", "customIcon", "iconPath" })
+        {
+            string value = (AppSettings.Get(key) ?? "").Trim();
+            if (value.Length > 0) return value;
+        }
+        return "";
+    }
+
     public static AppearanceSettings Load()
     {
         string image = AppSettings.Get("bgImage") ?? "";
@@ -318,9 +332,7 @@ public sealed class AppearanceSettings : INotifyPropertyChanged
             AccentColorHex = AppSettings.Get("accentColor") ?? "",
             AccentFromCover = AppSettings.Get("accentFromCover") != "0", // ui_V1 預設開（舊版）
             Material = Appearance.ParseMaterial(AppSettings.Get("windowMaterial")),
-            CustomIconPath = AppSettings.Get("appIcon")
-                ?? AppSettings.Get("customIcon")
-                ?? AppSettings.Get("iconPath") ?? "",
+            CustomIconPath = ResolveCustomIconPath(),
             Discord = DiscordDetailsSettings.Load(),
         };
     }
@@ -1368,6 +1380,10 @@ public static class Appearance
         ImageSource? icon = LoadIconSource(path);
         if (icon == null)
         {
+            // 診斷唔好留住上次預設結果，唔係用戶揀咗自訂都
+            // 睇到 icon=<default> 以為冇接線。
+            ShortcutIcon.NoteFailure(
+                $"source={path} load=FAIL {LastError}");
             iconDone?.Invoke(new ShortcutIcon.Result(false, 0, 0,
                 LastError.Length > 0 ? LastError
                     : "圖標載入失敗，桌面捷徑未更新"));

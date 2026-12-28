@@ -119,8 +119,7 @@ public sealed class DiscordPresence : IDisposable
             details.AppName.Trim(),
             // 指紋用自訂 ID 原文（留空=內置），唔將內置 ID 寫入任何字串
             details.ClientId.Trim());
-        double rate = Math.Clamp(
-            AppSettings.GetDouble("playSpeed", 1.0), 0.25, 4.0);
+        double rate = AppSettings.EffectivePlaySpeed;
         long anchor = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             - (long)(Math.Clamp(posSecs, 0, Math.Max(durSecs, 0)) / rate);
         int generation;
@@ -497,8 +496,7 @@ public sealed class DiscordPresence : IDisposable
         if (details.ShowTime && !details.HideDetails && !paused && dur > 1
             && strip < 4)
         {
-            double rate = Math.Clamp(
-                AppSettings.GetDouble("playSpeed", 1.0), 0.25, 4.0);
+            double rate = AppSettings.EffectivePlaySpeed;
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             double clampedPos = Math.Clamp(pos, 0, dur);
             long start = now - (long)(clampedPos / rate);

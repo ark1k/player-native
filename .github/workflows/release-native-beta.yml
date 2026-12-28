@@ -35,27 +35,27 @@ jobs:
       - name: Pack installer
         shell: pwsh
         run: |
-          $version = "0.1.39-beta1"
+          $version = "0.1.40-beta1"
           vpk pack --packId MusicPlayerNative --packVersion $version `
             --packDir publish --mainExe MusicPlayerNative.exe `
             --packTitle "Music Player Native" --icon app.ico --outputDir releases
           $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe not produced" }
-          Copy-Item $setup.FullName "Music-Player-Native-beta1.39-Setup.exe"
+          Copy-Item $setup.FullName "Music-Player-Native-beta1.40-Setup.exe"
           Get-ChildItem releases
 
       - name: Create prerelease
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Music Player Native 原生試用版 beta1.39
+          name: Music Player Native 原生試用版 beta1.40
           prerelease: true
           body: |
-            WPF 原生試用版（beta1.39），與現有版分開安裝、互不覆蓋。
+            WPF 原生試用版（beta1.40），與現有版分開安裝、互不覆蓋。
             讀取現有音樂庫（%APPDATA%\Music Player\library.db，只讀），不用重新加歌。
             包含：歌曲清單（虛擬化、封面縮圖）、搜尋（歌名/歌手/專輯）、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界、五套主題配色、自動更新、本地歌詞（中央/同名/內嵌，同步高亮）、播放清單、讚好、隨機/循環、接下來播放、設定（EQ/無縫/淡入淡出/正常化/輸出裝置）。
-            beta1.39：播放按鈕與靜音圖示改為形狀變形動態；修正清單檢視收起左右欄卡頓；設定分類按鈕加滑動膠囊（不加背景框）；迷你播放器改無邊框圓角、封面模糊背景，歌詞按鈕向下展開歌詞區；設定說明收短為一句；自訂圖標桌面捷徑再修正（搬移捷徑逼 Explorer 重抽、驗證圖檔可抽取、桌面無捷徑時補建、診斷顯示結果）。
+            beta1.40：XP 分頁切換取消動態不再閃爍；清除歌詞後不再自動尋找（手動重新搜尋才解除）；自訂圖標接線修正（空值不再遮住已選圖檔、選擇即時落檔、診斷如實顯示）；進度條懸停不再顯示時間、Tab 虛線焦點框全部取消；迷你播放器圖示不再裁剪、歌詞區可拉高並記住高度；淡入淡出播放中斷不再跳歌、上一首不再彈去下一首；播放速度改為 0.50×–2.00× 倍率顯示並加啟用開關。
             視覺效果為自寫 preset，不使用第三方 preset 檔或原始碼。
           files: |
-            Music-Player-Native-beta1.39-Setup.exe
+            Music-Player-Native-beta1.40-Setup.exe
             releases/*

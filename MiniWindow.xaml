@@ -3,12 +3,13 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="Music Player Native" Icon="app.ico" Width="440" Height="104"
-        MinWidth="380" MinHeight="104" MaxHeight="104"
+        MinWidth="380" MinHeight="104"
         WindowStyle="None" ResizeMode="CanResize"
         Background="{DynamicResource BaseBrush}"
         FontFamily="Segoe UI Variable Text, Microsoft JhengHei UI, Segoe UI"
         TextOptions.TextFormattingMode="Ideal"
-        UseLayoutRounding="True">
+        UseLayoutRounding="True"
+        KeyboardNavigation.TabNavigation="None">
     <!-- 無邊框圓角跟主窗：CornerRadius 寫 24 先係實際半徑 12
          （WPF 當直徑用），內容填滿去視窗區域邊，唔再疊 clip
          弧，免四角露底色。CaptionHeight 0：拖窗靠 code
@@ -66,41 +67,45 @@
                                    Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
                     </Grid>
                 </StackPanel>
+                <!-- 右欄工具總高要入 84px（104 橫條減上下 margin 10）：
+                     24 頂行 + 2 + 34 播放行 + 20 音量 = 80，唔好加返高，
+                     之前 96px 上下各裁 6px，頂行圖示俾裁走 -->
                 <StackPanel Grid.Column="2" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <!-- 歌詞掣同主窗底欄同一個咪高峰圖示；
                              開住嗰陣 code 著主色底。撳落視窗向下
                              展開歌詞區（transition 喺 code），
                              唔加底時間膠囊、唔寫格式字。 -->
-                        <Button x:Name="MiniLyricsButton" Width="30" Height="28"
+                        <Button x:Name="MiniLyricsButton" Width="30" Height="24"
                                 Click="MiniLyrics_Click"><Path Data="M12,2 A3,3 0 0 0 9,5 L9,12 A3,3 0 0 0 15,12 L15,5 A3,3 0 0 0 12,2 M19,10 L19,12 A7,7 0 0 1 5,12 L5,10 M12,19 L12,22" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" Width="16" Height="16" Stretch="Uniform"/></Button>
-                        <Button x:Name="MiniPinButton" Width="30" Height="28" Margin="4,0,0,0"
+                        <Button x:Name="MiniPinButton" Width="30" Height="24" Margin="4,0,0,0"
                                 Click="MiniPin_Click"><Path Data="M12 17v5M9 3h6l1 7 3 3H5l3-3Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="16" Height="16" Stretch="Uniform"/></Button>
-                        <Button Width="30" Height="28" Margin="4,0,0,0"
+                        <Button Width="30" Height="24" Margin="4,0,0,0"
                                 Click="MiniExpand_Click"><Path Data="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="16" Height="16" Stretch="Uniform"/></Button>
-                        <Button Width="30" Height="28" Margin="4,0,0,0"
+                        <Button Width="30" Height="24" Margin="4,0,0,0"
                                 Click="MiniExpand_Click"><Path Data="M6 6l12 12M18 6L6 18" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="14" Height="14" Stretch="Uniform"/></Button>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
-                        <Button Width="34" Height="34" Click="MiniPrev_Click"><Path Data="M6 5v14M18 5l-9 7 9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="18" Height="18" Stretch="Uniform"/></Button>
-                        <Button x:Name="MiniPlayButton" Width="38" Height="38" Margin="4,0"
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,2,0,0">
+                        <Button Width="32" Height="32" Click="MiniPrev_Click"><Path Data="M6 5v14M18 5l-9 7 9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="18" Height="18" Stretch="Uniform"/></Button>
+                        <Button x:Name="MiniPlayButton" Width="34" Height="34" Margin="4,0"
                                 Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentBrush}"
                                 Click="MiniPlay_Click">
                             <!-- 同主窗一樣 shape morph，Data 喺 code 度起 -->
                             <Path x:Name="MiniPlayIcon" Fill="{DynamicResource OnAccentBrush}" Width="18" Height="18" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Button>
-                        <Button Width="34" Height="34" Click="MiniNext_Click"><Path Data="M18 5v14M6 5l9 7-9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="18" Height="18" Stretch="Uniform"/></Button>
+                        <Button Width="32" Height="32" Click="MiniNext_Click"><Path Data="M18 5v14M6 5l9 7-9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="18" Height="18" Stretch="Uniform"/></Button>
                     </StackPanel>
                     <Slider x:Name="MiniVolume" Style="{StaticResource FlatSliderMuted}" Minimum="0" Maximum="100"
-                            Width="124" Margin="0,4,0,0" HorizontalAlignment="Right" IsMoveToPointEnabled="True"
+                            Width="124" Margin="0" HorizontalAlignment="Right" IsMoveToPointEnabled="True"
                             ValueChanged="MiniVolume_ValueChanged"/>
                 </StackPanel>
             </Grid>
-            <!-- 歌詞區：固定高度內容，視窗高度動畫向下展開
+            <!-- 歌詞區：高度跟視窗走（用戶可以拉高個窗，歌詞
+                 區跟住伸展，唔鎖死），視窗高度動畫向下展開
                  露出嚟，內容同時向下滑入淡入。收起嗰陣成格
                  Collapsed，橫條版面同之前一模一樣。 -->
-            <Grid x:Name="MiniLyricsInner" Grid.Row="1" Height="172"
-                  Margin="14,0,14,12" VerticalAlignment="Top"
+            <Grid x:Name="MiniLyricsInner" Grid.Row="1"
+                  Margin="14,0,14,12"
                   Visibility="Collapsed" Opacity="0">
                 <Grid.RenderTransform>
                     <TranslateTransform x:Name="MiniLyricsShift" Y="-18"/>

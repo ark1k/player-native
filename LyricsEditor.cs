@@ -386,35 +386,11 @@ public partial class MainWindow
             // 照舊版：撳遮罩空白（唔係卡入面）即取消關閉。
             if (e.OriginalSource == overlay) CloseOverlay();
         };
-        // Tab 焦點困喺卡入面循環，唔好走到遮罩底下嘅底欄／清單。
+        // Tab 選取全部取消：撳 Tab 唔移動焦點（主窗根節點
+        // TabNavigation=None 之外再吞埋，免焦點跳去遮罩底下）。
         card.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key != Key.Tab) return;
-            var focusables = new List<UIElement>();
-            void Collect(DependencyObject node)
-            {
-                int count = VisualTreeHelper.GetChildrenCount(node);
-                for (int i = 0; i < count; i++)
-                {
-                    var child = VisualTreeHelper.GetChild(node, i);
-                    if (child is UIElement el && el.Focusable
-                        && el.IsVisible && el.IsEnabled
-                        && child is TextBox or Button)
-                        focusables.Add(el);
-                    Collect(child);
-                }
-            }
-            Collect(card);
-            if (focusables.Count == 0) return;
-            bool back = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
-            int idx = focusables.IndexOf(
-                Keyboard.FocusedElement as UIElement ?? card);
-            int next = idx < 0
-                ? (back ? focusables.Count - 1 : 0)
-                : (idx + (back ? -1 : 1) + focusables.Count)
-                    % focusables.Count;
-            focusables[next].Focus();
-            e.Handled = true;
+            if (e.Key == Key.Tab) e.Handled = true;
         };
 
         bool timeline = AppSettings.Get("lyricsEditorMode") == "timeline";

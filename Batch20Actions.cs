@@ -1743,6 +1743,11 @@ public partial class MainWindow
             return;
         }
         AppSettings.Set("appIcon", dlg.FileName);
+        // 舊 key 一齊清，免之後讀返舊路徑；即刻落檔，揀完即
+        // 更新重開都唔會唔見（去抖寫入未落檔就重開嗰種）。
+        AppSettings.Set("customIcon", "");
+        AppSettings.Set("iconPath", "");
+        AppSettings.Flush();
         // 狀態列等捷徑真係寫完先報結果，唔預先話「即時更新」：
         // 之前桌面冇轉都顯示成功，用戶唔知衰乜。
         StatusText.Text = "自訂圖標套用中，正在更新桌面捷徑…";
@@ -1990,6 +1995,8 @@ public partial class MainWindow
             case "bgOpacity":
             case "accentColor":
             case "appIcon":
+            case "customIcon":
+            case "iconPath":
             case "uiScale":
             case "animatedBg":
             case "animations":
@@ -2006,6 +2013,7 @@ public partial class MainWindow
                 UpdateSearchBorderLayout();
                 break;
             case "playSpeed":
+            case "playSpeedEnabled":
                 ApplyLiveAudioFx();
                 // 變速要更新 Discord 時間軸（去重 key 包倍率/錨點）
                 Debounce(ref _discordDebounce, 600, () => UpdateIntegrations());

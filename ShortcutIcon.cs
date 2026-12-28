@@ -45,6 +45,14 @@ public static class ShortcutIcon
     // 最近一次捷徑更新結果（診斷用，唔再靜默失敗唔知衰乜）。
     public static string LastResult { get; private set; } = "";
 
+    // 套用喺寫捷徑之前失敗（圖檔載入唔到嗰類）都要更新診斷，
+    // 唔好留住上次預設結果誤導用戶以為冇揀自訂。
+    public static void NoteFailure(string detail)
+    {
+        LastResult = detail;
+        WriteDiagnosticLog(detail);
+    }
+
     // 套自訂圖標去捷徑。path 留空 = 還原預設。失敗唔拋例外、
     // 唔阻視窗圖標套用。onDone 非空 = 用戶喺設定親手揀/還原，
     // 強制重寫＋重通知 Explorer（唔俾去重擋），完成後喺背景
@@ -66,6 +74,7 @@ public static class ShortcutIcon
                 path = path!.Trim();
                 if (!File.Exists(path))
                 {
+                    NoteFailure($"source={path} load=FAIL file-not-found");
                     onDone?.Invoke(new Result(false, 0, 0,
                         "圖標檔案不存在，桌面捷徑未更新"));
                     return;
@@ -97,6 +106,7 @@ public static class ShortcutIcon
                 iconFile = EnsureIconFile(path!, forceUnique: onDone != null);
                 if (iconFile == null)
                 {
+                    NoteFailure($"source={path} generate=FAIL");
                     lock (Gate)
                     {
                         if (_seq == seq) _inFlightKey = null;
@@ -123,7 +133,9 @@ public static class ShortcutIcon
                 {
                     if (Volatile.Read(ref _seq) != seq) return;
                     (int found, int updated, string detail,
-                        bool superseded) = UpdateShortcuts(iconFile, seq, userInitiated: onDone != null);
+                        bool superseded) = UpdateShortcuts(iconFile, seq,
+                            userInitiated: onDone != null,
+                            sourcePath: isDefault ? null : path);
                     if (superseded) return;
                     LastResult = detail;
                     bool complete = found > 0 && updated == found;
@@ -246,21 +258,25 @@ public static class ShortcutIcon
                 // generic 藍格；用戶原 .ico 亦可能係嗰種格式。
                 byte[] icoBytes = BuildIco(sourcePath);
                 if (icoBytes.Length == 0) return null;
-                // 生成完即用 shell 抽圖驗證：Explorer 抽唔到嘅 .ico
-                // 會靜默跌返目標 exe 圖示，表面就係「換咗冇轉」。
-                // DIB 版抽唔到就改全 PNG 版再試，唔好寫壞圖落捷徑。
+                // 生成完即用 shell 抽圖驗證：DIB 版抽唔到就改全
+                // PNG 版再試。但抽圖驗證只係參考，唔可以做閘門：
+                // 之前兩版都抽唔到就成個唔寫捷徑，桌面永遠唔轉、
+                // 診斷仲留住上次預設結果。兩版都唔合格照寫 DIB
+                // 版落捷徑，診斷 extract=FAIL 會如實顯示。
                 string probe = iconFile + ".probe.ico";
                 File.WriteAllBytes(probe, icoBytes);
                 bool extractable = CanExtractIcon(probe);
                 try { File.Delete(probe); } catch { }
                 if (!extractable)
                 {
-                    icoBytes = BuildIco(sourcePath, pngOnly: true);
-                    if (icoBytes.Length == 0) return null;
-                    File.WriteAllBytes(probe, icoBytes);
-                    extractable = CanExtractIcon(probe);
-                    try { File.Delete(probe); } catch { }
-                    if (!extractable) return null;
+                    byte[] pngIco = BuildIco(sourcePath, pngOnly: true);
+                    if (pngIco.Length > 0)
+                    {
+                        File.WriteAllBytes(probe, pngIco);
+                        bool pngExtractable = CanExtractIcon(probe);
+                        try { File.Delete(probe); } catch { }
+                        if (pngExtractable) icoBytes = pngIco;
+                    }
                 }
                 // 先寫暫存再改名，唔好俾 Explorer 讀到寫一半嘅檔。
                 string tmp = iconFile + ".tmp";
@@ -456,7 +472,7 @@ public static class ShortcutIcon
     // seq 過期（用戶又揀咗另一張圖）即刻停，唔再寫舊圖落去。
     private static (int Found, int Updated, string Detail, bool Superseded)
         UpdateShortcuts(string? iconFile, int seq,
-            bool userInitiated = false)
+            bool userInitiated = false, string? sourcePath = null)
     {
         string exePath = Environment.ProcessPath ?? "";
         string exeName = Path.GetFileName(exePath);
@@ -534,6 +550,7 @@ public static class ShortcutIcon
             }
         }
         string detail =
+            $"source={(sourcePath ?? "<default>")} " +
             $"icon={(iconFile ?? "<default>")} " +
             $"extract={(iconFile == null ? "n/a" : CanExtractIcon(iconFile) ? "ok" : "FAIL")} " +
             $"desktop={desktopUpdated}/{desktopFound} " +
