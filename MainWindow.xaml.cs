@@ -2857,7 +2857,7 @@ public partial class MainWindow : Window
         // 同 seek 後位置重疊），目前 deck 增益返 1。
         StopFadingDeck();
         if (_fadeGain != null) _fadeGain.Gain = 1;
-        string route;
+        string route = "";
         bool rebuild = _reader == null || _output == null
             || _reader is SkipWaveStream;
         if (!rebuild)

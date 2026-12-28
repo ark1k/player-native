@@ -48,7 +48,7 @@ public partial class MainWindow
     private List<(AlbumBlock Block, ListBoxItem Item, int RestIndex)>
         RealizedAlbumItems()
     {
-        var result = new List<(AlbumBlock, ListBoxItem, int)>();
+        var result = new List<(AlbumBlock Block, ListBoxItem Item, int RestIndex)>();
         var stack = new Stack<DependencyObject>();
         stack.Push(AlbumList);
         while (stack.Count > 0)
