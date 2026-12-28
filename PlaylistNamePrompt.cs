@@ -166,7 +166,8 @@ public partial class MainWindow
                 Remove();
                 return;
             }
-            overlay.IsHitTestVisible = false;
+            // 淡出期間保留 hit-test：舊版即刻熄，點擊穿透去
+            // 下面清單/掣，關彈窗嗰下順手撳中其他嘢。
             Motion.AnimateDouble(overlay, OpacityProperty, null, 0, 180,
                 completed: Remove);
         }

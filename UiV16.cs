@@ -15,6 +15,7 @@ public partial class MainWindow
 {
     private bool _fullscreen;
     private Track? _largeCoverTrack;
+    private int _largeCoverGen;
 
     // ---------- 無邊框視窗 ----------
     // 視窗圓角照舊版（12px），最大化時直角。
@@ -202,12 +203,18 @@ public partial class MainWindow
                 _ = LoadLyricsAsync(_current);
             else
                 UpdateActiveLyric(force: true);
+            bool reopening = FullscreenPanel.Visibility
+                == Visibility.Visible;
+            double fromOpacity = reopening ? FullscreenPanel.Opacity : 0;
+            double fromY = reopening ? FullscreenShift.Y : 36;
             FullscreenPanel.Visibility = Visibility.Visible;
+            FullscreenPanel.IsHitTestVisible = true;
             RefreshStaticCoverClips();
-            // 舊版入場：輕升 + 淡入，同一曲線同一時長，唔大跳
+            // 舊版入場：輕升 + 淡入；淡出中途重開由當刻值接返
             AnimateSpline(FullscreenShift, TranslateTransform.YProperty,
-                36, 0, 360);
-            AnimateSpline(FullscreenPanel, OpacityProperty, 0, 1, 360);
+                fromY, 0, 360);
+            AnimateSpline(FullscreenPanel, OpacityProperty,
+                fromOpacity, 1, 360);
             if (_fsPane == "queue") RefreshQueuePanel(scrollToCurrent: true);
         }
         else if (!Motion.Enabled)
@@ -218,12 +225,16 @@ public partial class MainWindow
             FullscreenShift.Y = 0;
             FullscreenPanel.BeginAnimation(OpacityProperty, null);
             FullscreenPanel.Opacity = 1;
+            FullscreenPanel.IsHitTestVisible = true;
             FullscreenPanel.Visibility = Visibility.Collapsed;
         }
         else
         {
+            // 淡出期間唔接點擊，免撳穿/撳中淡出緊嘅全螢幕掣
+            FullscreenPanel.IsHitTestVisible = false;
             var slide = new DoubleAnimationUsingKeyFrames();
-            slide.KeyFrames.Add(new SplineDoubleKeyFrame(0,
+            slide.KeyFrames.Add(new SplineDoubleKeyFrame(
+                FullscreenShift.Y,
                 KeyTime.FromTimeSpan(TimeSpan.Zero)));
             slide.KeyFrames.Add(new SplineDoubleKeyFrame(36,
                 KeyTime.FromTimeSpan(Motion.Duration(300)),
@@ -231,10 +242,16 @@ public partial class MainWindow
             slide.Completed += (_, _) =>
             {
                 if (!_fullscreen)
+                {
                     FullscreenPanel.Visibility = Visibility.Collapsed;
+                    FullscreenPanel.IsHitTestVisible = true;
+                    FullscreenPanel.Opacity = 1;
+                    FullscreenShift.Y = 0;
+                }
             };
             FullscreenShift.BeginAnimation(TranslateTransform.YProperty, slide);
-            AnimateSpline(FullscreenPanel, OpacityProperty, 1, 0, 300);
+            AnimateSpline(FullscreenPanel, OpacityProperty,
+                FullscreenPanel.Opacity, 0, 300);
         }
         SyncChevron();
         RefreshPlayerAccent();
@@ -243,6 +260,7 @@ public partial class MainWindow
 
     private void FsSeekBar_MouseDown(object sender, MouseButtonEventArgs e)
     {
+        HookSeekCaptureLoss();
         _seekDragging = true;
         _seekFraction = SeekFractionFromMouse(e, FsSeekBar);
         SetSeekVisual(_seekFraction);
@@ -262,8 +280,20 @@ public partial class MainWindow
         FsLyricsTitleText.Text = title;
         FsLyricsArtistText.Text = sub;
         FsQueueTitleText.Text = title;
-        if (_current != null && _largeCoverTrack != _current)
+        if (_current == null)
+        {
+            _largeCoverTrack = null;
+            _largeCoverGen++;
+            ClearLargeCoverImages();
+        }
+        else if (_largeCoverTrack != _current)
+        {
+            // 切歌即刻清走上一首大封面出返冇封面佔位，唔好等
+            // 新封面解碼完先換：新歌冇封面嗰陣舊圖會一直留低
+            // （截圖右欄仲係上一首封面、清單同底欄已係音符）。
+            ClearLargeCoverImages();
             _ = LoadLargeCoverAsync(_current);
+        }
         if (animate && _current != null)
         {
             // 歌名/歌手一齊輕升淡入，唔淨歌名郁歌手硬跳；
@@ -287,11 +317,26 @@ public partial class MainWindow
         RefreshPlayerAccent();
     }
 
+    // 大封面各處一齊清走出返冇封面佔位（右欄/全螢幕三頁/
+    // 全螢幕模糊底/XP 正在播放）：冇封面嘅歌唔好留上一首圖，
+    // 釘選清除之後都一樣。底欄細封面由 NowCoverImage 自己跟
+    // CoverThumb（null 即佔位），迷你窗跟底欄，唔使喺度清。
+    private void ClearLargeCoverImages()
+    {
+        PanelCoverImage.Source = null;
+        FsBgImage.Source = null;
+        FsCoverImage.Source = null;
+        FsLyricsCoverImage.Source = null;
+        FsQueueCoverImage.Source = null;
+        XpNowCoverImage.Source = _current?.CoverThumb;
+    }
+
     // 大封面：原來源解碼 860px（全螢幕 430 顯示嘅 2 倍），
     // 面板 248 同全螢幕共用，唔放大清單縮圖。
     private async System.Threading.Tasks.Task LoadLargeCoverAsync(Track track)
     {
         _largeCoverTrack = track;
+        int gen = ++_largeCoverGen;
         BitmapImage? bmp = null;
         try
         {
@@ -304,31 +349,54 @@ public partial class MainWindow
                 }
                 string? gk = CoverGroupKey(track);
                 if (gk != null)
-                    foreach (var donor in CoverDonors(gk, track).Take(4))
-                        foreach (var (_, bytes) in CoverCandidates(donor))
+                {
+                    // donor 掃到搵到為止（唔淨頭 4 首）：有
+                    // CoverPath/縮圖排先；donor 釘選唔套落呢首。
+                    var donors = CoverDonors(gk, track)
+                        .OrderByDescending(t =>
+                            !string.IsNullOrEmpty(t.CoverPath))
+                        .ThenByDescending(t => t.CoverThumb != null)
+                        .ToList();
+                    foreach (var donor in donors)
+                        foreach (var (_, bytes) in CoverCandidates(
+                                     donor, includePinned: false))
                         {
                             var img = TryDecodeCover(bytes, 860);
                             if (img != null) return img;
                         }
+                    // 原來源全部唔得：donor 縮圖做最後後備
+                    foreach (var donor in donors)
+                        if (donor.CoverThumb != null
+                            && string.IsNullOrEmpty(donor.PinnedCover))
+                            return donor.CoverThumb;
+                }
                 return null;
             });
         }
         catch { bmp = null; }
-        if (bmp != null && _current == track)
+        // 世代過期（已切歌/釘選失效重載）唔好覆寫新嗰次結果，
+        // 尤其舊載入遲到唔可以清走或者蓋返新封面。
+        if (gen != _largeCoverGen || _current != track) return;
+        if (bmp == null)
         {
-            PanelCoverImage.Source = bmp;
-            // 全螢幕模糊底：320px 預焗模糊。半徑以原圖座標計：
-            // 顯示半徑 70、原圖 860 拉去約 1300 窗寬，
-            // 原圖半徑約 70*860/1300≈46，唔再即時全窗重算。
-            FsBgImage.Source =
-                Appearance.MakeBlurredBitmap(bmp, 320, 46);
-            FsCoverImage.Source = bmp;
-            FsLyricsCoverImage.Source = bmp;
-            FsQueueCoverImage.Source = bmp;
-            FadeSlideIn(PanelCoverImage, fromY: 0, ms: 240);
+            // 呢首真係冇封面（連同專輯 donor 都冇）：各處出返
+            // 佔位，唔留上一首圖；主色跟返基本色。
+            ClearLargeCoverImages();
             RefreshPlayerAccent();
-            if (_fullscreen) FadeSlideIn(FsCoverImage, fromY: 0, ms: 240);
+            return;
         }
+        PanelCoverImage.Source = bmp;
+        // 全螢幕模糊底：320px 預焗模糊。半徑以原圖座標計：
+        // 顯示半徑 70、原圖 860 拉去約 1300 窗寬，
+        // 原圖半徑約 70*860/1300≈46，唔再即時全窗重算。
+        FsBgImage.Source =
+            Appearance.MakeBlurredBitmap(bmp, 320, 46);
+        FsCoverImage.Source = bmp;
+        FsLyricsCoverImage.Source = bmp;
+        FsQueueCoverImage.Source = bmp;
+        FadeSlideIn(PanelCoverImage, fromY: 0, ms: 240);
+        RefreshPlayerAccent();
+        if (_fullscreen) FadeSlideIn(FsCoverImage, fromY: 0, ms: 240);
     }
 
     // ---------- Motion：transform/opacity only ----------

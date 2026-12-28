@@ -120,6 +120,10 @@ public partial class MainWindow
     // 分唔到就用第一個（畫面本身亦無從分辨）。
     private string? ResolveCurrentPlaylistId()
     {
+        // 導覽嗰陣存低嘅 Id 最準（同名清單唔靠名+內容估）
+        if (_navPlaylistId != null
+            && _playlists.Any(p => p.Id == _navPlaylistId))
+            return _navPlaylistId;
         var byName = _playlists.Where(p => p.Name == _navTitle).ToList();
         if (byName.Count == 0) return null;
         if (byName.Count == 1) return byName[0].Id;
@@ -231,6 +235,7 @@ public partial class MainWindow
             // 主列表：清單俾人刪走就退返全部歌曲（照舊版）
             string kind = st.NavKind;
             string title = st.NavTitle;
+            string? playlistId = null;
             List<string>? order = st.NavOrder == null
                 ? null : new List<string>(st.NavOrder);
             if (kind == "playlist")
@@ -252,6 +257,7 @@ public partial class MainWindow
                 {
                     title = pl.Name;
                     order = new List<string>(pl.Paths);
+                    playlistId = pl.Id;
                 }
             }
             else if (kind == "liked")
@@ -260,7 +266,7 @@ public partial class MainWindow
             }
             _artistView = st.ArtistView;
             _albumView = st.AlbumView;
-            SetNavKind(title, order, kind);
+            SetNavKind(title, order, kind, playlistId);
             // SetNav 會按 kind 強制形式；還原用戶當時揀嘅形式
             _albumView = st.AlbumView;
             UpdateViewToggleButtons();

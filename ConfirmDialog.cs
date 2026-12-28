@@ -14,6 +14,11 @@ public partial class MainWindow
 {
     private Grid? _confirmOverlay;
     private Action? _closeConfirmDialog;
+    // 第二個確認/提示唔好靜默吞：舊版 overlay 喺度就 return，
+    // 例如移除確認未答又彈存檔失敗提示，用戶永遠見唔到。入隊，
+    // 目前嗰個閂咗先逐個顯示。
+    private readonly Queue<(string Title, string Message,
+        string? ConfirmText, Action? OnConfirm)> _confirmQueue = new();
 
     private void ShowConfirmDialog(string title, string message,
         string confirmText, Action onConfirm)
@@ -25,7 +30,11 @@ public partial class MainWindow
     private void OpenConfirmDialog(string title, string message,
         string? confirmText, Action? onConfirm)
     {
-        if (_confirmOverlay != null) return;
+        if (_confirmOverlay != null)
+        {
+            _confirmQueue.Enqueue((title, message, confirmText, onConfirm));
+            return;
+        }
         var previousFocus = Keyboard.FocusedElement;
         var titleText = new TextBlock
         {
@@ -119,6 +128,14 @@ public partial class MainWindow
                 }
                 previousFocus?.Focus();
                 after?.Invoke();
+                // 排隊中嘅下一個確認接住顯示（after 可能已經開咗
+                // 新彈窗，嗰陣 _confirmOverlay 非空就等佢閂先）。
+                if (_confirmOverlay == null && _confirmQueue.Count > 0)
+                {
+                    var next = _confirmQueue.Dequeue();
+                    OpenConfirmDialog(next.Title, next.Message,
+                        next.ConfirmText, next.OnConfirm);
+                }
             }
             if (!Motion.Enabled)
             {
@@ -126,7 +143,8 @@ public partial class MainWindow
                 Remove();
                 return;
             }
-            overlay.IsHitTestVisible = false;
+            // 淡出期間保留 hit-test：舊版即刻熄，點擊穿透去
+            // 下面清單/掣，關彈窗嗰下順手撳中其他嘢。
             Motion.AnimateDouble(overlay, OpacityProperty, null, 0, 180, completed: Remove);
         }
         _closeConfirmDialog = () => CloseOverlay();

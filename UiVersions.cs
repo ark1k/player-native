@@ -29,8 +29,30 @@ public partial class MainWindow
     private double _visualPhase;
     private DateTime _visualPresetAt = DateTime.Now;
 
+    private bool _windowMouseHooksAttached;
+
     private void InitUiVersions()
     {
+        if (!_windowMouseHooksAttached)
+        {
+            _windowMouseHooksAttached = true;
+            // 撳住已選行拖出清單外放手：清單收唔到 MouseUp，
+            // _pendingCollapse 殘留會喺下次撳嗰陣誤收縮選取。
+            // 視窗層放手/capture 遺失一律清走待定狀態。
+            PreviewMouseLeftButtonUp += (_, _) =>
+            {
+                if (!_trackDragging)
+                {
+                    _pendingCollapse = null;
+                    _pendingCtrlToggle = false;
+                }
+            };
+            LostMouseCapture += (_, _) =>
+            {
+                _pendingCollapse = null;
+                _pendingCtrlToggle = false;
+            };
+        }
         string? migrated = AppSettings.Get("uiVersionV16");
         if (migrated != null)
         {
@@ -654,16 +676,42 @@ public partial class MainWindow
         _dragMovingSet = new HashSet<Track>();
     }
 
-    private void TrackList_SelectionChanged(object sender, SelectionChangedEventArgs e)
-        => SyncMultiSelectedVisual();
+    private bool _suppressSelectionSync;
+    private HashSet<Track> _lastMultiSelected = new();
 
-    // 專輯分組行多選底色跟 TrackList 選取集合同步（兩檢視共用）
+    private void TrackList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_suppressSelectionSync) SyncMultiSelectedVisual();
+    }
+
+    // 批次改選取：逐首 Add 會逐次觸發 SelectionChanged 同步
+    // （O(選取 x 音樂庫)）；抑制住加晒先同步一次。
+    internal void BatchSelectTracks(IEnumerable<Track> tracks,
+        bool clearFirst = true)
+    {
+        _suppressSelectionSync = true;
+        try
+        {
+            if (clearFirst) TrackList.SelectedItems.Clear();
+            var already = new HashSet<Track>(
+                TrackList.SelectedItems.Cast<Track>());
+            foreach (var t in tracks)
+                if (already.Add(t)) TrackList.SelectedItems.Add(t);
+        }
+        finally { _suppressSelectionSync = false; }
+        SyncMultiSelectedVisual();
+    }
+
+    // 專輯分組行多選底色跟 TrackList 選取集合同步（兩檢視共用）。
+    // 淨更新變咗嗰啲（之前選中而家冇、而家選中），唔掃成個
+    // _all：搜尋過濾走嘅已選歌取消選取後底色都清得走。
     internal void SyncMultiSelectedVisual()
     {
         var sel = new HashSet<Track>(TrackList.SelectedItems.Cast<Track>());
-        // 掃 _all 唔掃 _visible：搜尋過濾走嘅已選歌取消選取後
-        // 底色唔好殘留，清走搜尋返嚟仲亮住會以為冇取消到
-        foreach (var t in _all) t.IsMultiSelected = sel.Contains(t);
+        foreach (var t in _lastMultiSelected)
+            if (!sel.Contains(t)) t.IsMultiSelected = false;
+        foreach (var t in sel) t.IsMultiSelected = true;
+        _lastMultiSelected = sel;
     }
 
     private void SetSelectionAnchor(Track? first, Track? last = null)
@@ -692,13 +740,9 @@ public partial class MainWindow
         if (a2 < 0) a2 = a1;
         int lo = Math.Min(Math.Min(a1, a2), Math.Min(b1, b2));
         int hi = Math.Max(Math.Max(a1, a2), Math.Max(b1, b2));
-        if (!additive) TrackList.SelectedItems.Clear();
-        var already = new HashSet<Track>(
-            TrackList.SelectedItems.Cast<Track>());
-        for (int i = lo; i <= hi; i++)
-            if (already.Add(_visible[i]))
-                TrackList.SelectedItems.Add(_visible[i]);
-        SyncMultiSelectedVisual();
+        BatchSelectTracks(
+            _visible.Skip(lo).Take(hi - lo + 1),
+            clearFirst: !additive);
         return true;
     }
 
@@ -724,6 +768,11 @@ public partial class MainWindow
         {
             if (cur is Button
                 or System.Windows.Controls.Primitives.ScrollBar)
+                return false;
+            // 專輯標題區（連文字右邊空白）唔係空白：撳標題
+            // select 成張專輯，唔好放手俾空白清除清走。
+            if (cur is FrameworkElement tagFe
+                && tagFe.Tag as string == "albumHeader")
                 return false;
             // 清單檢視：行入面（連左右 padding）唔係空白
             if (!albumView && cur is ListBoxItem) return false;
@@ -762,7 +811,12 @@ public partial class MainWindow
         _dragStart = e.GetPosition(TrackList);
         NoteBlankPress(e.OriginalSource as DependencyObject,
             TrackList, albumView: false, _dragStart);
-        _dragTrack = FindTrackFromSource(e.OriginalSource as DependencyObject);
+        // 撳喺掣上面（心心/封面播放）唔起拖：清走 _dragTrack，
+        // 唔好撳住掣拖出嚟變拖歌排序。
+        _dragTrack = FindAncestorButton(
+                e.OriginalSource as DependencyObject) != null
+            ? null
+            : FindTrackFromSource(e.OriginalSource as DependencyObject);
         _pendingCollapse = null;
         _pendingCtrlToggle = false;
         var mods = Keyboard.Modifiers;
@@ -868,6 +922,17 @@ public partial class MainWindow
         if (FindAncestorButton(e.OriginalSource as DependencyObject) != null)
             return; // 封面播放掣／心心唔觸發拖動排序
         if (!string.IsNullOrWhiteSpace(SearchBox.Text)) return;
+        // 排序方式開住嗰陣全部歌曲/專輯頁唔俾拖（同專輯拖動
+        // 一樣）：拖完將排序後 _all 寫入 _sortBaseline 會洗走
+        // 自訂次序。清單/讚好頁次序跟清單本身，照拖，嗰邊
+        // ApplyTrackDrop 唔掂 _all/baseline。
+        if (SortBox.SelectedIndex > 0
+            && _navKind is not ("playlist" or "liked"))
+        {
+            StatusText.Text = "自訂順序先可以拖動歌曲排序";
+            _dragTrack = null;
+            return;
+        }
         if (Math.Abs(pos.X - _dragStart.X) < SystemParameters.MinimumHorizontalDragDistance
             && Math.Abs(pos.Y - _dragStart.Y) < SystemParameters.MinimumVerticalDragDistance)
             return;
@@ -971,44 +1036,49 @@ public partial class MainWindow
         TrackList.ItemsSource = _visible;
         for (int i = 0; i < _visible.Count; i++)
             _visible[i].IndexText = (i + 1).ToString();
-        // 同步音樂庫/播放次序：被拖嘅歌喺 _all 入面跟新相對次序
-        ReorderAllToMatchVisible();
-        // baseline 同步：唔同步嘅話之後 ApplySavedSortMode（加歌/
-        // 切排序）會用舊 baseline 還原，拖好嘅次序彈返轉頭。
-        _sortBaseline = new List<Track>(_all);
+        bool listView = _navKind is "playlist" or "liked";
+        if (!listView)
+        {
+            // 同步音樂庫/播放次序：被拖嘅歌喺 _all 入面跟新相對次序
+            ReorderAllToMatchVisible();
+            // baseline 同步：唔同步嘅話之後 ApplySavedSortMode（加歌/
+            // 切排序）會用舊 baseline 還原，拖好嘅次序彈返轉頭。
+            // （排序開住嗰陣上面已擋拖，呢度 _all 係自訂次序。）
+            _sortBaseline = new List<Track>(_all);
+            SaveCustomOrder();
+        }
         // 清單頁拖動要改清單本身次序並存檔；舊版淨改全域次序，
-        // 重開入返清單次序唔變（拖咗等於冇拖）。
+        // 重開入返清單次序唔變（拖咗等於冇拖）。清單/讚好拖動
+        // 唔掂 _all/_sortBaseline/order.txt：排序開住嗰陣 _all
+        // 係排序後次序，寫入 baseline 會洗走自訂次序。
         if (_navKind == "playlist")
         {
-            var pl = _playlists.FirstOrDefault(p => p.Name == _navTitle);
+            var pl = CurrentPlaylist();
             if (pl.Id != null)
             {
-                var visiblePaths = _visible.Select(t => t.Path).ToList();
-                var restPaths = pl.Paths
-                    .Where(p => !visiblePaths.Contains(
-                        p, StringComparer.OrdinalIgnoreCase))
-                    .ToList();
+                var merged = MergeVisibleOrder(pl.Paths,
+                    _visible.Select(t => t.Path).ToList());
                 pl.Paths.Clear();
-                pl.Paths.AddRange(visiblePaths);
-                pl.Paths.AddRange(restPaths);
+                pl.Paths.AddRange(merged);
                 _navOrder = new List<string>(pl.Paths);
                 SaveNativePlaylists();
             }
         }
         else if (_navKind == "liked")
         {
-            _likedOrder = _visible.Select(t => t.Path).ToList();
+            // 非可見讚好（不在庫/隱藏）保留原相對位置，唔好
+            // 淨存可見嗰批拖一次就消失晒。
+            _likedOrder = MergeVisibleOrder(_likedOrder,
+                _visible.Select(t => t.Path).ToList());
+            _navOrder = new List<string>(_likedOrder);
             SaveLikedFiles();
         }
         _queue = new List<Track>(_visible);
-        SaveCustomOrder();
         SaveNativeLibrary();
         RefreshMainView();
         // 選取跟返被拖嘅歌：換 ItemsSource 會清走選取，唔還原
         // 嘅話之後撳掣/雙擊容易對住錯嘅歌。
-        TrackList.SelectedItems.Clear();
-        foreach (var t in moving) TrackList.SelectedItems.Add(t);
-        SyncMultiSelectedVisual();
+        BatchSelectTracks(moving);
         StatusText.Text = $"已重新排序（{moving.Count} 首）";
     }
 
@@ -1038,9 +1108,19 @@ public partial class MainWindow
     {
         try
         {
+            string path = System.IO.Path.Combine(
+                NativeDataDir, "order.txt");
+            // 空庫刪走 order.txt：留低舊次序，之後重新加入
+            // 同一批歌會俾舊次序復活排位。
+            if (_all.Count == 0)
+            {
+                if (File.Exists(path)) File.Delete(path);
+                return;
+            }
             Directory.CreateDirectory(NativeDataDir);
-            File.WriteAllLines(System.IO.Path.Combine(NativeDataDir, "order.txt"),
-                _all.Select(t => t.Path));
+            // 存 baseline（自訂次序本體），唔存排序後 _all
+            File.WriteAllLines(path,
+                OrderedTracksForSnapshot().Select(t => t.Path));
         }
         catch { /* 存唔到唔阻使用 */ }
     }

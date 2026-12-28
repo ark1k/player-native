@@ -554,7 +554,11 @@ public static class ShortcutIcon
             bool userInitiated = false, string? sourcePath = null)
     {
         string exePath = Environment.ProcessPath ?? "";
-        string exeName = Path.GetFileName(exePath);
+        // 上次 ForceExplorerReextract 搬走捷徑嗰陣程序被殺，
+        // .lnk.iconrefresh 孤兒留喺桌面、原捷徑唔見咗：開工前
+        // 先修復（原名唔存在就搬返；原名已存在嘅孤兒係舊副本，
+        // 淨清本程式名嗰啲，唔掂其他程式嘅檔案）。
+        RepairOrphanIconRefresh();
         int found = 0, updated = 0;
         int desktopFound = 0, desktopUpdated = 0;
         bool desktopPhase = true;
@@ -576,7 +580,7 @@ public static class ShortcutIcon
                 try
                 {
                     (bool ours, bool ok, string note) =
-                        UpdateOneShortcut(lnk, exeName, iconFile,
+                        UpdateOneShortcut(lnk, exePath, iconFile,
                             forceReextract: desktopPhase && userInitiated);
                     if (!ours) continue;
                     found++;
@@ -660,8 +664,49 @@ public static class ShortcutIcon
         }
     }
 
+    private static void RepairOrphanIconRefresh()
+    {
+        foreach (string root in DesktopRoots())
+        {
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
+                continue;
+            List<string> orphans;
+            try
+            {
+                orphans = Directory.EnumerateFiles(
+                    root, "*.lnk.iconrefresh",
+                    new EnumerationOptions
+                    {
+                        RecurseSubdirectories = true,
+                        IgnoreInaccessible = true,
+                    }).ToList();
+            }
+            catch { continue; }
+            foreach (string orphan in orphans)
+            {
+                string lnk = orphan[..^".iconrefresh".Length];
+                try
+                {
+                    if (!File.Exists(lnk))
+                    {
+                        File.Move(orphan, lnk);
+                        NotifyShellItemCreated(lnk);
+                    }
+                    else if (Path.GetFileName(lnk).Contains(
+                                 "Music Player Native",
+                                 StringComparison.OrdinalIgnoreCase))
+                        File.Delete(orphan);
+                }
+                catch { /* 修復唔到唔阻捷徑更新 */ }
+            }
+        }
+    }
+
     // 桌面（用戶＋公用＋OneDrive 重定向）同工作列釘選，頂層。
     private static List<string> DesktopCandidates()
+        => DesktopRoots().SelectMany(r => ListShortcuts(r, true)).ToList();
+
+    private static List<string> DesktopRoots()
     {
         var roots = new List<string>
         {
@@ -688,9 +733,7 @@ public static class ShortcutIcon
             roots.Add(Path.Combine(appData, "Microsoft",
                 "Internet Explorer", "Quick Launch",
                 "User Pinned", "StartMenu"));
-        // 遞迴掃桌面：捷徑放喺桌面子資料夾入面都搵得返，
-        // 之前淨掃頂層嗰啲永遠唔會轉。
-        return roots.SelectMany(r => ListShortcuts(r, true)).ToList();
+        return roots;
     }
 
     // 開始選單程式集遞迴掃（Velopack 捷徑放 Programs 根目錄，
@@ -716,9 +759,25 @@ public static class ShortcutIcon
         return result;
     }
 
+    private static bool IsUnderDir(string path, string dir)
+    {
+        if (path.Length == 0 || dir.Length == 0) return false;
+        string fullDir = Path.GetFullPath(dir)
+            .TrimEnd(Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar);
+        // 磁碟根目錄做安裝目錄判定太闊（成隻碟都算自己），唔認。
+        if (fullDir.Length <= 3) return false;
+        string fullPath;
+        try { fullPath = Path.GetFullPath(path); }
+        catch { return false; }
+        return fullPath.StartsWith(
+            fullDir + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
     // 回傳 (係咪本程式捷徑, 係咪寫入並回讀驗證成功, 失敗原因)。
     private static (bool Ours, bool Ok, string Note) UpdateOneShortcut(
-        string lnkPath, string exeName, string? iconFile,
+        string lnkPath, string exePath, string? iconFile,
         bool forceReextract = false)
     {
         for (int attempt = 0; attempt < 2; attempt++)
@@ -740,20 +799,21 @@ public static class ShortcutIcon
                 var target = new StringBuilder(1024);
                 link.GetPath(target, target.Capacity, IntPtr.Zero, 0);
                 string targetPath = target.ToString();
-                // 只改指向本程式嘅捷徑：目標檔名相同、喺 Velopack
-                // 安裝資料夾、或者捷徑名啱而目標指住安裝資料夾/
-                // 目標讀唔到（stub 更新後路徑變咗嗰種）。
+                // 只改指向本程式安裝目錄嘅捷徑：舊判定太闊——
+                // 任何同 exe 名嘅程式、路徑任何位置有
+                // MusicPlayerNative 字樣都當自己，改埋人哋捷徑
+                // 圖示。而家目標要喺安裝根目錄（Velopack stub）
+                // 或目前 exe 資料夾之內；捷徑名啱而目標讀唔到
+                // （stub 更新後路徑變咗嗰種）先保留救援。
                 bool nameMatch = Path.GetFileName(lnkPath).Contains(
                     "Music Player Native",
                     StringComparison.OrdinalIgnoreCase);
-                bool ours = exeName.Length > 0
-                    && string.Equals(Path.GetFileName(targetPath), exeName,
-                        StringComparison.OrdinalIgnoreCase);
-                ours |= targetPath.Contains(@"\MusicPlayerNative\",
-                    StringComparison.OrdinalIgnoreCase);
-                ours |= nameMatch && (targetPath.Length == 0
-                    || targetPath.Contains("MusicPlayerNative",
-                        StringComparison.OrdinalIgnoreCase));
+                string exeDir = Path.GetDirectoryName(exePath) ?? "";
+                string installRoot =
+                    Path.GetDirectoryName(exeDir) ?? "";
+                bool ours = IsUnderDir(targetPath, exeDir)
+                    || IsUnderDir(targetPath, installRoot);
+                ours |= nameMatch && targetPath.Length == 0;
                 if (!ours) return (false, false, "");
                 // 清除自訂圖標：指返目標 exe（而家 exe 有靚 default
                 // icon），只還原之前俾我哋改過嘅，用戶手改唔洗走。
@@ -1001,6 +1061,11 @@ public static class ShortcutIcon
             string target = File.Exists(stub) ? stub : exePath;
             string lnk = Path.Combine(desktop,
                 "Music Player Native.lnk");
+            // 同名捷徑已存在但唔係本程式嘅（上面掃描冇認到）：
+            // 唔好覆寫人哋嘅捷徑，寧願唔補建並如實記錄。
+            if (File.Exists(lnk))
+                return (false,
+                    "desktop shortcut same-name foreign exists, kept");
             var linkType = Type.GetTypeFromCLSID(
                 new Guid("00021401-0000-0000-C000-000000000046"));
             if (linkType == null)

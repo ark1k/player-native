@@ -21,8 +21,8 @@ namespace MusicPlayerNative;
 //   線上快取而家都寫同一標記再加 [x-online-cache:1] 第二行，
 //   寫入/讀取共用 PlainLyricsFileName，撞名（同歌手同歌名唔同
 //   檔、清洗後撞名）改用雜湊名，唔會套錯另一首嘅詞。清除快取
-//   靠 online 標記分辨：只刪線上快取（連舊版無標記檔），編輯
-//   過／手動載入嘅歌詞唔會俾清快取刪走。
+//   靠 online 標記分辨：只刪有 online 標記嘅線上快取，
+//   無標記手放/舊版檔同編輯版都唔會俾清快取刪走。
 // - 舊版 library.db 維持只讀（原生版同舊版共存）：逐首偏移唔寫 DB，
 //   存原生版自己 %APPDATA%\Music Player Native\lyrics-offsets.tsv；
 //   原生冇記錄嗰陣 fallback 唯讀舊 DB tracks.lyrics_offset 遷移
@@ -265,6 +265,8 @@ public static class LyricsExtra
     /// </summary>
     public static void CacheOnlineLyrics(Track track, string text)
     {
+        // 線上歌詞大小上限：異常回應唔寫入快取。
+        if (text == null || text.Length > 1_000_000) return;
         // 清除過嗰首唔寫線上快取，免搜尋跑到一半清除又寫返。
         if (IsLyricsCleared(track)) return;
         try
@@ -286,9 +288,23 @@ public static class LyricsExtra
             if (dest == null) return;
             string content = SongPathMarkerPrefix + track.Path + "]\n"
                 + OnlineCacheMarker + "\n" + body + "\n";
-            string tmp = dest + ".tmp";
-            File.WriteAllText(tmp, content, new UTF8Encoding(false));
-            File.Move(tmp, dest, overwrite: true);
+            // 唯一 temp 名：同編輯儲存共用 dest+".tmp" 會互相
+            // 覆寫/搬走對方半成品。
+            string tmp = dest + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(tmp, content, new UTF8Encoding(false));
+                // 寫入期間用戶清除/編輯咗：rename 前再核對，
+                // 唔好用線上快取蓋走編輯版/清除意願。
+                if (IsLyricsCleared(track)
+                    || TryReadEditedLyrics(track) != null)
+                    return;
+                File.Move(tmp, dest, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
         }
         catch { /* 快取失敗唔阻顯示 */ }
     }
@@ -336,15 +352,38 @@ public static class LyricsExtra
 
     private static string? ExtractSongPathMarker(string text)
     {
-        var m = Regex.Match(text, @"\[x-song-path:([^\]]*)\]");
+        // 標記係成行 [x-song-path:<路徑>]：路徑入面可以有 ]
+        // （例如 [241023] 日期資料夾），舊 regex 喺第一個 ]
+        // 截斷，標記對唔返 track.Path，編輯/快取歌詞讀唔返。
+        // 以第一行行尾嘅 ] 為準剝前綴同尾括號。
+        string body = (text ?? "").TrimStart('\uFEFF');
+        int nl = body.IndexOf('\n');
+        string first = (nl >= 0 ? body[..nl] : body).TrimEnd('\r').Trim();
+        if (first.StartsWith(SongPathMarkerPrefix, StringComparison.Ordinal)
+            && first.EndsWith("]", StringComparison.Ordinal)
+            && first.Length > SongPathMarkerPrefix.Length)
+            return first[SongPathMarkerPrefix.Length..^1];
+        // 舊格式後備：標記唔喺第一行成行（舊版寫法）先用 regex。
+        var m = Regex.Match(text ?? "", @"\[x-song-path:([^\]]*)\]");
         return m.Success ? m.Groups[1].Value : null;
     }
 
     /// <summary>中央資料夾普通檔名：「歌手 - 歌名.lrc」，無歌手用「歌名.lrc」。</summary>
     public static string PlainLyricsFileName(Track track)
-        => string.IsNullOrWhiteSpace(track.Artist)
-            ? SafeFileName(track.Title) + ".lrc"
-            : SafeFileName(track.Artist) + " - " + SafeFileName(track.Title) + ".lrc";
+    {
+        string stem = string.IsNullOrWhiteSpace(track.Artist)
+            ? SafeFileName(track.Title)
+            : SafeFileName(track.Artist) + " - " + SafeFileName(track.Title);
+        // 長檔名截斷+雜湊後綴：歌手+歌名好長嗰陣編輯儲存會
+        // 因路徑太長失敗；截到安全長度，雜湊分辨唔同長名。
+        if (stem.Length > 180)
+        {
+            string hash = Convert.ToHexString(SHA256.HashData(
+                Encoding.UTF8.GetBytes(stem)))[..8].ToLowerInvariant();
+            stem = stem[..160].TrimEnd('.', ' ') + "." + hash;
+        }
+        return stem + ".lrc";
+    }
 
     private static string HashedLyricsFileName(Track track)
     {
@@ -367,8 +406,21 @@ public static class LyricsExtra
     {
         string body = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n')
             .TrimStart('\uFEFF');
-        body = Regex.Replace(body,
-            @"\[(x-song-path|x-online-cache):[^\]]*\]\n?", "");
+        // 標記行整行剝（路徑有 ] 唔截斷，見 ExtractSongPathMarker）；
+        // 唔喺行首成行嘅舊 online 標記先用 regex 剝。
+        var kept = new List<string>();
+        foreach (string line in body.Split('\n'))
+        {
+            string t = line.Trim();
+            if ((t.StartsWith(SongPathMarkerPrefix, StringComparison.Ordinal)
+                    || t.StartsWith("[x-online-cache:",
+                        StringComparison.Ordinal))
+                && t.EndsWith("]", StringComparison.Ordinal))
+                continue;
+            kept.Add(line);
+        }
+        body = Regex.Replace(string.Join("\n", kept),
+            @"\[x-online-cache:[^\]]*\]\n?", "");
         return body.Trim();
     }
 
@@ -448,7 +500,21 @@ public static class LyricsExtra
     }
 
     private static string ReadTextFile(string path)
-        => DecodeTextBytes(File.ReadAllBytes(path));
+    {
+        // 同名/中央歌詞檔大小上限 2MB：異常大檔淨讀頭段，
+        // 唔好成份入記憶體解析到卡死。
+        using var fs = File.OpenRead(path);
+        long len = Math.Min(fs.Length, MaxManualLyricsBytes);
+        byte[] bytes = new byte[len];
+        int read = 0;
+        while (read < bytes.Length)
+        {
+            int n = fs.Read(bytes, read, bytes.Length - read);
+            if (n <= 0) break;
+            read += n;
+        }
+        return DecodeTextBytes(bytes[..read]);
+    }
 
     /// <summary>讀同名 .lrc/.txt（舊編碼解碼同中央檔一致）。</summary>
     public static string ReadSidecarLyricsFile(string path)
@@ -496,15 +562,17 @@ public static class LyricsExtra
     private static async Task WriteFileAtomicAsync(
         string path, string content, bool bom, CancellationToken cancellationToken)
     {
-        string tmp = path + ".tmp";
-        await File.WriteAllTextAsync(tmp, content,
-            new UTF8Encoding(bom), cancellationToken).ConfigureAwait(false);
-        File.Move(tmp, path, overwrite: true);
+        // 唯一 temp 名：編輯儲存同線上快取/匯出並發唔互相踩。
+        // 同步原子寫（唯一 temp+fsync）：歌詞檔細，唔使 async；
+        // 取消喺寫之前核對，寫入本身唔中斷免留半截。
+        cancellationToken.ThrowIfCancellationRequested();
+        AtomicFile.WriteAllText(path, content, new UTF8Encoding(bom));
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     // ---------- 快取大小／清除 ----------
-    // 「快取」指中央資料夾入面無標記嘅線上歌詞檔；有標記嘅係編輯／手動版，
-    // 分開統計、清除時保留。
+    // 「快取」淨指有 [x-online-cache:1] 標記嘅檔；編輯版同
+    // 無標記手放/舊版檔分開統計、清除時保留。
 
     public sealed record LyricsCacheStats(
         int OnlineFileCount, long OnlineBytes,
@@ -531,14 +599,15 @@ public static class LyricsExtra
             {
                 long len;
                 try { len = new FileInfo(path).Length; } catch { continue; }
-                if (TryExtractMarkerFromFile(path) != null
-                    && !IsOnlineCacheFile(path))
+                // 淨係有 [x-online-cache:1] 標記先算線上快取；
+                // 無標記係手放/舊版手動檔，唔可以當快取清走。
+                if (IsOnlineCacheFile(path))
                 {
-                    editedCount++; editedBytes += len;
+                    onlineCount++; onlineBytes += len;
                 }
                 else
                 {
-                    onlineCount++; onlineBytes += len;
+                    editedCount++; editedBytes += len;
                 }
             }
         }
@@ -548,7 +617,7 @@ public static class LyricsExtra
     }
 
     /// <summary>
-    /// 清除全部線上歌詞快取（無標記檔案）；編輯／手動載入版保留。
+    /// 清除全部線上歌詞快取（淨刪 online 標記檔）；編輯／手動／無標記舊檔保留。
     /// 同時清走下一首預載槽，免清完仲用返舊預載。
     /// </summary>
     public static LyricsClearResult ClearOnlineLyricsCache()
@@ -562,8 +631,9 @@ public static class LyricsExtra
                 foreach (string path in Directory.EnumerateFiles(
                              CentralLyricsDir, "*.lrc").ToList())
                 {
-                    if (TryExtractMarkerFromFile(path) != null
-                        && !IsOnlineCacheFile(path)) continue;
+                    // 只刪 online-cache 標記檔：無標記手放/舊版
+                    // 中央 .lrc 保留，唔好清快取順手刪走人哋嘅詞。
+                    if (!IsOnlineCacheFile(path)) continue;
                     try
                     {
                         long len = new FileInfo(path).Length;
@@ -597,9 +667,16 @@ public static class LyricsExtra
             {
                 if (!File.Exists(path)) continue;
                 string? marker = TryExtractMarkerFromFile(path);
-                bool isEdited = marker != null && !IsOnlineCacheFile(path);
-                if (isEdited && marker != track.Path) continue; // 人哋首歌
-                if (isEdited && !includeEdited) continue;
+                bool isOnlineCache = IsOnlineCacheFile(path);
+                bool isEdited = marker != null && !isOnlineCache;
+                // 無標記手放/舊版檔永遠唔刪（認唔到主人）；
+                // online 標記檔先刪，編輯版要 includeEdited
+                // 而且標記係自己先刪。
+                if (!isOnlineCache
+                    && !(includeEdited && isEdited && marker == track.Path))
+                    continue;
+                if (isOnlineCache && marker != null
+                    && marker != track.Path) continue; // 人哋首歌快取
                 long len = new FileInfo(path).Length;
                 File.Delete(path);
                 deleted++; freed += len;
@@ -1096,6 +1173,7 @@ public partial class MainWindow
         var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _lyricsPreloadCts = cts;
         int generation = ++_lyricsPreloadGeneration;
+        string? pendingCache = null;
         try
         {
             string? text = await Task.Run(
@@ -1104,21 +1182,26 @@ public partial class MainWindow
             if (string.IsNullOrWhiteSpace(text)
                 && AppSettings.Get("onlineLyrics") != "0")
             {
-                var (online, onlineSource, _) = await OnlineLyrics
+                var (online, onlineSource, _, cacheable) = await OnlineLyrics
                     .SearchWithDiagnosticsAsync(next, cts.Token)
                     .ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(online))
                 {
                     text = online;
                     source = onlineSource;
-                    if (AppSettings.Get("lyricsCache") != "0")
-                        _ = Task.Run(() => CacheOnlineLyrics(next, online));
+                    // 快取等世代驗證通過先寫（下面），過期預載
+                    // 唔好寫快取遮住用戶之後嘅編輯/清除。
+                    pendingCache = cacheable
+                        && AppSettings.Get("lyricsCache") != "0"
+                        ? online : null;
                 }
             }
             // 期間已切去第二首／再預載過：過期結果唔入槽，免覆蓋新預載。
             if (generation != _lyricsPreloadGeneration
                 || cts.IsCancellationRequested)
                 return;
+            if (pendingCache != null)
+                _ = Task.Run(() => CacheOnlineLyrics(next, pendingCache));
             if (!string.IsNullOrWhiteSpace(text))
                 LyricsExtra.SetPreloadedLyrics(next, text, source);
             else

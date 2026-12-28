@@ -26,7 +26,45 @@ public partial class MainWindow
     private List<LyricLine> _xpLyricLines = new();
     private int _xpLyricGen;
     private readonly Dictionary<string, Color?> _coverAccentCache = new();
+    private readonly HashSet<string> _coverAccentInFlight = new();
     private int _playerAccentGen;
+
+    // 主色快取鍵：歌曲路徑+封面物件身份+深淺背景。舊版淨用
+    // 路徑：換釘選封面/切主題深淺都用返舊色，仲無上限增長。
+    private static string AccentCacheKey(
+        Track track, System.Windows.Media.Imaging.BitmapSource cover,
+        bool dark)
+        => track.Path + "|" + System.Runtime.CompilerServices
+               .RuntimeHelpers.GetHashCode(cover)
+           + "|" + cover.PixelWidth + "x" + cover.PixelHeight
+           + "|" + (dark ? "dark" : "light");
+
+    private bool TryGetAccent(string key, out Color? accent)
+        => _coverAccentCache.TryGetValue(key, out accent);
+
+    private void StoreAccent(string key, Color? accent)
+    {
+        _coverAccentInFlight.Remove(key);
+        _coverAccentCache.Remove(key);
+        _coverAccentCache[key] = accent;
+        while (_coverAccentCache.Count > 128)
+            _coverAccentCache.Remove(_coverAccentCache.Keys.First());
+    }
+
+    // single-flight：同一封面同時幾個請求淨計一次
+    private bool BeginAccentCompute(string key)
+        => _coverAccentInFlight.Add(key);
+
+    internal void InvalidateAccentCacheFor(Track track)
+    {
+        string prefix = track.Path + "|";
+        foreach (string key in _coverAccentCache.Keys
+                     .Where(k => k.StartsWith(prefix,
+                         StringComparison.Ordinal)).ToList())
+            _coverAccentCache.Remove(key);
+        _coverAccentInFlight.RemoveWhere(k => k.StartsWith(prefix,
+            StringComparison.Ordinal));
+    }
     private ControlTemplate? _modernPlayTemplate;
 
     private static Color C(string hex)
@@ -83,6 +121,7 @@ public partial class MainWindow
     // ApplyUiVersion 尾叫：切入 ui_V2 砌返 XP 樣，切返 ui_V1 還原。
     private void ApplyXpUi()
     {
+        SyncXpSearchBox(); // 切入 XP 搜尋框跟返主框
         bool xp = _uiVersion == 2;
         XpChromeRow.Height = new GridLength(xp ? 64 : 0);
         XpChromeBar.Visibility = xp ? Visibility.Visible : Visibility.Collapsed;
@@ -277,6 +316,9 @@ public partial class MainWindow
             b.Width = b == SidebarToggleButton ? 30 : 46;
             b.Height = b == SidebarToggleButton ? 30 : double.NaN;
             b.Margin = new Thickness(0);
+            // XP caption 掣置中對齊要還原，唔好返 ui_V1 仲縮喺中間
+            b.ClearValue(Button.VerticalAlignmentProperty);
+            b.ClearValue(Button.HorizontalAlignmentProperty);
             b.ClearValue(Button.BackgroundProperty);
             b.ClearValue(Button.BorderBrushProperty);
             b.BorderThickness = new Thickness(0);
@@ -495,13 +537,36 @@ public partial class MainWindow
     private void XpNavAll_Click(object sender, RoutedEventArgs e)
     { NavAll_Click(sender, e); if (_uiVersion == 2) SetXpTab(false, "library"); }
 
+    private bool _syncingSearchBoxes;
+
+    // 主搜尋框 -> XP 搜尋框：導覽/清除搜尋改咗主框，XP 嗰邊
+    // 要跟返，唔好兩邊唔同字。守衛免互相觸發循環。
+    internal void SyncXpSearchBox()
+    {
+        if (_syncingSearchBoxes) return;
+        if (XpSearchBox.Text == SearchBox.Text) return;
+        _syncingSearchBoxes = true;
+        try
+        {
+            XpSearchBox.Text = SearchBox.Text;
+            XpSearchHint.Visibility = string.IsNullOrEmpty(XpSearchBox.Text)
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally { _syncingSearchBoxes = false; }
+    }
+
     // 頂欄搜尋：同步去主搜尋框（即時篩選），Enter 切去音樂庫睇結果
     private void XpSearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         XpSearchHint.Visibility = string.IsNullOrEmpty(XpSearchBox.Text)
             ? Visibility.Visible : Visibility.Collapsed;
+        if (_syncingSearchBoxes) return;
         if (SearchBox.Text != XpSearchBox.Text)
-            SearchBox.Text = XpSearchBox.Text;
+        {
+            _syncingSearchBoxes = true;
+            try { SearchBox.Text = XpSearchBox.Text; }
+            finally { _syncingSearchBoxes = false; }
+        }
     }
 
     private void XpSearchBox_KeyDown(object sender, KeyEventArgs e)
@@ -544,9 +609,27 @@ public partial class MainWindow
         XpNowLyricText.Text = CurrentXpLyricLine();
     }
 
+    // 主面板歌詞載入/編輯/清除後，XP 自己嗰份 cache 要失效，
+    // 唔係面板收起嗰陣 XP 歌詞條繼續顯示舊詞/已清除歌詞。
+    private void InvalidateXpLyricCache()
+    {
+        _xpLyricGen++;
+        _xpLyricTrackPath = null;
+        _xpLyricLines = new List<LyricLine>();
+    }
+
     private string CurrentXpLyricLine()
     {
         if (_current == null) return "";
+        // 用戶清除過呢首歌詞：XP 條唔可以經 fallback cache
+        // 繼續顯示（主面板已顯示找不到，XP 之前冇呢個檢查）。
+        if (LyricsExtra.IsLyricsCleared(_current))
+        {
+            if (_xpLyricTrackPath == _current.Path
+                || _xpLyricLines.Count > 0)
+                InvalidateXpLyricCache();
+            return "";
+        }
         // 主歌詞面板已載入目前歌：用佢嘅亮起行（連線上歌詞）。
         // 要核對清單屬於目前歌：切歌載入期間 _lyricLines 仲係
         // 上一首，淨睇 pending 會顯示上一首行。
@@ -566,7 +649,8 @@ public partial class MainWindow
             _ = System.Threading.Tasks.Task.Run(() => ReadLyricsText(track))
                 .ContinueWith(t =>
                 {
-                    if (gen != _xpLyricGen || _current?.Path != track.Path)
+                    if (gen != _xpLyricGen || _current?.Path != track.Path
+                        || LyricsExtra.IsLyricsCleared(track))
                         return;
                     _xpLyricLines = ParseLyrics(
                         t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion
@@ -657,21 +741,23 @@ public partial class MainWindow
             ApplyPlayerAccent(baseAccent);
             return;
         }
-        string key = _current!.Path;
-        if (_coverAccentCache.TryGetValue(key, out Color? cached))
+        bool dark = _uiVersion == 2 || Appearance.IsDarkTheme(_theme);
+        string key = AccentCacheKey(_current!, cover, dark);
+        string trackPath = _current!.Path;
+        if (TryGetAccent(key, out Color? cached))
         {
             ApplyPlayerAccent(cached ?? baseAccent);
             return;
         }
-        bool dark = _uiVersion == 2 || Appearance.IsDarkTheme(_theme);
+        if (!BeginAccentCompute(key)) return; // 已有人計緊
         _ = System.Threading.Tasks.Task.Run(() =>
         {
             Color? accent = Appearance.ExtractAccentColor(cover, dark);
             Dispatcher.BeginInvoke(() =>
             {
-                _coverAccentCache[key] = accent;
+                StoreAccent(key, accent);
                 if (gen == _playerAccentGen && _fullscreen
-                    && CoverAccentEnabled && _current?.Path == key)
+                    && CoverAccentEnabled && _current?.Path == trackPath)
                     ApplyPlayerAccent(accent ?? baseAccent);
             });
         });

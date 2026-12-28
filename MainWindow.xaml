@@ -182,7 +182,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.43" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.44" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -571,7 +571,7 @@
                                     </Grid>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1">
-                                    <StackPanel Background="Transparent" Cursor="Hand"
+                                    <StackPanel Background="Transparent" Cursor="Hand" Tag="albumHeader"
                                                     MouseLeftButtonDown="AlbumHeader_MouseLeftButtonDown">
                                         <TextBlock Text="{Binding Album}" FontSize="19" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
@@ -1088,6 +1088,7 @@
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                          VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page"
+                         PreviewMouseLeftButtonDown="QueueList_PreviewMouseLeftButtonDown"
                          MouseLeftButtonUp="QueueList_MouseLeftButtonUp">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
@@ -1242,7 +1243,7 @@
                         </Button>
                         <Button x:Name="NextButton" Width="32" Height="32" Click="NextButton_Click" ToolTip="下一首"><Path Data="M5 4l10 8-10 8Z M16.6 5H19v14h-2.4Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Width="20" Height="20" Stretch="Uniform"/></Button>
                         <Button x:Name="RepeatButton" Width="32" Height="32"
-                                Click="RepeatButton_Click" ToolTip="循環：關"><Grid><Path Data="M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="20" Height="20" Stretch="Uniform"/><TextBlock x:Name="RepeatOneBadge" Text="1" FontSize="10" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}"/></Grid></Button>
+                                Click="RepeatButton_Click" ToolTip="循環：關"><Grid><Path Data="M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="20" Height="20" Stretch="Uniform"/><TextBlock x:Name="RepeatOneBadge" Text="1" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" Margin="0,-1,0,0" Visibility="Collapsed" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/></Grid></Button>
                     </StackPanel>
                     <Grid Margin="0,2,0,0">
                         <Grid.ColumnDefinitions>
@@ -1520,7 +1521,8 @@
                                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                                  VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5"
                                  VirtualizingPanel.CacheLengthUnit="Page"
-                                 MouseLeftButtonUp="QueueList_MouseLeftButtonUp">
+                                 PreviewMouseLeftButtonDown="QueueList_PreviewMouseLeftButtonDown"
+                         MouseLeftButtonUp="QueueList_MouseLeftButtonUp">
                             <ListBox.ItemContainerStyle>
                                 <Style TargetType="ListBoxItem">
                                     <Setter Property="Padding" Value="10,0"/>

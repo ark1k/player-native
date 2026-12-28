@@ -37,6 +37,38 @@ public partial class MainWindow
         _albumShifted = new();
     private readonly Dictionary<AlbumBlock, double> _albumDragHeights = new();
     private bool _albumDragHooksAttached;
+    // 拖動開始快取索引：IntendedAlbumShift 之前逐次 IndexOf
+    // 全清單，逐幀 O(專輯^2)。rest 索引同原索引一齊快取。
+    private Dictionary<AlbumBlock, int> _albumDragIndex = new();
+    private Dictionary<AlbumBlock, int> _albumDragRestIndex = new();
+    private bool _albumDragDirty;
+
+    // 已實現容器（視覺樹入面嗰啲 ListBoxItem）：拖動逐幀
+    // 淨處理呢啲，唔掃成個 _albumDragRest 逐個 ContainerFromItem。
+    private List<(AlbumBlock Block, ListBoxItem Item, int RestIndex)>
+        RealizedAlbumItems()
+    {
+        var result = new List<(AlbumBlock, ListBoxItem, int)>();
+        var stack = new Stack<DependencyObject>();
+        stack.Push(AlbumList);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (node is ListBoxItem item
+                && item.DataContext is AlbumBlock block
+                && item.IsLoaded
+                && _albumDragRestIndex.TryGetValue(block, out int ri))
+            {
+                result.Add((block, item, ri));
+                continue; // 唔使再落去區塊入面嘅曲目行
+            }
+            int count = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < count; i++)
+                stack.Push(VisualTreeHelper.GetChild(node, i));
+        }
+        result.Sort((a, b) => a.RestIndex.CompareTo(b.RestIndex));
+        return result;
+    }
 
     private static AlbumBlock? FindAlbumBlock(DependencyObject? src)
     {
@@ -81,8 +113,10 @@ public partial class MainWindow
             }
             BeginAlbumDrag(pos);
         }
+        // move/timer 合併：移動淨記位置，16ms timer 統一更新
+        // 落點同讓位，唔好每個 mouse move 都重計一幀。
         _albumDragPos = pos;
-        ApplyAlbumDragShifts(animate: UpdateAlbumDragTarget(pos));
+        _albumDragDirty = true;
     }
 
     private void AlbumList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -113,7 +147,8 @@ public partial class MainWindow
 
     private double IntendedAlbumShift(int restIndex)
     {
-        int original = _albumBlocks.IndexOf(_albumDragRest[restIndex]);
+        int original = _albumDragIndex.TryGetValue(
+            _albumDragRest[restIndex], out int oi) ? oi : restIndex;
         double shift = 0;
         if (original > _albumDragFrom) shift -= _albumDragH;
         if (restIndex >= _albumDragInsert) shift += _albumDragH;
@@ -138,6 +173,13 @@ public partial class MainWindow
         _albumDragging = true;
         _albumDragFrom = _albumBlocks.IndexOf(block);
         _albumDragRest = _albumBlocks.Where(b => b != block).ToList();
+        _albumDragIndex = new Dictionary<AlbumBlock, int>();
+        for (int i = 0; i < _albumBlocks.Count; i++)
+            _albumDragIndex[_albumBlocks[i]] = i;
+        _albumDragRestIndex = new Dictionary<AlbumBlock, int>();
+        for (int i = 0; i < _albumDragRest.Count; i++)
+            _albumDragRestIndex[_albumDragRest[i]] = i;
+        _albumDragDirty = true;
         _albumDragInsert = Math.Clamp(_albumDragFrom, 0, _albumDragRest.Count);
         _albumDragH = AlbumBlockHeight(block);
         _albumDragPos = pos;
@@ -211,14 +253,10 @@ public partial class MainWindow
         if (!double.IsNaN(gapTop) && pos.Y >= gapTop
             && pos.Y <= gapTop + _albumDragH)
             return false;
-        var gen = AlbumList.ItemContainerGenerator;
         int firstRealized = int.MaxValue, lastRealized = -1;
         int insert = -1;
-        for (int i = 0; i < _albumDragRest.Count; i++)
+        foreach (var (block, item, i) in RealizedAlbumItems())
         {
-            if (gen.ContainerFromItem(_albumDragRest[i]) is not ListBoxItem item
-                || item.DataContext != _albumDragRest[i] || !item.IsLoaded)
-                continue;
             firstRealized = Math.Min(firstRealized, i);
             lastRealized = i;
             if (insert >= 0) continue;
@@ -229,7 +267,7 @@ public partial class MainWindow
             // 拉一路捲，翻嗰下成張專輯突然讓位跳上去。封頂後
             // 指標過咗標題區下少少就翻，落點跟手唔突然。
             if (pos.Y < visualTop
-                + Math.Min(AlbumBlockHeight(_albumDragRest[i]), 120) / 2)
+                + Math.Min(AlbumBlockHeight(block), 120) / 2)
                 insert = i;
         }
         if (lastRealized < 0) return false;
@@ -268,11 +306,10 @@ public partial class MainWindow
                     + AlbumBlockHeight(last);
         }
         // 目標未實現：由最近已實現區塊加校準估高推算（後備）
-        for (int i = Math.Min(_albumDragInsert, _albumDragRest.Count - 1);
-             i >= 0; i--)
+        foreach (var (_, near, i) in RealizedAlbumItems()
+                     .Where(x => x.RestIndex <= _albumDragInsert)
+                     .OrderByDescending(x => x.RestIndex))
         {
-            if (gen.ContainerFromItem(_albumDragRest[i]) is ListBoxItem near
-                && near.DataContext == _albumDragRest[i] && near.IsLoaded)
             {
                 double y = AlbumLayoutTop(near, AlbumList)
                     + IntendedAlbumShift(i);
@@ -294,12 +331,8 @@ public partial class MainWindow
     private void ApplyAlbumDragShifts(bool animate)
     {
         var gen = AlbumList.ItemContainerGenerator;
-        for (int i = 0; i < _albumDragRest.Count; i++)
+        foreach (var (block, item, i) in RealizedAlbumItems())
         {
-            var block = _albumDragRest[i];
-            if (gen.ContainerFromItem(block) is not ListBoxItem item
-                || item.DataContext != block || !item.IsLoaded)
-                continue;
             item.Opacity = 1; // 回收容器唔好殘留被拖區塊嘅隱形
             double shift = IntendedAlbumShift(i);
             bool continuing = _albumShifted.TryGetValue(item, out var cur)
@@ -386,9 +419,14 @@ public partial class MainWindow
                     0, sv.ScrollableHeight));
             }
         }
-        // 每幀更新：捲動後容器回收/新實現係非同步，淨靠滑鼠移動
-        // 會留低未讓位/殘留讓位嘅區塊重疊亂跳。
-        ApplyAlbumDragShifts(animate: UpdateAlbumDragTarget(_albumDragPos));
+        // move/timer 合併：有移動或者邊緣捲動先重計落點/讓位；
+        // 捲動後容器回收/新實現靠 scrolled 嗰幀再套，唔留殘留。
+        if (_albumDragDirty || scrolled)
+        {
+            _albumDragDirty = false;
+            ApplyAlbumDragShifts(
+                animate: UpdateAlbumDragTarget(_albumDragPos));
+        }
         double lineTarget = AlbumGapTopY();
         if (double.IsNaN(lineTarget)) lineTarget = _albumLineShown;
         // 捲動時插入線跟內容一齊郁，唔好平滑追趕造成偏移
@@ -467,37 +505,36 @@ public partial class MainWindow
         TrackList.ItemsSource = _visible;
         for (int i = 0; i < _visible.Count; i++)
             _visible[i].IndexText = (i + 1).ToString();
-        ReorderAllToMatchVisible();
-        _sortBaseline = new List<Track>(_all);
+        bool listView = _navKind is "playlist" or "liked";
+        if (!listView)
+        {
+            ReorderAllToMatchVisible();
+            _sortBaseline = new List<Track>(_all);
+            SaveCustomOrder();
+        }
         if (_navKind == "playlist")
         {
-            var pl = _playlists.FirstOrDefault(p => p.Name == _navTitle);
+            var pl = CurrentPlaylist();
             if (pl.Id != null)
             {
-                var visiblePaths = _visible.Select(t => t.Path).ToList();
-                var restPaths = pl.Paths
-                    .Where(p => !visiblePaths.Contains(
-                        p, StringComparer.OrdinalIgnoreCase)).ToList();
+                var merged = MergeVisibleOrder(pl.Paths,
+                    _visible.Select(t => t.Path).ToList());
                 pl.Paths.Clear();
-                pl.Paths.AddRange(visiblePaths);
-                pl.Paths.AddRange(restPaths);
+                pl.Paths.AddRange(merged);
                 _navOrder = new List<string>(pl.Paths);
                 SaveNativePlaylists();
             }
         }
         else if (_navKind == "liked")
         {
-            // 保留非可見讚好（不在庫/未顯示嘅路徑）：舊版淨存
-            // 可見嗰批，拖一次專輯就消失晒其餘讚好。
-            var visiblePaths = _visible.Select(t => t.Path).ToList();
-            var restPaths = _likedOrder
-                .Where(p => !visiblePaths.Contains(
-                    p, StringComparer.OrdinalIgnoreCase)).ToList();
-            _likedOrder = visiblePaths.Concat(restPaths).ToList();
+            // 保留非可見讚好（不在庫/未顯示嘅路徑）原相對位置：
+            // 舊版淨存可見嗰批，拖一次專輯就消失晒其餘讚好。
+            _likedOrder = MergeVisibleOrder(_likedOrder,
+                _visible.Select(t => t.Path).ToList());
+            _navOrder = new List<string>(_likedOrder);
             SaveLikedFiles();
         }
         _queue = new List<Track>(_visible);
-        SaveCustomOrder();
         SaveNativeLibrary();
         RefreshMainView();
         StatusText.Text = $"已移動專輯：{block.Album}（{block.Tracks.Count} 首）";

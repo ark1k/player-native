@@ -16,6 +16,7 @@ public partial class MainWindow
     private Task<string[]>? _deviceNamesTask;
     private DateTime _deviceNamesAt = DateTime.MinValue;
     private volatile int _deviceCountCache = -1;
+    private DateTime _deviceCountAt = DateTime.MinValue;
     private bool _settingsPrewarmed;
     private TextBlock? _lyricsCacheSizeText;
     private static string? _lyricsCacheSizeCache;
@@ -24,7 +25,46 @@ public partial class MainWindow
     private int CachedDeviceCount()
     {
         int cached = _deviceCountCache;
-        return cached >= 0 ? cached : WaveOut.DeviceCount;
+        if (cached < 0) return WaveOut.DeviceCount;
+        // 30 秒 TTL：插拔裝置後數目要跟到。過期唔喺 UI 線程同步
+        // 列舉（會卡），背景重列舉更新，今次先用舊值夾裝置編號；
+        // 真係夾錯 Init 失敗嗰邊會退回預設裝置重試一次。
+        if (DateTime.UtcNow - _deviceCountAt >= TimeSpan.FromSeconds(30))
+            _ = OutputDeviceNamesAsync();
+        return cached;
+    }
+
+    // Init 失敗（裝置拔走/編號失效）：即刻令快取失效，下次重列舉。
+    private void InvalidateDeviceCountCache()
+    {
+        _deviceCountCache = -1;
+        _deviceCountAt = DateTime.MinValue;
+        _deviceNamesAt = DateTime.MinValue;
+    }
+
+    // 開輸出裝置：指定裝置 Init 失敗就退回系統預設（-1）重試一次，
+    // 唔好成首歌播唔到。provider 只可以 Init 一次嗰啲鏈唔受影響：
+    // 失敗嗰副 output 未開始播，換新 output 用同一條鏈再 Init。
+    private WaveOutEvent InitOutputWithFallback(int device, float volume,
+        ISampleProvider provider)
+    {
+        try
+        {
+            var output = new WaveOutEvent
+            { DesiredLatency = 200, DeviceNumber = device };
+            output.Volume = volume;
+            output.Init(provider);
+            return output;
+        }
+        catch when (device != -1)
+        {
+            InvalidateDeviceCountCache();
+            var fallback = new WaveOutEvent
+            { DesiredLatency = 200, DeviceNumber = -1 };
+            fallback.Volume = volume;
+            fallback.Init(provider);
+            return fallback;
+        }
     }
 
     private Task<string[]> OutputDeviceNamesAsync(bool force = false)
@@ -40,6 +80,7 @@ public partial class MainWindow
         {
             int count = WaveOut.DeviceCount;
             _deviceCountCache = count;
+            _deviceCountAt = DateTime.UtcNow;
             var names = new string[count];
             for (int i = 0; i < count; i++)
             {

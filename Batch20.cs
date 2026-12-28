@@ -96,11 +96,12 @@ public partial class MainWindow
         menu.Items.Add(Item("播放", ts => PlayFromVisible(ts[0])));
         menu.Items.Add(Item("新增至佇列（下一首）", ts =>
         {
-            _manualQueue.AddRange(ts);
-            StatusText.Text = ts.Count == 1
-                ? $"已加入佇列：{ts[0].Title}（共 {_manualQueue.Count} 首）"
-                : $"已加入佇列 {ts.Count} 首（共 {_manualQueue.Count} 首）";
-            RefreshQueuePanel();
+            // 開隨機直接插入固定佇列目前位置之後（舊版），
+            // 閂隨機先入手動佇列；AddToQueueNext 分流。
+            int added = AddToQueueNext(ts);
+            StatusText.Text = added == 1
+                ? $"已加入佇列：{ts[0].Title}"
+                : $"已加入佇列 {added} 首";
         }));
         // 加入播放清單開選擇面板（搜尋/新建/剔號開關，照舊版），
         // 唔再係子選單逐個名——睇唔出邊個已加、冇得移除。
@@ -137,7 +138,7 @@ public partial class MainWindow
         {
             void DoRemove()
             {
-                foreach (var t in ts) RemoveTrackFromLibrary(t);
+                RemoveTracksFromLibrary(ts);
             }
             if (ts.Count > 1)
                 ShowConfirmDialog("從音樂庫移除",

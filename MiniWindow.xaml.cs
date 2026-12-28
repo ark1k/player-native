@@ -500,6 +500,11 @@ public partial class MiniWindow : Window
     private void MiniSeek_MouseMove(object sender, MouseEventArgs e)
     {
         if (!_seekDragging) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            _seekDragging = false;
+            return;
+        }
         _seekFraction = FractionFromMouse(e);
         MiniSeekFillScale.ScaleX = _seekFraction;
     }

@@ -374,7 +374,8 @@ public partial class MainWindow
                 Remove();
                 return;
             }
-            overlay.IsHitTestVisible = false;
+            // 淡出期間保留 hit-test：舊版即刻熄，點擊穿透去
+            // 下面清單/掣，關彈窗嗰下順手撳中其他嘢。
             AnimateSpline(cardShift, TranslateTransform.YProperty,
                 cardShift.Y, 8, 180);
             Motion.AnimateDouble(overlay, OpacityProperty, null, 0, 180,
@@ -542,7 +543,13 @@ public partial class MainWindow
         foreach (string rawLine in text.Replace("\r\n", "\n").Split('\n'))
         {
             string line = rawLine.Trim();
-            if (line.Length == 0 || LyricMetaTag.IsMatch(line)) continue;
+            // x-song-path 標記成行剝：路徑有 ] 嗰陣 LyricMetaTag
+            // regex 喺第一個 ] 截斷，剩低半截路徑會入編輯行。
+            if (line.Length == 0 || LyricMetaTag.IsMatch(line)
+                || (line.StartsWith("[x-song-path:",
+                        StringComparison.OrdinalIgnoreCase)
+                    && line.EndsWith("]", StringComparison.Ordinal)))
+                continue;
             var matches = LyricTimeTag.Matches(line);
             if (matches.Count == 0)
             {

@@ -179,8 +179,11 @@ public partial class MainWindow
         discord.Children.Add(DiscordTextRow("discordClientId",
             "Discord 應用程式 Client ID（可選，留空使用內置）",
             password: true, maxLength: 24));
+        // 提示放標籤，唔好用 def 當 placeholder：舊版提示文字
+        // 變成輸入框真值，用戶一打字就連提示一齊存入設定。
         discord.Children.Add(DiscordTextRow("discordAssetKey",
-            "圖片 Asset Key（可選）", "留空用預設圖，填 none 不顯示", maxLength: 32));
+            "圖片 Asset Key（可選，留空用預設圖，填 none 不顯示）",
+            maxLength: 32));
         RefreshDiscordPreview();
     }
 

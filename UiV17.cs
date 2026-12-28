@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -135,6 +137,27 @@ public partial class MainWindow
     private static readonly Dictionary<string, BitmapImage> _albumCoverCache = new();
     private static readonly HashSet<string> _albumCoverMissing = new();
     private static readonly HashSet<string> _albumCoverLoading = new();
+    // 年份試過讀（讀唔到/冇年份都算）：冇呢個記錄嗰陣，
+    // 冇年份專輯每次容器回收都因 YearText 空而重解大封面。
+    private static readonly HashSet<string> _albumYearAttempted = new();
+
+    // 合輯拆單曲判定：同一個專輯有多位歌手，而且每一首都有
+    // 自己封面、封面又全部唔同，先逐首拆成單曲區塊（歌名做
+    // 標題、歌手/年份/1 首做副題）。有任何一首冇自己封面，
+    // 或者有兩首封面相同，都照舊成張專輯一組——唔好淨係因為
+    // 歌手唔同就拆。封面要逐首開檔核對，唔可以喺 UI 線程
+    // 同步做：先照舊分組顯示，背景掃完確認先重排拆開。
+    private readonly Dictionary<string, bool> _splitAlbumDecisions = new();
+    private readonly HashSet<string> _splitAlbumQueued = new();
+    private readonly Queue<(string Key, Track[] Tracks, int Gen)>
+        _splitAlbumQueue = new();
+    private bool _splitAlbumScanning;
+    private int _splitAlbumScanGen;
+    private int _splitAlbumDecisionVersion;
+    // 逐首自己封面簽名快取（背景線程用，lock 保護）：來源
+    // 指紋變咗先重掃，唔好每次切換清單都逐首開檔。
+    private readonly Dictionary<string, (string Stamp, string? Signature)>
+        _ownCoverSignatures = new();
 
     private void InitUiV17()
     {
@@ -391,10 +414,12 @@ public partial class MainWindow
         SetNavKind("歌手", null, "artists");
     }
 
-    private void SetNavKind(string title, List<string>? order, string kind)
+    private void SetNavKind(string title, List<string>? order, string kind,
+        string? playlistId = null)
     {
         NavBeforeChange();
         _navKind = kind;
+        _navPlaylistId = kind == "playlist" ? playlistId : null;
         SetNav(title, order);
         UpdateNavSelection();
         NavRecord();
@@ -586,51 +611,356 @@ public partial class MainWindow
         if (album) RebuildAlbumBlocks();
     }
 
+    private int _albumBlocksSignature;
+    private bool _albumBlocksSignatureValid;
+
     private void RebuildAlbumBlocks()
     {
-        var blocks = new List<AlbumBlock>();
-        var byKey = new Dictionary<string, AlbumBlock>();
+        // 可見集合+分組方式冇變就重用現有區塊，唔換
+        // ItemsSource（換親捲動位置重置、封面重載）。
+        int signature = (_artistView ? 17 : 3) * 31
+            + _splitAlbumDecisionVersion;
         foreach (var t in _visible)
+            signature = signature * 31
+                + System.Runtime.CompilerServices.RuntimeHelpers
+                    .GetHashCode(t);
+        signature = signature * 31 + _visible.Count;
+        if (_albumBlocksSignatureValid
+            && signature == _albumBlocksSignature
+            && _albumBlocks.Count > 0)
         {
-            string album = _artistView
+            if (!ReferenceEquals(AlbumList.ItemsSource, _albumBlocks))
+                AlbumList.ItemsSource = _albumBlocks;
+            return;
+        }
+        _albumBlocksSignature = signature;
+        _albumBlocksSignatureValid = true;
+        var oldByKey = new Dictionary<string, AlbumBlock>();
+        foreach (var old in _albumBlocks) oldByKey.TryAdd(old.Key, old);
+        var blocks = BuildAlbumBlocks(_visible, _artistView,
+            skipUnknownAlbum: false, assignIndex: true);
+        // 同鍵同曲目序列嘅舊區塊重用（保留大封面/年份），
+        // 淨係真係變咗嘅區塊先換新物件。
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            if (oldByKey.TryGetValue(blocks[i].Key, out var old)
+                && old.Tracks.SequenceEqual(blocks[i].Tracks))
+            {
+                old.Artist = blocks[i].Artist;
+                blocks[i] = old;
+            }
+        }
+        foreach (var b in blocks) b.CoverSize = _albumCoverSize;
+        foreach (var old in _albumBlocks)
+            if (!blocks.Contains(old)) old.CoverLarge = null;
+        // 換 ItemsSource 前記低捲動位置，換完還原，唔跳返頂
+        var albumSv = FindScrollViewer(AlbumList);
+        double scrollOffset = albumSv?.VerticalOffset ?? 0;
+        _albumBlocks = blocks;
+        AlbumList.ItemsSource = _albumBlocks;
+        if (albumSv != null && scrollOffset > 0)
+            Dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Loaded,
+                () => albumSv.ScrollToVerticalOffset(Math.Min(
+                    scrollOffset, albumSv.ScrollableHeight)));
+        // 預載頭幾個專輯大封面，捲到之前已清晰
+        foreach (var b in blocks.Take(6))
+            _ = EnsureAlbumCoverAsync(b);
+    }
+
+    // 主區/側欄共用分組：先按專輯（或歌手頁按歌手）砌原始組，
+    // 合輯判定確認拆單曲先逐首展開。拆出嚟每首一個區塊，
+    // 標題用歌名、副題用返自己歌手（年份照舊逐區塊讀），
+    // 同正常單曲區塊一模一樣；唔拆嗰啲照舊專輯名/多位歌手。
+    private List<AlbumBlock> BuildAlbumBlocks(IEnumerable<Track> source,
+        bool artistView, bool skipUnknownAlbum, bool assignIndex)
+    {
+        var rawGroups = new List<(string Key, string Album,
+            List<Track> Tracks)>();
+        var rawByKey = new Dictionary<string, int>();
+        foreach (var t in source)
+        {
+            if (skipUnknownAlbum && string.IsNullOrWhiteSpace(t.Album))
+                continue;
+            string album = artistView
                 ? (string.IsNullOrWhiteSpace(t.Artist) ? "未知歌手" : t.Artist)
                 : (string.IsNullOrWhiteSpace(t.Album) ? "未知專輯" : t.Album);
-            string artist = _artistView ? "" : t.Artist;
             // 同名專輯唔分歌手拆組（合輯唔同歌手同一張專輯）；
             // 但碟號分返開（DISC1/DISC2 兩組），鍵用 AlbumGroupKey
             // 唔好用剝碟號嘅 NormalizeAlbum（嗰個係封面共用）。
             // 未知專輯先按歌手分，免全部未知歌併成一大組。
-            string key = _artistView
+            string key = artistView
                 ? "artist\n" + album.ToLowerInvariant()
                 : string.IsNullOrWhiteSpace(t.Album)
-                    ? "unknown\n" + artist.ToLowerInvariant()
+                    ? "unknown\n" + t.Artist.ToLowerInvariant()
                     : "album\n" + AlbumGroupKey(album);
-            if (!byKey.TryGetValue(key, out var block))
+            if (!rawByKey.TryGetValue(key, out int groupIndex))
             {
-                block = new AlbumBlock
-                {
-                    Album = album,
-                    Artist = artist,
-                    Key = key,
-                };
-                byKey[key] = block;
-                blocks.Add(block);
+                groupIndex = rawGroups.Count;
+                rawByKey[key] = groupIndex;
+                rawGroups.Add((key, album, new List<Track>()));
             }
-            t.AlbumIndexText = (block.Tracks.Count + 1).ToString("00");
-            if (!_artistView && block.Tracks.Count > 0
-                && !string.Equals(block.Artist, t.Artist,
-                    StringComparison.OrdinalIgnoreCase)
-                && block.Artist != "多位歌手")
-                block.Artist = "多位歌手";
-            block.Tracks.Add(t);
+            rawGroups[groupIndex].Tracks.Add(t);
         }
-        foreach (var b in blocks) b.CoverSize = _albumCoverSize;
-        foreach (var old in _albumBlocks) old.CoverLarge = null;
-        _albumBlocks = blocks;
-        AlbumList.ItemsSource = _albumBlocks;
-        // 預載頭幾個專輯大封面，捲到之前已清晰
-        foreach (var b in blocks.Take(6))
-            _ = EnsureAlbumCoverAsync(b);
+
+        var blocks = new List<AlbumBlock>();
+        foreach (var (key, album, tracks) in rawGroups)
+        {
+            if (!artistView && ShouldSplitAlbumGroup(key, tracks))
+            {
+                foreach (var t in tracks)
+                {
+                    if (assignIndex) t.AlbumIndexText = "01";
+                    blocks.Add(new AlbumBlock
+                    {
+                        Album = string.IsNullOrWhiteSpace(t.Title)
+                            ? album : t.Title,
+                        Artist = string.IsNullOrWhiteSpace(t.Artist)
+                            ? "未知歌手" : t.Artist,
+                        Key = key + "\nsingle\n" + t.Path,
+                        Tracks = new List<Track> { t },
+                    });
+                }
+                continue;
+            }
+            string artist = artistView ? "" : tracks[0].Artist;
+            if (!artistView && tracks.Any(t => !string.Equals(
+                    tracks[0].Artist, t.Artist,
+                    StringComparison.OrdinalIgnoreCase)))
+                artist = "多位歌手";
+            if (assignIndex)
+                for (int i = 0; i < tracks.Count; i++)
+                    tracks[i].AlbumIndexText = (i + 1).ToString("00");
+            blocks.Add(new AlbumBlock
+            {
+                Album = album,
+                Artist = artist,
+                Key = key,
+                Tracks = new List<Track>(tracks),
+            });
+        }
+        return blocks;
+    }
+
+    // 拆單曲門檻：多過一首、專輯名齊、至少兩位唔同主歌手，
+    // 而且背景掃描確認每一首都有自己封面兼全部唔同。
+    // 未掃完/掃到唔合資格都照舊成組，唔預先拆。
+    private bool ShouldSplitAlbumGroup(string key,
+        IReadOnlyList<Track> tracks)
+    {
+        if (tracks.Count < 2
+            || tracks.Any(t => string.IsNullOrWhiteSpace(t.Album)))
+            return false;
+        var artists = new HashSet<string>();
+        foreach (var t in tracks)
+        {
+            string artist = NormalizeAlbumText(t.ArtistKey);
+            if (artist.Length == 0
+                || artist is "未知歌手" or "未知藝人" or "多位歌手"
+                    or "合輯" or "unknown" or "unknown artist"
+                    or "various" or "various artists")
+                continue;
+            artists.Add(artist);
+            if (artists.Count >= 2) break;
+        }
+        if (artists.Count < 2) return false;
+        string decisionKey = SplitAlbumDecisionKey(key, tracks);
+        if (_splitAlbumDecisions.TryGetValue(decisionKey, out bool split))
+            return split;
+        QueueSplitAlbumScan(decisionKey, tracks);
+        return false;
+    }
+
+    private static string SplitAlbumDecisionKey(string key,
+        IReadOnlyList<Track> tracks)
+    {
+        // 判定跟實際曲目集合+來源指紋走：清單子集、刷新換咗
+        // 封面來源、釘選唔同，都唔可以沿用舊判定。
+        var sb = new StringBuilder(key);
+        foreach (var t in tracks.OrderBy(t => t.Path,
+                     StringComparer.Ordinal))
+            sb.Append('\n').Append(t.Path)
+                .Append('\n').Append(t.SourceStamp)
+                .Append('\n').Append(t.PinnedCover)
+                .Append('\n').Append(t.CoverPath);
+        return "split\n" + Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes(sb.ToString())))[..24];
+    }
+
+    private void QueueSplitAlbumScan(string decisionKey,
+        IReadOnlyList<Track> tracks)
+    {
+        if (!_splitAlbumQueued.Add(decisionKey)) return;
+        _splitAlbumQueue.Enqueue((decisionKey, tracks.ToArray(),
+            _splitAlbumScanGen));
+        if (_splitAlbumScanning) return;
+        _splitAlbumScanning = true;
+        _ = ProcessSplitAlbumQueueAsync();
+    }
+
+    private async Task ProcessSplitAlbumQueueAsync()
+    {
+        try
+        {
+            while (_splitAlbumQueue.Count > 0)
+            {
+                var item = _splitAlbumQueue.Dequeue();
+                bool split = false;
+                try
+                {
+                    split = await Task.Run(
+                        () => AllOwnCoversDistinct(item.Tracks));
+                }
+                catch { }
+                // 釘選封面失效會清判定兼升世代：舊掃描結果唔好
+                // 寫返入嚟，亦唔好刪走新一輪排隊標記。
+                if (item.Gen != _splitAlbumScanGen) continue;
+                _splitAlbumQueued.Remove(item.Key);
+                _splitAlbumDecisions[item.Key] = split;
+                if (!split) continue;
+                _splitAlbumDecisionVersion++;
+                await WaitForSplitAlbumRebuildIdleAsync();
+                if (item.Gen != _splitAlbumScanGen) continue;
+                RebuildAlbumBlocksPreservingAnchor();
+                if (AlbumNavList.Visibility == Visibility.Visible)
+                    BuildSidebarAlbums();
+            }
+        }
+        finally
+        {
+            _splitAlbumScanning = false;
+            if (_splitAlbumQueue.Count > 0)
+            {
+                _splitAlbumScanning = true;
+                _ = ProcessSplitAlbumQueueAsync();
+            }
+        }
+    }
+
+    private async Task WaitForSplitAlbumRebuildIdleAsync()
+    {
+        // 拖緊歌/專輯或者捲緊嗰陣唔重排區塊，免拖動目標同
+        // 捲動位置俾拆分推走；停低先拆。
+        while ((_albumDragging || _trackDragging || ListScrollActive)
+               && AlbumList.Visibility == Visibility.Visible)
+            await Task.Delay(120);
+    }
+
+    private void RebuildAlbumBlocksPreservingAnchor()
+    {
+        if (AlbumList.Visibility != Visibility.Visible) return;
+        var sv = FindScrollViewer(AlbumList);
+        double offset = sv?.VerticalOffset ?? 0;
+        var (anchor, intra) = CaptureMainViewAnchor(album: true);
+        RebuildAlbumBlocks();
+        // 拆分令上面區塊變高，淨還原像素 offset 會落去第二首；
+        // 有錨點就以歌做準還原。錨點量唔到又唔喺頂嗰陣唔好
+        // 捲返頂，保留 RebuildAlbumBlocks 嘅像素還原。
+        if (anchor != null || offset <= 0)
+        {
+            _mainViewSwitchGen++;
+            RestoreMainViewAnchor(album: true, anchor, intra);
+        }
+    }
+
+    private async Task RebuildSplitAlbumViewsAsync(int gen)
+    {
+        await WaitForSplitAlbumRebuildIdleAsync();
+        if (gen != _splitAlbumScanGen) return;
+        RebuildAlbumBlocksPreservingAnchor();
+        if (AlbumNavList.Visibility == Visibility.Visible)
+            BuildSidebarAlbums();
+    }
+
+    // 釘選/清除釘選封面後，拆分判定可能即刻唔成立或者新成立：
+    // 清走判定重掃，唔好沿用舊封面嘅結論。
+    internal void ClearSplitAlbumDecisions(Track track)
+    {
+        lock (_ownCoverSignatures)
+            _ownCoverSignatures.Remove(track.Path);
+        _splitAlbumScanGen++;
+        _splitAlbumDecisionVersion++;
+        _splitAlbumDecisions.Clear();
+        _splitAlbumQueued.Clear();
+        _splitAlbumQueue.Clear();
+        _ = RebuildSplitAlbumViewsAsync(_splitAlbumScanGen);
+    }
+
+    private bool AllOwnCoversDistinct(Track[] tracks)
+    {
+        var seen = new HashSet<string>();
+        foreach (var track in tracks)
+        {
+            string? signature = OwnCoverSignature(track);
+            if (signature == null || !seen.Add(signature))
+                return false;
+        }
+        return seen.Count == tracks.Length;
+    }
+
+    // 自己封面簽名：跟顯示次序（釘選 > DB > 內嵌 > folder/
+    // 上層圖）揀第一張解到嘅圖嚟雜湊。唔計同專輯 donor 後備，
+    // 冇自己封面就回 null，成組唔拆；共用同一張圖（同一
+    // folder 圖/同一內嵌圖）簽名相同，一樣唔拆。
+    private string? OwnCoverSignature(Track track)
+    {
+        string stamp = OwnCoverSourceStamp(track);
+        lock (_ownCoverSignatures)
+        {
+            if (_ownCoverSignatures.TryGetValue(track.Path, out var hit)
+                && hit.Stamp == stamp)
+                return hit.Signature;
+        }
+        string? signature = null;
+        foreach (var (_, bytes) in CoverCandidates(track))
+        {
+            if (TryDecodeCover(bytes, 16) == null) continue;
+            signature = Convert.ToHexString(SHA256.HashData(bytes));
+            break;
+        }
+        lock (_ownCoverSignatures)
+        {
+            if (_ownCoverSignatures.Count > 5000)
+                _ownCoverSignatures.Clear();
+            _ownCoverSignatures[track.Path] = (stamp, signature);
+        }
+        return signature;
+    }
+
+    private static string OwnCoverSourceStamp(Track track)
+    {
+        static string FileStamp(string? path)
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            try
+            {
+                var file = new FileInfo(path);
+                return file.Exists
+                    ? $"{path}|{file.Length}|{file.LastWriteTimeUtc.Ticks}"
+                    : path + "|missing";
+            }
+            catch { return path; }
+        }
+        static string DirStamp(string? dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return "";
+            try
+            {
+                return Directory.GetLastWriteTimeUtc(dir).Ticks
+                    .ToString();
+            }
+            catch { return ""; }
+        }
+        string? dir = Path.GetDirectoryName(track.RealPath);
+        string? parent = dir == null
+            ? null : Directory.GetParent(dir)?.FullName;
+        return string.Join("\n",
+            track.SourceStamp ?? "",
+            FileStamp(track.PinnedCover),
+            FileStamp(track.CoverPath),
+            FileStamp(track.RealPath),
+            DirStamp(dir),
+            DirStamp(parent));
     }
 
     private void BuildSidebarAlbums()
@@ -642,30 +972,24 @@ public partial class MainWindow
             _sidebarAlbums = new List<AlbumBlock>();
             return;
         }
-        var blocks = new List<AlbumBlock>();
-        var byKey = new Dictionary<string, AlbumBlock>();
-        foreach (var t in _all)
-        {
-            if (string.IsNullOrWhiteSpace(t.Album)) continue;
-            // 側欄同主區一致：同名專輯唔分歌手拆組，碟號分返開
-            string key = "album\n" + AlbumGroupKey(t.Album);
-            if (!byKey.TryGetValue(key, out var block))
-            {
-                block = new AlbumBlock { Album = t.Album, Artist = t.Artist, Key = key };
-                byKey[key] = block;
-                blocks.Add(block);
-            }
-            if (block.Tracks.Count > 0
-                && !string.Equals(block.Artist, t.Artist,
-                    StringComparison.OrdinalIgnoreCase)
-                && block.Artist != "多位歌手")
-                block.Artist = "多位歌手";
-            block.Tracks.Add(t);
-        }
+        // 側欄同主區同一套分組（包括合輯拆單曲判定），
+        // 唔好一邊拆咗另一邊仲係成張專輯。
+        string? selectedKey =
+            (AlbumNavList.SelectedItem as AlbumBlock)?.Key;
+        var blocks = BuildAlbumBlocks(_all, artistView: false,
+            skipUnknownAlbum: true, assignIndex: false);
         _sidebarAlbums = blocks;
         _albumNavRebuilding = true;
         AlbumNavList.ItemsSource = _sidebarAlbums;
-        AlbumNavList.SelectedItem = null;
+        // 選中嗰張專輯拆成單曲（或單曲併返專輯）嗰陣，選取
+        // 跟去對應區塊，唔好突然冇咗。
+        AlbumNavList.SelectedItem = selectedKey == null
+            ? null
+            : blocks.FirstOrDefault(b => b.Key == selectedKey)
+              ?? blocks.FirstOrDefault(b => b.Key.StartsWith(
+                  selectedKey + "\nsingle\n", StringComparison.Ordinal))
+              ?? blocks.FirstOrDefault(b => selectedKey.StartsWith(
+                  b.Key + "\nsingle\n", StringComparison.Ordinal));
         _albumNavRebuilding = false;
     }
 
@@ -690,13 +1014,26 @@ public partial class MainWindow
 
     private async System.Threading.Tasks.Task EnsureAlbumCoverAsync(AlbumBlock block)
     {
-        if (block.CoverLarge != null && block.YearText.Length > 0) return;
+        int coverGen = AlbumCoverGen(block.Key);
+        bool needCover, needYear;
         lock (_albumCoverCache)
         {
-            if (_albumCoverCache.TryGetValue(block.Key, out var hit))
+            if (_albumCoverCache.TryGetValue(block.Key, out var hit)
+                && AlbumCoverGen(block.Key) == coverGen)
                 block.CoverLarge = hit;
-            if (_albumCoverMissing.Contains(block.Key)) return;
-            if (_albumCoverLoading.Contains(block.Key)) return;
+            needYear = block.YearText.Length == 0
+                && !_albumYearAttempted.Contains(block.Key);
+            needCover = block.CoverLarge == null
+                && !_albumCoverMissing.Contains(block.Key);
+            // 封面已顯示（快取命中）兼年份試過：即刻返，唔好
+            // 因冇年份每次回收重解 320px 大封面。
+            if (!needCover && !needYear) return;
+            if (_albumCoverLoading.Contains(block.Key))
+            {
+                lock (_coverGenLock)
+                    _albumCoverReloadPending[block.Key] = (block, coverGen);
+                return;
+            }
         }
         // 捲動中途唔解碼 360px 大封面（同細封面同一理由）：
         // 快取命中上面已顯示，未命中延到停低先載。
@@ -707,35 +1044,62 @@ public partial class MainWindow
         }
         lock (_albumCoverCache)
         {
-            if (!_albumCoverLoading.Add(block.Key)) return;
+            if (!_albumCoverLoading.Add(block.Key))
+            {
+                lock (_coverGenLock)
+                    _albumCoverReloadPending[block.Key] = (block, coverGen);
+                return;
+            }
         }
         try
         {
             var (bmp, year) = await System.Threading.Tasks.Task.Run(() =>
             {
                 BitmapImage? found = null;
-                foreach (var track in block.Tracks.Take(4))
+                if (needCover)
                 {
-                    foreach (var (_, bytes) in CoverCandidates(track))
+                    // 掃到搵到為止，唔淨頭 4 首就負快取成張專輯：
+                    // 有釘選/CoverPath/縮圖嘅排先，通常第一首就中。
+                    foreach (var track in block.Tracks
+                                 .OrderByDescending(t =>
+                                     !string.IsNullOrEmpty(t.PinnedCover))
+                                 .ThenByDescending(t =>
+                                     !string.IsNullOrEmpty(t.CoverPath))
+                                 .ThenByDescending(t => t.CoverThumb != null))
                     {
-                        found = TryDecodeCover(bytes, 320);
+                        foreach (var (_, bytes) in CoverCandidates(track))
+                        {
+                            found = TryDecodeCover(bytes, 320);
+                            if (found != null) break;
+                        }
                         if (found != null) break;
                     }
-                    if (found != null) break;
                 }
                 string yearText = "";
-                try
+                if (needYear)
                 {
-                    using var file = TagLib.File.Create(block.FirstTrack.RealPath);
-                    uint y = file.Tag.Year;
-                    if (y > 0) yearText = y.ToString();
+                    try
+                    {
+                        using var file = TagLib.File.Create(block.FirstTrack.RealPath);
+                        uint y = file.Tag.Year;
+                        if (y > 0) yearText = y.ToString();
+                    }
+                    catch { }
                 }
-                catch { }
                 return (found, yearText);
             });
+            // 世代過期（釘選失效後舊載入遲到）：唔寫快取/UI
+            if (AlbumCoverGen(block.Key) != coverGen) return;
             if (year.Length > 0) block.YearText = year;
             lock (_albumCoverCache)
             {
+                if (AlbumCoverGen(block.Key) != coverGen) return;
+                if (needYear)
+                {
+                    if (_albumYearAttempted.Count > 5000)
+                        _albumYearAttempted.Clear();
+                    _albumYearAttempted.Add(block.Key);
+                }
                 if (bmp != null)
                 {
                     // 上限 48 張（320px 約 0.4MB/張，合共約 19MB）；
@@ -747,17 +1111,30 @@ public partial class MainWindow
                         _albumCoverCache.Remove(
                             _albumCoverCache.Keys.First());
                 }
-                else if (_albumCoverMissing.Count < 5000)
+                else if (needCover && _albumCoverMissing.Count < 5000)
                 {
                     _albumCoverMissing.Add(block.Key);
                 }
             }
-            if (bmp != null) block.CoverLarge = bmp;
+            if (bmp != null && AlbumCoverGen(block.Key) == coverGen)
+                block.CoverLarge = bmp;
         }
         catch { }
         finally
         {
-            lock (_albumCoverLoading) _albumCoverLoading.Remove(block.Key);
+            lock (_albumCoverCache) _albumCoverLoading.Remove(block.Key);
+            (AlbumBlock Block, int Gen)? pending = null;
+            lock (_coverGenLock)
+            {
+                if (_albumCoverReloadPending.TryGetValue(block.Key,
+                        out var hit))
+                {
+                    pending = hit;
+                    _albumCoverReloadPending.Remove(block.Key);
+                }
+            }
+            if (pending is { } again)
+                _ = EnsureAlbumCoverAsync(again.Block);
         }
     }
 
@@ -765,13 +1142,8 @@ public partial class MainWindow
     {
         try
         {
-            var img = new BitmapImage();
-            img.BeginInit();
-            img.CacheOption = BitmapCacheOption.OnLoad;
-            img.DecodePixelWidth = decodeWidth;
-            img.StreamSource = new MemoryStream(bytes);
-            img.EndInit();
-            img.Freeze();
+            using var ms = new MemoryStream(bytes);
+            var img = DecodeCapped(ms, decodeWidth); // 兩維封頂
             return img.PixelWidth > 0 ? img : null;
         }
         catch { return null; }
@@ -787,7 +1159,6 @@ public partial class MainWindow
             var first = block.Tracks.FirstOrDefault(t => !t.IsMissing);
             if (first == null) return;
             _queue = new List<Track>(block.Tracks);
-            _pendingRandomNext = null;
             if (_shuffle) BuildShuffleQueue(first);
             PlayTrack(first, manualNav: true);
         }
@@ -829,6 +1200,7 @@ public partial class MainWindow
             SetSelectionAnchor(t);
         }
         SyncMultiSelectedVisual();
+        AlbumList.Focus(); // 鍵盤跟返清單，唔好打字入咗搜尋框
         // 雙擊唔即刻播：撳一下選歌、即刻再撳住想拉嗰下會俾
         // 系統當雙擊，未拉就播咗。記候選，放手冇拖先播。
         _dblClickCandidate =

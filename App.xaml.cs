@@ -319,14 +319,29 @@ public partial class App : Application
                     await server.WaitForConnectionAsync(token);
                     using var reader = new StreamReader(server, Encoding.UTF8);
                     var lines = new List<string>();
+                    // 成個連接讀取限 5 秒、每行限 4096 字、上限
+                    // 64 行：舊版 ReadLineAsync 無逾時無長度上限，
+                    // 連住唔送換行/送超長行可以吊住伺服器同塞爆
+                    // 記憶體，之後第二次啟動全部冇反應。
+                    using var readCts =
+                        CancellationTokenSource.CreateLinkedTokenSource(
+                            token);
+                    readCts.CancelAfter(TimeSpan.FromSeconds(5));
                     string? line;
-                    // 上限 64 行，防有人亂塞嘢入管道塞爆記憶體。
                     while (lines.Count < 64
-                           && (line = await reader.ReadLineAsync(token)) != null)
+                           && (line = await ReadLineCappedAsync(
+                                   reader, 4096, readCts.Token)) != null)
                         lines.Add(line);
                     if (lines.Count > 0 && lines[0] == "activate")
                     {
-                        string[] args = lines.Skip(1).ToArray();
+                        // 只接受存在嘅音訊檔（連 .cue，開碟用）：
+                        // 管道係本機任何程序都連到，唔好俾任意
+                        // 路徑/資料夾經呢度入音樂庫。
+                        string[] args = lines.Skip(1)
+                            .Where(a => File.Exists(a)
+                                && (LibraryMgmt.IsAudioPath(a)
+                                    || LibraryMgmt.IsCuePath(a)))
+                            .ToArray();
                         _ = Dispatcher.BeginInvoke(() => OnSecondInstanceActivated(args));
                     }
                 }
@@ -343,6 +358,26 @@ public partial class App : Application
                 }
             }
         }, token);
+    }
+
+    // 逐字讀一行，超過上限即斷（回 null 當連接結束，唔處理
+    // 之前讀到嘅半截行以外內容由呼叫方按 activate 判斷）。
+    private static async Task<string?> ReadLineCappedAsync(
+        StreamReader reader, int maxChars, CancellationToken token)
+    {
+        var sb = new StringBuilder();
+        char[] one = new char[1];
+        while (true)
+        {
+            int n = await reader.ReadAsync(one.AsMemory(), token);
+            if (n == 0)
+                return sb.Length > 0 ? sb.ToString() : null;
+            char c = one[0];
+            if (c == '\n')
+                return sb.ToString().TrimEnd('\r');
+            sb.Append(c);
+            if (sb.Length > maxChars) return null;
+        }
     }
 
     private void OnSecondInstanceActivated(string[] args)

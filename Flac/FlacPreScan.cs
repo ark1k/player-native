@@ -10,6 +10,7 @@ namespace MusicPlayerNative.Flac
     {
         private const int BufferSize = 50000;
         private readonly Stream _stream;
+        private readonly long _flacOffset; // fLaC 簽名位置（ID3v2 前綴之後）
         private bool _isRunning;
 
         public event EventHandler<FlacPreScanFinishedEventArgs> ScanFinished;
@@ -26,12 +27,13 @@ namespace MusicPlayerNative.Flac
             TotalSamples = totalSamples;
         }
 
-        public FlacPreScan(Stream stream)
+        public FlacPreScan(Stream stream, long flacOffset = 0)
         {
             if (stream == null) throw new ArgumentNullException("stream");
             if (!stream.CanRead) throw new ArgumentException("stream is not readable");
 
             _stream = stream;
+            _flacOffset = flacOffset;
         }
 
         public void ScanStream(FlacMetadataStreamInfo streamInfo, FlacPreScanMode mode)
@@ -104,7 +106,7 @@ namespace MusicPlayerNative.Flac
             //    stream = new BufferedStream(stream);
 
             byte[] buffer = new byte[BufferSize];
-            stream.Position = 4; //fLaC
+            stream.Position = _flacOffset + 4; //fLaC（唔可以寫死 4：ID3v2 前綴 FLAC 會掃錯位）
 
             //skip the metadata
             FlacMetadata.SkipMetadata(stream);

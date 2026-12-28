@@ -392,12 +392,19 @@ public partial class MainWindow
 
     private void DeferTrackCover(Track track)
     {
+        // 封頂：捲好耐唔好積幾千個延遲載入，停低嗰下爆發。
+        if (_deferredTrackCovers.Count >= 256
+            && !_deferredTrackCovers.Contains(track))
+            _deferredTrackCovers.Remove(_deferredTrackCovers.First());
         _deferredTrackCovers.Add(track);
         ScheduleDeferredCovers();
     }
 
     private void DeferAlbumCover(AlbumBlock block)
     {
+        if (_deferredAlbumCovers.Count >= 128
+            && !_deferredAlbumCovers.Contains(block))
+            _deferredAlbumCovers.Remove(_deferredAlbumCovers.First());
         _deferredAlbumCovers.Add(block);
         ScheduleDeferredCovers();
     }
@@ -420,8 +427,17 @@ public partial class MainWindow
                 var albums = _deferredAlbumCovers.ToList();
                 _deferredTrackCovers.Clear();
                 _deferredAlbumCovers.Clear();
-                foreach (var t in tracks) _ = EnsureCoverAsync(t);
-                foreach (var b in albums) _ = EnsureAlbumCoverAsync(b);
+                // 爆發載入前再查可見性：已捲走/篩走嘅唔載，
+                // 免停低嗰下為幾百首唔喺畫面嘅歌解碼。
+                var visibleSet = new HashSet<Track>(_visible);
+                foreach (var t in tracks)
+                    if (visibleSet.Contains(t) || t == _current)
+                        _ = EnsureCoverAsync(t);
+                var blockSet = new HashSet<AlbumBlock>(
+                    _albumBlocks.Concat(_sidebarAlbums));
+                foreach (var b in albums)
+                    if (blockSet.Contains(b))
+                        _ = EnsureAlbumCoverAsync(b);
             };
         }
         _deferredCoverTimer.Stop();
@@ -470,15 +486,19 @@ public partial class MainWindow
         if (st.Active) return;
         st.Active = true;
         st.LastOffset = cur0;
-        st.LastTickMs = Environment.TickCount64;
+        TimeSpan? lastFrame = null;
         EventHandler? handler = null;
-        handler = (_, _) =>
+        handler = (_, args) =>
         {
-            long now = Environment.TickCount64;
-            // dt 上限 33ms：幀遲到（實現新行/解碼）嗰陣唔好
-            // 一步補返成段距離，嗰下就係瞬移跳格。
-            double dt = Math.Clamp(now - st.LastTickMs, 1, 33);
-            st.LastTickMs = now;
+            // dt 用 RenderingTime（同幀同步）：TickCount64 粒度
+            // 約 15.6ms，逐幀 dt 跳動令捲動速度忽快忽慢（judder）。
+            var now = ((System.Windows.Media.RenderingEventArgs)args)
+                .RenderingTime;
+            double dt = lastFrame.HasValue
+                ? Math.Clamp((now - lastFrame.Value).TotalMilliseconds,
+                    1, 33)
+                : 16;
+            lastFrame = now;
             double cur = sv.VerticalOffset;
             double diff = st.Target - cur;
             if (Math.Abs(diff) < 1.0)

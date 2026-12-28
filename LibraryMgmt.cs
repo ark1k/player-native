@@ -207,6 +207,11 @@ public static class LibraryMgmt
         => string.Equals(Path.GetExtension(path), ".cue",
             StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsCoverImagePath(string path)
+        => Path.GetExtension(path).ToLowerInvariant()
+            is ".jpg" or ".jpeg" or ".png" or ".webp"
+            or ".bmp" or ".gif";
+
     /// <summary>虛擬分曲路徑剝走 #cue:N 後綴還原真檔案路徑。</summary>
     public static string RealPathOf(string path)
     {
@@ -433,6 +438,11 @@ public static class LibraryMgmt
         var slots = new List<LibTrack>[files.Count];
         var cache = new ConcurrentDictionary<string, CueFolderIndex>(
             StringComparer.OrdinalIgnoreCase);
+        // 指紋 folder 部分（cue+封面圖）按資料夾共用：舊版掃描
+        // 逐首重新列舉同資料夾，千首同專輯即千次列舉。
+        var folderStampCache =
+            new ConcurrentDictionary<string, string>(
+                StringComparer.OrdinalIgnoreCase);
         int done = 0;
         // 逐檔開 TagLib 係樽頸，平行讀但保留次序；唔好開太多線程
         // 同用戶部機搶碟（封面/播放同時進行緊）。
@@ -442,7 +452,8 @@ public static class LibraryMgmt
             CancellationToken = options.CancellationToken,
         }, i =>
         {
-            slots[i] = ReadAudioFile(files[i], options, cache).Tracks;
+            slots[i] = ReadAudioFile(files[i], options, cache,
+                folderStampCache).Tracks;
             int d = Interlocked.Increment(ref done);
             options.Progress?.Invoke(d, files.Count, files[i]);
         });
@@ -577,7 +588,8 @@ public static class LibraryMgmt
     // 有外置 cue 引用呢個檔但唔拆（已分好檔案等）嗰陣唔好再用內嵌
     // CUESHEET 拆，兩邊講法唔同以睇得到嘅外置檔為準，成個檔一首。
     private static ReadResult ReadAudioFile(string path, ScanOptions options,
-        ConcurrentDictionary<string, CueFolderIndex> cache)
+        ConcurrentDictionary<string, CueFolderIndex> cache,
+        ConcurrentDictionary<string, string>? folderStampCache = null)
     {
         var (baseTrack, embeddedCue, tagOk) = ReadBaseMeta(path);
         // 掃描/加入嗰陣即建立指紋（分曲經 with 複製跟住），
@@ -585,7 +597,8 @@ public static class LibraryMgmt
         if (tagOk)
             baseTrack = baseTrack with
             {
-                SourceStamp = ComputeSourceStamp(path, options),
+                SourceStamp = ComputeSourceStamp(
+                    path, options, folderStampCache),
             };
         if (!options.CueEnabled)
             return new ReadResult(new List<LibTrack> { baseTrack }, tagOk);
@@ -713,9 +726,31 @@ public static class LibraryMgmt
         return cleaned;
     }
 
+    // 標記行整行剝（路徑有 ] 唔可以喺第一個 ] 截斷，見
+    // CoversLyrics.StripSongPathMarker 同一規則）。
     private static string StripSongPathMarker(string text)
-        => Regex.Replace(text,
-            @"\[(x-song-path|x-online-cache):[^\]]*\]\r?\n?", "");
+    {
+        string body = text;
+        while (true)
+        {
+            string trimmed = body.TrimStart('\uFEFF', '\r', '\n');
+            int nl = trimmed.IndexOf('\n');
+            string first = (nl >= 0 ? trimmed[..nl] : trimmed)
+                .TrimEnd('\r').Trim();
+            if ((first.StartsWith("[x-song-path:", StringComparison.Ordinal)
+                    || first.StartsWith("[x-online-cache:",
+                        StringComparison.Ordinal))
+                && first.EndsWith("]", StringComparison.Ordinal))
+            {
+                body = nl >= 0 ? trimmed[(nl + 1)..] : "";
+                continue;
+            }
+            body = trimmed;
+            break;
+        }
+        return Regex.Replace(body,
+            @"\[x-online-cache:[^\]]*\]\r?\n?", "");
+    }
 
     // 內嵌 CUE：FLAC/Vorbis/Opus 嘅 CUESHEET 欄、ID3 TXXX 描述
     // CUESHEET、MP4 ©cue。內容要有 TRACK 先算數，免同名普通文字欄誤觸發。
@@ -788,9 +823,9 @@ public static class LibraryMgmt
     }
 
     // 文字檔讀取（.cue/.lrc/.m3u）：上限 1MB，編碼認 BOM/UTF-8，
-    // 唔係 UTF-8 就退 Latin1——GBK/Big5/Shift_JIS 要
-    // System.Text.Encoding.CodePages 套件先解到（csproj 而家冇），
-    // 嗰啲 cue 嘅 FILE/TRACK/INDEX 係 ASCII 照解析到，淨係標題會亂碼。
+    // 唔係 UTF-8 就試 GBK/Big5/Shift-JIS/EUC-JP（同歌詞解碼
+    // 一致，CodePages provider 喺 App 啟動已註冊），揀漢字假名
+    // 最合理嗰個；舊版退 Latin1，嗰啲 cue 標題/歌手全亂碼。
     private static string? ReadTextFileCapped(string path, int maxBytes = 1_048_576)
     {
         try
@@ -816,9 +851,33 @@ public static class LibraryMgmt
             return new UTF8Encoding(false, throwOnInvalidBytes: true)
                 .GetString(bytes);
         }
-        catch
+        catch (DecoderFallbackException)
         {
-            return Encoding.Latin1.GetString(bytes);
+            string? best = null;
+            long bestScore = long.MinValue;
+            foreach (int codePage in new[] { 936, 950, 932, 51932 })
+            {
+                try
+                {
+                    var enc = Encoding.GetEncoding(codePage,
+                        EncoderFallback.ExceptionFallback,
+                        DecoderFallback.ExceptionFallback);
+                    string text = enc.GetString(bytes);
+                    long cjk = text.Count(c =>
+                        c is >= '\u4E00' and <= '\u9FFF'
+                        or >= '\u3040' and <= '\u30FF');
+                    long kana = text.Count(c =>
+                        c is >= '\u3040' and <= '\u30FF');
+                    long score = cjk * 2 + kana * 3;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        best = text;
+                    }
+                }
+                catch { /* 呢個碼頁解唔到，試下一個 */ }
+            }
+            return best ?? Encoding.Latin1.GetString(bytes);
         }
     }
 
@@ -1501,7 +1560,7 @@ public static class LibraryMgmt
     // （唔跳過、唔存，免指紋永遠對唔上/永遠誤判未變）。
     private static string? ComputeSourceStamp(string realPath,
         ScanOptions options,
-        Dictionary<string, string>? cueStampCache = null)
+        ConcurrentDictionary<string, string>? folderStampCache = null)
     {
         var sb = new StringBuilder();
         sb.Append(options.CueEnabled ? '1' : '0')
@@ -1516,9 +1575,14 @@ public static class LibraryMgmt
         catch { return null; }
         string dir = Path.GetDirectoryName(
             Path.GetFullPath(realPath)) ?? "";
-        string? cueStamp = null;
-        if (cueStampCache == null
-            || !cueStampCache.TryGetValue(dir, out cueStamp))
+        // 同資料夾 .cue + 封面候選圖（同層+上一層）：folder cover
+        // 新增/改名/換圖都要令指紋變，唔係 Refresh 當未變跳過，
+        // 新封面永遠唔出現、刪走嘅 CoverPath 永遠唔清。成組
+        // 雜湊做短字串，唔好逐張圖名塞入每首歌指紋。cache 按
+        // 資料夾共用，掃描平行都安全（ConcurrentDictionary）。
+        string? folderStamp = null;
+        if (folderStampCache == null
+            || !folderStampCache.TryGetValue(dir, out folderStamp))
         {
             var csb = new StringBuilder();
             try
@@ -1533,12 +1597,32 @@ public static class LibraryMgmt
                        .Append(':').Append(cfi.Length).Append(':')
                        .Append(cfi.LastWriteTimeUtc.Ticks);
                 }
+                string? parent = Path.GetDirectoryName(dir);
+                foreach (string? folder in new[] { dir, parent })
+                {
+                    if (string.IsNullOrEmpty(folder)) continue;
+                    foreach (string img in Directory.GetFiles(folder)
+                                 .Where(IsCoverImagePath)
+                                 .OrderBy(p => p,
+                                     StringComparer.OrdinalIgnoreCase))
+                    {
+                        var ifi = new FileInfo(img);
+                        csb.Append("|img:")
+                           .Append(folder == dir ? "" : "../")
+                           .Append(Path.GetFileName(img))
+                           .Append(':').Append(ifi.Length).Append(':')
+                           .Append(ifi.LastWriteTimeUtc.Ticks);
+                    }
+                }
             }
             catch { return null; }
-            cueStamp = csb.ToString();
-            if (cueStampCache != null) cueStampCache[dir] = cueStamp;
+            folderStamp = "|f:" + Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(
+                    Encoding.UTF8.GetBytes(csb.ToString())))[..16];
+            if (folderStampCache != null)
+                folderStampCache[dir] = folderStamp;
         }
-        sb.Append(cueStamp);
+        sb.Append(folderStamp);
         foreach (string ext in new[] { ".lrc", ".txt" })
         {
             try
@@ -1589,8 +1673,9 @@ public static class LibraryMgmt
 
         var cache = new ConcurrentDictionary<string, CueFolderIndex>(
             StringComparer.OrdinalIgnoreCase);
-        var cueStampCache = new Dictionary<string, string>(
-            StringComparer.OrdinalIgnoreCase);
+        var cueStampCache =
+            new ConcurrentDictionary<string, string>(
+                StringComparer.OrdinalIgnoreCase);
         var newTracks = new List<LibTrack>(data.Tracks.Count);
         // 舊路徑鍵 -> 新路徑清單（俾播放清單/讚好重映射）。
         var remap = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -1620,10 +1705,18 @@ public static class LibraryMgmt
             if (stamp != null
                 && group.All(t => t.SourceStamp == stamp))
             {
-                // 來源全部未變：保留舊記錄，唔開 TagLib。
+                // 來源全部未變：保留舊記錄，唔開 TagLib。但
+                // CoverPath 指向嘅檔可能喺資料夾外俾人刪走，
+                // 指紋睇唔到——存在先保留，唔好留死路徑。
                 foreach (var old in group)
                 {
-                    newTracks.Add(old with { IsMissing = false });
+                    newTracks.Add(old with
+                    {
+                        IsMissing = false,
+                        CoverPath = !string.IsNullOrEmpty(old.CoverPath)
+                            && File.Exists(old.CoverPath)
+                            ? old.CoverPath : null,
+                    });
                     remap[NormalizePathKey(old.Path)] =
                         new List<string> { old.Path };
                 }
@@ -1636,7 +1729,8 @@ public static class LibraryMgmt
                 && !group.Any(t => t.IsCueTrack)
                 ? options with { CueEnabled = false }
                 : options;
-            var read = ReadAudioFile(realPath, groupOptions, cache);
+            var read = ReadAudioFile(
+                realPath, groupOptions, cache, cueStampCache);
             if (!read.TagReadOk)
             {
                 // 檔案喺度但標籤讀唔到：保留舊資料，淨係清走 missing。
@@ -1649,6 +1743,11 @@ public static class LibraryMgmt
             }
 
             var fresh = read.Tracks;
+            // 同名 sidecar 存在嗰陣 fresh LyricsText 就係 sidecar
+            // 最新內容，要跟；冇 sidecar 先保留舊已存歌詞。
+            bool sidecarExists =
+                File.Exists(Path.ChangeExtension(realPath, ".lrc"))
+                || File.Exists(Path.ChangeExtension(realPath, ".txt"));
             var oldByKey = group.ToDictionary(
                 t => NormalizePathKey(t.Path), StringComparer.Ordinal);
             DateTimeOffset earliestAdded = group.Min(t => t.AddedAt);
@@ -1664,10 +1763,23 @@ public static class LibraryMgmt
                 {
                     AddedAt = oldExact?.AddedAt ?? earliestAdded,
                     PinnedCover = oldExact?.PinnedCover ?? groupPinned,
-                    CoverPath = oldExact?.CoverPath ?? f.CoverPath,
-                    // 已存歌詞（編輯/快取）唔俾重掃沖走；新分曲冇舊
-                    // 記錄就用掃描嗰份（分曲掃描嗰份係 null）。
-                    LyricsText = oldExact?.LyricsText ?? f.LyricsText,
+                    // CoverPath 刪走咗就清，唔好永遠指住死路徑；
+                    // 舊嘅仲喺度先保留，唔喺度用掃描新搵到嘅。
+                    CoverPath = !string.IsNullOrEmpty(oldExact?.CoverPath)
+                            && File.Exists(oldExact.CoverPath)
+                        ? oldExact.CoverPath
+                        : !string.IsNullOrEmpty(f.CoverPath)
+                            && File.Exists(f.CoverPath)
+                            ? f.CoverPath : null,
+                    // sidecar 改咗要跟新內容（舊版永遠保留舊
+                    // LyricsText，改 sidecar 刷新都唔更新）；編輯版
+                    // 歌詞喺中央資料夾、讀取優先，唔受呢度影響。
+                    // 冇 sidecar 而 fresh 又冇（內嵌刪走）先保留
+                    // 舊已存（可能係線上快取）。
+                    LyricsText = !f.IsCueTrack
+                            && (sidecarExists || f.LyricsText != null)
+                        ? f.LyricsText
+                        : oldExact?.LyricsText ?? f.LyricsText,
                     LyricsOffset = oldExact?.LyricsOffset,
                     SourceStamp = stamp,
                     IsMissing = false,
@@ -2017,9 +2129,8 @@ public static class LibraryMgmt
     private static void WriteExportFile(string filePath, string content,
         bool bom)
     {
-        string? dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(filePath, content, new UTF8Encoding(bom));
+        AtomicFile.WriteAllText(filePath, content,
+            new UTF8Encoding(bom));
     }
 
     private static object ExportEntry(LibraryData data, string path)

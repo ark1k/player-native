@@ -131,6 +131,7 @@ namespace MusicPlayerNative.Flac
             _closeStream = true;
 
             SkipId3v2(stream);
+            long flacOffset = stream.Position; // prescan 要知 fLaC 實際位置
 
             //read fLaC sync
             var beginSync = new byte[4];
@@ -163,7 +164,7 @@ namespace MusicPlayerNative.Flac
             //prescan stream（有快取就唔掃）
             if (scanFlag != FlacPreScanMode.None)
             {
-                var scan = new FlacPreScan(stream);
+                var scan = new FlacPreScan(stream, flacOffset);
                 bool cached = false;
                 if (cacheKey != null)
                 {

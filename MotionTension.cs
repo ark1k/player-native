@@ -27,8 +27,11 @@ public partial class MainWindow
         return 1 + (c + 1) * u * u * u + c * u * u;
     }
 
+    private int _viewToggleIndicatorGen;
+
     private void AnimateIndicatorTo(double x, double width)
     {
+        int gen = ++_viewToggleIndicatorGen;
         if (!IsLoaded || !Motion.Enabled)
         {
             ViewToggleIndicatorTransform.X = x;
@@ -46,6 +49,13 @@ public partial class MainWindow
         EventHandler? handler = null;
         handler = (_, args) =>
         {
+            if (gen != _viewToggleIndicatorGen)
+            {
+                // 已有新指示器動畫：舊 handler 即刻退場，
+                // 唔好兩個一齊寫位置打架。
+                CompositionTarget.Rendering -= handler;
+                return;
+            }
             var now = ((System.Windows.Media.RenderingEventArgs)args)
                 .RenderingTime;
             if (lastFrame.HasValue)

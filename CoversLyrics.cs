@@ -60,26 +60,75 @@ public sealed class LyricLine : INotifyPropertyChanged
 public partial class MainWindow
 {
     // ---------- 封面 ----------
-    // 來源次序：釘選封面 > DB cover_path > 內嵌封面 > 同 folder 圖。
-    // 同 folder 圖嚴格範圍：只睇歌曲自己 folder，優先 cover/folder/front/album
-    // 命名；冇命名圖而 folder 只有一張圖先用嗰張，多張唔估，唔亂套其他專輯。
-    // 縮圖快取放自己 AppData，唔寫歌曲資料夾；清單虛擬化，行顯示先載入，
-    // 記憶體快取上限 200 張縮圖，捲動唔爆 RAM。
+    // 來源次序：釘選封面 > DB cover_path > 內嵌封面 > 同 folder 圖
+    // > 上層專輯根目錄圖。同 folder 圖優先 cover/folder/front/album
+    // 命名；上層只睇 cover/folder/front 等封面命名，而且歌曲要喺
+    // Disc/CD 等子資料夾入面，或者上層資料夾名對得上專輯名，
+    // 先當上層係專輯根目錄——唔係收藏/歌手根目錄有張 cover.jpg
+    // 就亂套落成批唔同專輯（截圖嗰種 Disc 1/Disc 2/Scans 同層
+    // 放 cover.jpg 之前就係咁讀唔到）。
+    // 縮圖快取放自己 AppData，唔寫歌曲資料夾；清單虛擬化，行顯示先載入。
+    // 每首歌用返自己封面，唔共用同專輯第一首載入嗰張：同專輯
+    // 每首內嵌圖可以唔同（Disc 2 每首一個角色圖嗰種），之前
+    // group 快取排喺自己來源之前，成張專輯俾第一首嗰張蓋晒。
+    // 同專輯 donor 只係自己來源全部冇/解唔到先做後備。
 
+    // 逐首路徑做鍵：每首自己一張縮圖，唔同專輯組員共用物件。
     private static readonly Dictionary<string, BitmapImage> _coverCache = new();
-    // 值連來源專輯原文（連碟號）：共用縮圖嗰陣要碟號一致先共用，
-    // DISC1/DISC2 封面唔同唔會撈亂；同碟同專輯全部歌指同一
-    // BitmapImage，唔再每首一份 68px 副本（1101 首約 19MB）。
-    private static readonly Dictionary<string,
-        (BitmapImage Bmp, string AlbumExact)> _groupCoverCache = new();
     // 負快取：搵唔到封面嘅歌記低，唔好每次行回收/捲動/預載都重新
     // 掃 donor、逐首 TagLib 開檔、列 folder——舊版冇負快取，冇封面
     // 嘅專輯係背景 CPU/磁碟風暴主因，成個程式跟住 lag。
     private static readonly HashSet<string> _coverMissing = new();
-    private static readonly HashSet<string> _groupCoverMissing = new();
     // folder 圖清單按目錄快取，唔好每首歌都 Directory.GetFiles
-    private static readonly Dictionary<string, List<string>> _folderImagesCache = new();
+    private static readonly Dictionary<string,
+        (DateTime DirTime, List<string> Images)> _folderImagesCache = new();
     private readonly HashSet<string> _coverLoading = new();
+    // 釘選/取消釘選失效世代（per-path / per-album-key）：載入
+    // 中途失效嗰陣，舊載入完成唔可以再寫快取/thumb/UI 令舊
+    // 封面復活。失效時 bump，寫入前核對世代。
+    private readonly object _coverGenLock = new();
+    private readonly Dictionary<string, int> _coverGenByPath = new();
+    private readonly Dictionary<string, int> _albumCoverGenByKey = new();
+    // 載入中俾失效重排嗰啲：loading 集合擋住即刻重載，記低
+    // 待重載（連世代），舊載入收尾先再排，唔好唔見咗。
+    private readonly Dictionary<string, (Track Track, int Gen)>
+        _coverReloadPending = new();
+    private readonly Dictionary<string, (AlbumBlock Block, int Gen)>
+        _albumCoverReloadPending = new();
+
+    private int CoverGen(string path)
+    {
+        lock (_coverGenLock)
+            return _coverGenByPath.TryGetValue(path, out int g) ? g : 0;
+    }
+
+    private int BumpCoverGen(string path)
+    {
+        lock (_coverGenLock)
+        {
+            int g = (_coverGenByPath.TryGetValue(path, out int old)
+                ? old : 0) + 1;
+            _coverGenByPath[path] = g;
+            return g;
+        }
+    }
+
+    private int AlbumCoverGen(string key)
+    {
+        lock (_coverGenLock)
+            return _albumCoverGenByKey.TryGetValue(key, out int g) ? g : 0;
+    }
+
+    private int BumpAlbumCoverGen(string key)
+    {
+        lock (_coverGenLock)
+        {
+            int g = (_albumCoverGenByKey.TryGetValue(key, out int old)
+                ? old : 0) + 1;
+            _albumCoverGenByKey[key] = g;
+            return g;
+        }
+    }
     // 並發 2：封面解碼係 CPU 重工作，4 條同時解大圖會搶晒核心
     private static readonly System.Threading.SemaphoreSlim _coverGate = new(2, 2);
     private int _preloadGeneration;
@@ -89,39 +138,43 @@ public partial class MainWindow
         lock (_coverCache)
         {
             _coverMissing.Remove(t.Path);
-            string? gk = CoverGroupKey(t);
-            if (gk != null) _groupCoverMissing.Remove(gk);
             string? dir = Path.GetDirectoryName(t.RealPath);
             if (dir != null)
-                lock (_folderImagesCache) _folderImagesCache.Remove(dir);
+                lock (_folderImagesCache)
+                {
+                    _folderImagesCache.Remove(dir);
+                    // 上層 cover.jpg 新加/換咗都要重掃，唔係右鍵
+                    // 重試仲用返舊清單，永遠讀唔到新圖。
+                    string? parent = Directory.GetParent(dir)?.FullName;
+                    if (parent != null) _folderImagesCache.Remove(parent);
+                }
         }
     }
 
     // 釘選/清除釘選後：記憶體快取、負快取、縮圖檔、512 快取
     // 全部失效，唔係縮圖檔命中會一直返舊圖（釘咗冇反應主因）。
-    // 同專輯組員之前可能借用咗呢首嘅封面（縮圖檔寫咗舊圖入自己
-    // 個 thumb），淨清自己嗰首唔夠：成組一齊失效重載；目前歌
-    // 喺組入面就連大封面/主色/SMTC 檔/Discord 一齊強制更新，
-    // 唔係三處繼續顯示舊圖（Discord 去重 key 冇變會擋重送）。
+    // 每首封面唔共用，失效淨清呢首自己；目前歌係呢首就連
+    // 大封面/主色/SMTC 檔/Discord 一齊強制更新，唔係三處繼續
+    // 顯示舊圖（Discord 去重 key 冇變會擋重送）。專輯區塊大
+    // 封面可能用咗呢首做來源，下面照失效重載。
     internal void InvalidateCoverCaches(Track t)
     {
-        string? gk = CoverGroupKey(t);
+        // 釘選封面變咗，合輯拆單曲判定要跟新封面重掃。
+        ClearSplitAlbumDecisions(t);
         var members = new List<Track> { t };
-        if (gk != null)
-        {
-            try
-            {
-                foreach (var other in _all)
-                    if (other != t && CoverGroupKey(other) == gk)
-                        members.Add(other);
-            }
-            catch { /* _all 改緊就淨清自己，組員下次載入再對 */ }
-        }
         foreach (var m in members)
         {
+            BumpCoverGen(m.Path);
             lock (_coverCache) _coverCache.Remove(m.Path);
-            lock (_cover512Cache) _cover512Cache.Remove(m.Path);
+            lock (_cover512Cache)
+            {
+                _cover512Cache.Remove(m.Path);
+                // 在途 512 載入唔好再俾新請求 join 返舊圖；
+                // 舊 task 完成嗰陣世代核對會擋住寫快取。
+                _cover512InFlight.Remove(m.Path);
+            }
             ClearCoverNegative(m);
+            InvalidateAccentCacheFor(m);
             m.CoverThumb = null;
             try
             {
@@ -137,31 +190,32 @@ public partial class MainWindow
             }
             catch { /* 刪唔到下次載入會驗證重建 */ }
         }
-        lock (_coverCache)
-        {
-            if (gk != null)
-            {
-                _groupCoverCache.Remove(gk);
-                _groupCoverMissing.Remove(gk);
-            }
-        }
         // 專輯大封面快取/區塊都要失效，唔係釘選完專輯頁仲舊圖
+        var albumReload = new List<AlbumBlock>();
         lock (_albumCoverCache)
         {
             foreach (var block in _albumBlocks.Concat(_sidebarAlbums))
                 if (block.Tracks.Any(members.Contains))
                 {
+                    BumpAlbumCoverGen(block.Key);
                     block.CoverLarge = null;
                     _albumCoverCache.Remove(block.Key);
                     _albumCoverMissing.Remove(block.Key);
+                    albumReload.Add(block);
                 }
         }
-        // 組員縮圖即刻重載（清單行/清單拼貼唔使等捲動先更新）
-        foreach (var m in members.Take(80))
+        // 專輯封面即刻重載（載入中就入待重載，舊載入收尾再排）
+        foreach (var block in albumReload)
+            _ = EnsureAlbumCoverAsync(block);
+        // 呢首縮圖即刻重載（清單行/清單拼貼唔使等捲動先更新）
+        foreach (var m in members)
             if (!m.IsMissing) _ = EnsureCoverAsync(m);
         if (_current != null && members.Contains(_current))
         {
             _largeCoverTrack = null;
+            // 清除釘選/換封面即刻清走大封面出佔位等重載，
+            // 唔好重載結果係冇封面嗰陣仲留住舊圖。
+            ClearLargeCoverImages();
             _ = LoadLargeCoverAsync(_current);
             NowCoverImage.Source = _current.CoverThumb;
             RefreshPlayerAccent();
@@ -217,6 +271,7 @@ public partial class MainWindow
 
     private static readonly Dictionary<string, string?> _groupKeyCache = new();
     private Dictionary<string, List<Track>>? _coverGroups;
+    private readonly object _coverGroupsLock = new();
     // 分組索引失效印：庫增刪（數量變）/重新整理（Track 物件換晒）
     // 就清組 + 負快取。舊版 _coverGroups 建一次永不失效，新加
     // 同專輯歌唔入 donor、負快取擋住成組，封面一直空白。
@@ -232,16 +287,16 @@ public partial class MainWindow
                 _all.Count > 0 ? _all[^1] : null);
         }
         catch { return; }
-        if (_coverGroupsStamp == stamp) return;
-        bool first = _coverGroupsStamp == null;
-        _coverGroupsStamp = stamp;
-        _coverGroups = null;
-        if (first) return; // 首次未建組，唔使清負快取
-        lock (_coverCache)
+        bool first;
+        lock (_coverGroupsLock)
         {
-            _coverMissing.Clear();
-            _groupCoverMissing.Clear();
+            if (_coverGroupsStamp == stamp) return;
+            first = _coverGroupsStamp == null;
+            _coverGroupsStamp = stamp;
+            _coverGroups = null;
         }
+        if (first) return; // 首次未建組，唔使清負快取
+        lock (_coverCache) _coverMissing.Clear();
         lock (_groupKeyCache) _groupKeyCache.Clear();
         lock (_folderImagesCache) _folderImagesCache.Clear();
     }
@@ -260,7 +315,15 @@ public partial class MainWindow
         {
             string dir = (Path.GetDirectoryName(t.RealPath) ?? "")
                 .Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
-            key = dir + "\n" + album;
+            // 歌手入鍵（有歌手先）：同 folder 同專輯名但唔同
+            // 歌手係唔同專輯，donor 封面唔好互相套。未知/合輯
+            // 歌手唔入鍵，照同組互補。
+            string artist = NormalizeAlbumText(t.Artist ?? "");
+            if (artist is "未知歌手" or "未知藝人" or "unknown"
+                or "unknown artist" or "various artists" or "various")
+                artist = "";
+            key = dir + "\n" + album
+                + (artist.Length > 0 ? "\n" + artist : "");
         }
         lock (_groupKeyCache) _groupKeyCache[t.Path] = key;
         return key;
@@ -268,24 +331,53 @@ public partial class MainWindow
 
     private List<Track> CoverDonors(string groupKey, Track exclude)
     {
-        EnsureCoverGroupsCurrent();
         // 同專輯分組索引建一次重用，唔好每次全庫掃描；庫有增刪/
-        // 刷新就由 EnsureCoverGroupsCurrent 清走重建。
-        if (_coverGroups == null)
+        // 刷新就由 EnsureCoverGroupsCurrent 清走重建。索引要喺
+        // 本地建好先一次過發布：舊版先將空 dict 塞入欄位再逐個
+        // 填，並發讀到半成品會當冇 donor 寫負快取，成組永久空白。
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            _coverGroups = new Dictionary<string, List<Track>>();
-            foreach (var t in _all)
+            EnsureCoverGroupsCurrent();
+            Dictionary<string, List<Track>>? groups;
+            (int, Track?, Track?)? stamp;
+            lock (_coverGroupsLock)
             {
-                string? k = CoverGroupKey(t);
-                if (k == null) continue;
-                if (!_coverGroups.TryGetValue(k, out var list))
-                    _coverGroups[k] = list = new List<Track>();
-                list.Add(t);
+                groups = _coverGroups;
+                stamp = _coverGroupsStamp;
             }
+            if (groups == null)
+            {
+                List<Track> snapshot;
+                try { snapshot = _all.ToList(); }
+                catch { return new List<Track>(); }
+                var built = new Dictionary<string, List<Track>>();
+                foreach (var t in snapshot)
+                {
+                    string? k = CoverGroupKey(t);
+                    if (k == null) continue;
+                    if (!built.TryGetValue(k, out var list))
+                        built[k] = list = new List<Track>();
+                    list.Add(t);
+                }
+                lock (_coverGroupsLock)
+                {
+                    if (_coverGroups != null)
+                        groups = _coverGroups;
+                    else if (_coverGroupsStamp == stamp)
+                    {
+                        _coverGroups = built;
+                        groups = built;
+                    }
+                    // stamp 期間變咗（庫增刪）：唔發布舊索引，
+                    // 迴圈重建一次。
+                }
+                if (groups == null) continue;
+            }
+            return groups.TryGetValue(groupKey, out var donors)
+                ? donors.Where(t => t != exclude && !t.IsMissing).ToList()
+                : new List<Track>();
         }
-        return _coverGroups.TryGetValue(groupKey, out var donors)
-            ? donors.Where(t => t != exclude && !t.IsMissing).ToList()
-            : new List<Track>();
+        return new List<Track>();
     }
 
     // thumbs-v2：舊版快取可能存低解唔到/空白縮圖，換目錄即失效重建。
@@ -293,10 +385,87 @@ public partial class MainWindow
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "Music Player Native", "thumbs-v2");
 
+    // CoverThumb LRU：顯示過嘅歌逐首留住縮圖，捲一萬首就
+    // 一萬張（約 185MB）。封頂 400，逐出最耐冇顯示嗰啲
+    // （目前歌唔逐出），捲返去行回收會重新載入。
+    private readonly LinkedList<Track> _coverThumbLru = new();
+    private readonly Dictionary<Track, LinkedListNode<Track>>
+        _coverThumbLruNodes = new();
+
+    private void TouchCoverThumb(Track track)
+    {
+        if (track.CoverThumb == null) return;
+        if (_coverThumbLruNodes.TryGetValue(track, out var node))
+        {
+            _coverThumbLru.Remove(node);
+            _coverThumbLru.AddLast(node);
+            return;
+        }
+        _coverThumbLruNodes[track] = _coverThumbLru.AddLast(track);
+        while (_coverThumbLru.Count > 400)
+        {
+            var oldest = _coverThumbLru.First;
+            if (oldest == null) break;
+            if (oldest.Value == _current)
+            {
+                // 目前歌唔逐出：搬去尾，逐出下一個
+                _coverThumbLru.Remove(oldest);
+                _coverThumbLru.AddLast(oldest);
+                oldest = _coverThumbLru.First;
+                if (oldest == null || oldest.Value == _current) break;
+            }
+            _coverThumbLru.Remove(oldest);
+            _coverThumbLruNodes.Remove(oldest.Value);
+            oldest.Value.CoverThumb = null;
+        }
+    }
+
+    // 右鍵重試封面：強制重載縮圖（刪 thumb 檔+記憶體快取，
+    // 唔好 thumb 存在就當成功唔重掃來源），清埋專輯大封面
+    // 負快取，目前歌連大封面一齊重載。
+    internal void RetryCover(Track t)
+    {
+        BumpCoverGen(t.Path);
+        lock (_coverCache)
+        {
+            _coverCache.Remove(t.Path);
+            _coverMissing.Remove(t.Path);
+        }
+        ClearCoverNegative(t);
+        InvalidateAccentCacheFor(t);
+        try
+        {
+            string thumbPath = Path.Combine(ThumbDir,
+                Convert.ToHexString(SHA256.HashData(
+                    Encoding.UTF8.GetBytes(t.Path)))[..24] + ".jpg");
+            if (File.Exists(thumbPath)) File.Delete(thumbPath);
+        }
+        catch { /* 刪唔到下次載入驗證重建 */ }
+        t.CoverThumb = null;
+        lock (_albumCoverCache)
+        {
+            foreach (var block in _albumBlocks.Concat(_sidebarAlbums))
+                if (block.Tracks.Contains(t))
+                    _albumCoverMissing.Remove(block.Key);
+        }
+        foreach (var block in _albumBlocks.Concat(_sidebarAlbums))
+            if (block.Tracks.Contains(t) && block.CoverLarge == null)
+                _ = EnsureAlbumCoverAsync(block);
+        _ = EnsureCoverAsync(t);
+        if (_current == t)
+        {
+            _largeCoverTrack = null;
+            _ = LoadLargeCoverAsync(t);
+        }
+    }
+
     private void CoverImage_Loaded(object sender, RoutedEventArgs e)
     {
         if (sender is Image img && img.DataContext is Track t)
+        {
+            TouchCoverThumb(t);
             _ = EnsureCoverAsync(t);
+        }
     }
 
     // 虛擬化行回收：容器換咗歌（DataContext 變）但 Loaded 唔會再觸發，
@@ -304,7 +473,10 @@ public partial class MainWindow
     private void CoverImage_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (e.NewValue is Track t)
+        {
+            TouchCoverThumb(t);
             _ = EnsureCoverAsync(t);
+        }
     }
 
     // 背景預載可見範圍附近封面：捲到之前已入快取，唔使等讀檔。
@@ -331,31 +503,46 @@ public partial class MainWindow
         });
     }
 
+    // 縮圖載好/快取命中嗰陣，目前歌底欄細封面即刻跟返：
+    // 切歌嗰下 CoverThumb 未載好係 null 出佔位，之後快取命中
+    // 之前淨係寫 CoverThumb 唔寫 NowCoverImage，底欄同迷你窗
+    // 會一直停喺佔位。面板/全螢幕大封面由 LoadLargeCoverAsync
+    // 原來源解碼，唔好用縮圖覆寫（會 blur）。
+    private void SyncNowCoverThumb(Track track, BitmapImage bmp,
+        int coverGen = -1)
+    {
+        if (_current != track) return;
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            // 失效世代過期（釘選/取消釘選後舊載入遲到）唔寫 UI
+            if (_current == track
+                && (coverGen < 0 || CoverGen(track.Path) == coverGen))
+            {
+                NowCoverImage.Source = bmp;
+                RefreshPlayerAccent();
+            }
+        });
+    }
+
     private async System.Threading.Tasks.Task EnsureCoverAsync(Track track,
         int generation = -1)
     {
         if (track.CoverThumb != null || track.IsMissing) return;
+        int coverGen = CoverGen(track.Path);
         EnsureCoverGroupsCurrent(); // 庫增刪後負快取先清，唔好擋新歌封面
         lock (_coverCache)
         {
             if (_coverMissing.Contains(track.Path)) return;
-            string? gk0 = CoverGroupKey(track);
-            if (gk0 != null && _groupCoverMissing.Contains(gk0)) return;
         }
         // 快取命中即顯示，唔經背景讀檔
         lock (_coverCache)
         {
             if (_coverCache.TryGetValue(track.Path, out var hit))
             {
+                if (CoverGen(track.Path) != coverGen) return;
                 track.CoverThumb = hit;
-                return;
-            }
-            string? gk = CoverGroupKey(track);
-            if (gk != null && string.IsNullOrEmpty(track.PinnedCover)
-                && _groupCoverCache.TryGetValue(gk, out var groupHit)
-                && groupHit.AlbumExact == NormalizeAlbumText(track.Album))
-            {
-                track.CoverThumb = groupHit.Bmp;
+                TouchCoverThumb(track);
+                SyncNowCoverThumb(track, hit, coverGen);
                 return;
             }
         }
@@ -370,7 +557,14 @@ public partial class MainWindow
         }
         lock (_coverLoading)
         {
-            if (!_coverLoading.Add(track.Path)) return;
+            if (!_coverLoading.Add(track.Path))
+            {
+                // 載入中重排（尤其失效後）：記低待重載，舊載入
+                // 收尾再排，唔好俾 loading 集合吞咗新請求。
+                lock (_coverGenLock)
+                    _coverReloadPending[track.Path] = (track, coverGen);
+                return;
+            }
         }
         try
         {
@@ -381,48 +575,43 @@ public partial class MainWindow
                 _coverGate.Release();
                 return;
             }
-            // 排隊期間同專輯另一首可能已載好入 group 快取，
-            // 再查一次共用，唔好平行解多份副本。
-            lock (_coverCache)
-            {
-                string? gk2 = CoverGroupKey(track);
-                if (gk2 != null && string.IsNullOrEmpty(track.PinnedCover)
-                    && _groupCoverCache.TryGetValue(gk2, out var hit2)
-                    && hit2.AlbumExact == NormalizeAlbumText(track.Album))
-                {
-                    track.CoverThumb = hit2.Bmp;
-                    _coverGate.Release();
-                    return;
-                }
-            }
             BitmapImage? bmp;
-            try { bmp = await System.Threading.Tasks.Task.Run(() => LoadCoverThumb(track)); }
+            try { bmp = await System.Threading.Tasks.Task.Run(
+                () => LoadCoverThumb(track, coverGen)); }
             finally { _coverGate.Release(); }
-            if (bmp != null)
+            // 世代過期：舊圖唔寫 UI（失效重排喺 finally 處理）
+            if (bmp != null && CoverGen(track.Path) == coverGen)
             {
                 track.CoverThumb = bmp;
-                if (_current == track)
-                    _ = Dispatcher.BeginInvoke(() =>
-                    {
-                        if (_current == track)
-                        {
-                            NowCoverImage.Source = bmp;
-                            RefreshPlayerAccent();
-                            // 面板/全螢幕大封面由 LoadLargeCoverAsync 原來源解碼，
-                            // 唔好用 68px 縮圖覆寫（會 blur）
-                        }
-                    });
+                TouchCoverThumb(track);
+                SyncNowCoverThumb(track, bmp, coverGen);
             }
         }
-        catch (Exception ex) { track.CoverDiag = $"封面載入失敗：{ex.Message}"; }
+        catch (Exception ex)
+        {
+            if (CoverGen(track.Path) == coverGen)
+                track.CoverDiag = $"封面載入失敗：{ex.Message}";
+        }
         finally
         {
             lock (_coverLoading) _coverLoading.Remove(track.Path);
+            (Track Track, int Gen)? pending = null;
+            lock (_coverGenLock)
+            {
+                if (_coverReloadPending.TryGetValue(track.Path, out var hit))
+                {
+                    pending = hit;
+                    _coverReloadPending.Remove(track.Path);
+                }
+            }
+            if (pending is { } again)
+                _ = EnsureCoverAsync(again.Track);
         }
     }
 
-    private BitmapImage? LoadCoverThumb(Track track)
+    private BitmapImage? LoadCoverThumb(Track track, int coverGen)
     {
+        bool StillCurrent() => CoverGen(track.Path) == coverGen;
         string key = track.Path;
         string? groupKey = CoverGroupKey(track);
         lock (_coverCache)
@@ -431,21 +620,6 @@ public partial class MainWindow
         }
         var notes = new List<string>();
         BitmapImage? result = null;
-        // 同碟同專輯已有共用縮圖就直接用同一物件，唔讀自己
-        // thumb 檔再解一份副本（釘選封面除外，逐首跟自己）。
-        if (groupKey != null && string.IsNullOrEmpty(track.PinnedCover))
-        {
-            lock (_coverCache)
-            {
-                if (_groupCoverCache.TryGetValue(groupKey, out var shared)
-                    && shared.AlbumExact
-                        == NormalizeAlbumText(track.Album))
-                {
-                    track.CoverDiag = "封面來源：同專輯共用（快取）";
-                    return shared.Bmp;
-                }
-            }
-        }
         string thumbPath = Path.Combine(ThumbDir,
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..24] + ".jpg");
         // 快取縮圖要驗證：檔案存在唔代表解到，解唔到就刪走重新搵來源，
@@ -459,7 +633,7 @@ public partial class MainWindow
                 var thumbTime = File.GetLastWriteTimeUtc(thumbPath);
                 bool sourceNewer = new[]
                     { track.PinnedCover, track.CoverPath, track.RealPath }
-                    .Concat(FolderImageCandidates(track.RealPath))
+                    .Concat(FolderImageCandidates(track))
                     .Any(src => !string.IsNullOrEmpty(src)
                         && File.Exists(src)
                         && File.GetLastWriteTimeUtc(src)
@@ -492,51 +666,47 @@ public partial class MainWindow
             // 就試下一個，唔好一失敗就空白。
             foreach (var (label, bytes) in CoverCandidates(track))
             {
-                result = TryMakeThumb(bytes, thumbPath, label, notes);
+                result = TryMakeThumb(bytes, thumbPath, label, notes,
+                    StillCurrent);
                 if (result != null) break;
             }
         }
+        // 自己來源全部冇/解唔到，先借同專輯 donor 做後備；
+        // 有自己內嵌圖嘅歌永遠唔會行到呢度俾人哋嗰張蓋住。
         if (result == null && groupKey != null)
         {
-            lock (_coverCache)
+            var donors = CoverDonors(groupKey, track)
+                .OrderByDescending(t => t.CoverThumb != null
+                    && string.IsNullOrEmpty(t.PinnedCover))
+                .ThenByDescending(t => !string.IsNullOrEmpty(t.CoverPath));
+            foreach (var donor in donors)
             {
-                if (_groupCoverCache.TryGetValue(groupKey, out var groupCached)
-                    && groupCached.AlbumExact
-                        == NormalizeAlbumText(track.Album))
+                // donor 縮圖可能係佢釘選封面：唔套落另一首
+                if (donor.CoverThumb != null
+                    && string.IsNullOrEmpty(donor.PinnedCover))
                 {
-                    result = groupCached.Bmp;
-                    notes.Add("來源：同專輯共用（快取）");
+                    result = donor.CoverThumb;
+                    notes.Add($"來源：同專輯共用（{donor.Title}）");
+                    break;
                 }
-            }
-            if (result == null)
-            {
-                var donors = CoverDonors(groupKey, track)
-                    .OrderByDescending(t => t.CoverThumb != null)
-                    .ThenByDescending(t => !string.IsNullOrEmpty(t.PinnedCover))
-                    .ThenByDescending(t => !string.IsNullOrEmpty(t.CoverPath));
-                foreach (var donor in donors)
+                foreach (var (label, bytes) in CoverCandidates(
+                             donor, includePinned: false))
                 {
-                    if (donor.CoverThumb != null)
-                    {
-                        result = donor.CoverThumb;
-                        notes.Add($"來源：同專輯共用（{donor.Title}）");
-                        break;
-                    }
-                    foreach (var (label, bytes) in CoverCandidates(donor))
-                    {
-                        result = TryMakeThumb(bytes, thumbPath,
-                            $"同專輯共用（{donor.Title}）· {label}", notes);
-                        if (result != null) break;
-                    }
+                    result = TryMakeThumb(bytes, thumbPath,
+                        $"同專輯共用（{donor.Title}）· {label}", notes,
+                        StillCurrent);
                     if (result != null) break;
                 }
+                if (result != null) break;
             }
         }
+        if (!StillCurrent()) return null; // 失效後舊結果唔寫任何快取
         track.CoverDiag = result != null
             ? "封面" + string.Join("；", notes)
             : "封面找不到：" + (notes.Count > 0 ? string.Join("；", notes) : "無釘選/DB/內嵌/folder 圖，同專輯亦無");
         lock (_coverCache)
         {
+            if (!StillCurrent()) return null;
             if (result != null)
             {
                 _coverCache.Remove(key);
@@ -544,24 +714,14 @@ public partial class MainWindow
                 while (_coverCache.Count > 300)
                     _coverCache.Remove(_coverCache.Keys.First());
                 _coverMissing.Remove(key);
-                if (groupKey != null
-                    && string.IsNullOrEmpty(track.PinnedCover))
-                {
-                    _groupCoverCache.Remove(groupKey);
-                    _groupCoverCache[groupKey] =
-                        (result, NormalizeAlbumText(track.Album));
-                    while (_groupCoverCache.Count > 300)
-                        _groupCoverCache.Remove(
-                            _groupCoverCache.Keys.First());
-                    _groupCoverMissing.Remove(groupKey);
-                }
             }
             else
             {
-                // 記低搵唔到，之後唔再重掃；右鍵該行可清負快取重試
+                // 記低呢首搵唔到，之後唔再重掃；右鍵該行可清
+                // 負快取重試。唔寫成組負快取擋住同專輯其他歌，
+                // 人哋可能有自己內嵌圖。
                 if (_coverMissing.Count > 5000) _coverMissing.Clear();
                 _coverMissing.Add(key);
-                if (groupKey != null) _groupCoverMissing.Add(groupKey);
             }
         }
         return result;
@@ -569,14 +729,21 @@ public partial class MainWindow
 
     // 解碼驗證＋存縮圖：解唔到回 null 俾呼叫方試下一個來源，唔拋例外中斷成條鏈。
     private static BitmapImage? TryMakeThumb(byte[]? bytes, string thumbPath,
-        string label, List<string> notes)
+        string label, List<string> notes, Func<bool>? stillCurrent = null)
     {
         if (bytes == null || bytes.Length == 0) return null;
         try
         {
             Directory.CreateDirectory(ThumbDir);
-            string tmp = thumbPath + ".tmp";
+            // 唯一 temp 名：並發同專輯多首寫同一 thumb 唔互相踩
+            string tmp = thumbPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             SaveThumbnail(bytes, tmp, 96);
+            // 失效世代過期：唔好將舊 thumb 搬返去蓋住失效刪除
+            if (stillCurrent != null && !stillCurrent())
+            {
+                try { File.Delete(tmp); } catch { }
+                return null;
+            }
             File.Move(tmp, thumbPath, overwrite: true);
             var bmp = LoadBitmap(thumbPath, 68);
             if (bmp.PixelWidth <= 0) throw new InvalidOperationException("縮圖尺寸為零");
@@ -586,16 +753,22 @@ public partial class MainWindow
         catch (Exception ex)
         {
             notes.Add($"{label} 解碼失敗（{ex.GetType().Name}）");
-            try { File.Delete(thumbPath + ".tmp"); } catch { }
             return null;
         }
     }
 
     // 封面候選來源（按次序）：釘選 > DB cover_path > 內嵌（全部圖，封面優先）
-    // > 同 folder 圖（評分揀選）。每個候選獨立，失敗逐個 fallback。
-    private static IEnumerable<(string Label, byte[] Bytes)> CoverCandidates(Track track)
+    // > 同 folder／上層專輯根目錄圖（評分揀選）。每個候選獨立，失敗逐個 fallback。
+    // includePinned=false 用喺 donor：釘選係逐首指定，唔可以
+    // 套落同專輯另一首歌。
+    private static IEnumerable<(string Label, byte[] Bytes)> CoverCandidates(
+        Track track, bool includePinned = true)
     {
-        foreach (var (label, p) in new[] { ("釘選封面", track.PinnedCover), ("DB 封面", track.CoverPath) })
+        foreach (var (label, p) in new[]
+                 {
+                     ("釘選封面", includePinned ? track.PinnedCover : null),
+                     ("DB 封面", track.CoverPath),
+                 })
         {
             byte[]? bytes = null;
             try
@@ -640,38 +813,106 @@ public partial class MainWindow
                 }
             }
         }
-        foreach (string imgPath in FolderImageCandidates(track.RealPath))
+        string? ownDir = Path.GetDirectoryName(track.RealPath);
+        foreach (string imgPath in FolderImageCandidates(track))
         {
             byte[]? bytes = null;
             try { bytes = File.ReadAllBytes(imgPath); } catch { }
             if (bytes is { Length: > 0 })
-                yield return ($"folder 圖 {Path.GetFileName(imgPath)}", bytes);
+                yield return (Path.GetDirectoryName(imgPath) == ownDir
+                    ? $"folder 圖 {Path.GetFileName(imgPath)}"
+                    : $"上層 folder 圖 {Path.GetFileName(imgPath)}", bytes);
         }
     }
 
-    // 同 folder 圖評分：封面命名優先，避開背面/小冊子/碟面；
+    // folder 圖評分：封面命名優先，避開背面/小冊子/碟面；
     // 多張圖唔再直接放棄（舊版多張唔估係空白主因之一），
     // 同分揀檔案較大嗰張（通常係封面原圖）。
-    private static List<string> FolderImageCandidates(string realPath)
+    // 上層專輯根目錄：專輯資料夾入面分 Disc 1/Disc 2/Scans，
+    // cover.jpg 放喺根目錄嗰種，歌曲自己嗰層冇圖，要上一層先有。
+    // 把關兩重，免亂套：上層淨認 cover/folder/front 等封面命名
+    // （唔掃任意圖），而且歌曲要喺 Disc/CD/格式子資料夾入面，
+    // 或者上層資料夾名對得上專輯名，先當上層係專輯根目錄；
+    // 收藏根目錄（例如 FLAC 資料夾）/歌手資料夾有張 cover.jpg
+    // 唔會套落入面成批唔同專輯。上層封面命名分數低過同層同名
+    // （同層有自己嗰張就用同層，碟面專屬封面唔俾根目錄蓋過），
+    // 但高過同層背面/隨意圖（同層得 back.jpg 嗰陣用返根目錄封面）。
+    private static readonly HashSet<string> CoverImageNames = new()
+    {
+        "cover", "folder", "front", "album", "artwork", "jacket",
+        "coverart", "albumart", "frontcover",
+    };
+
+    // 單一目錄嘅圖檔清單（未評分）按目錄快取：評分結果跟專輯名
+    // 有關（上層把關），唔可以成個結果按目錄快取，唔係同目錄
+    // 唔同專輯會共用第一首嘅上層判定。
+    private static List<string> FolderImages(string dir)
+    {
+        // 目錄修改時間驗證：加/刪/改名圖檔會改目錄時間，
+        // 快取即失效重掃，唔好成個 session 用舊清單。
+        DateTime dirTime;
+        try { dirTime = Directory.GetLastWriteTimeUtc(dir); }
+        catch { dirTime = DateTime.MinValue; }
+        lock (_folderImagesCache)
+        {
+            if (_folderImagesCache.TryGetValue(dir, out var hit)
+                && hit.DirTime == dirTime)
+                return hit.Images;
+        }
+        string[] exts = { ".jpg", ".jpeg", ".png", ".webp", ".bmp" };
+        var images = Directory.GetFiles(dir)
+            .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant()))
+            .ToList();
+        lock (_folderImagesCache)
+        {
+            if (_folderImagesCache.Count > 2000) _folderImagesCache.Clear();
+            _folderImagesCache[dir] = (dirTime, images);
+        }
+        return images;
+    }
+
+    // Disc/CD/格式子資料夾：上層先係專輯根目錄。
+    private static bool IsAlbumSubfolder(string dirName)
+    {
+        string n = dirName.Trim().ToLowerInvariant();
+        if (n is "flac" or "mp3" or "m4a" or "wav" or "ogg" or "aac"
+            or "alac" or "bonus disc" or "extra disc" or "bonus cd")
+            return true;
+        return Regex.IsMatch(n,
+            @"^[\(\[]?\s*(?:disc|disk|cd|part|vol(?:ume)?)\s*[-_#.]?\s*\d+(?:\s*(?:/|of)\s*\d+)?\s*[\)\]]?(?:\s*[-–—:].*)?$");
+    }
+
+    // 上層資料夾名對唔對得上專輯名（日期/歌手前綴都得，
+    // 例如「[241023] 歌手 - 專輯名 [初回限定盤]」）。
+    // 淨留文字數字嚟比，標點空格全形半形唔影響；專輯名太短
+    // （少過 4 字）唔用呢招，免短名撞中收藏資料夾名亂套。
+    private static bool ParentNameMatchesAlbum(string parentName, string album)
+    {
+        // 詞界比對：專輯名要喺上層名入面成詞出現，唔好子字串
+        // 撞中（專輯 Love 撞入 Glovebox 之類收藏資料夾）。
+        static string Words(string s)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (char c in NormalizeAlbum(s))
+                sb.Append(char.IsLetterOrDigit(c) ? c : ' ');
+            return " " + Regex.Replace(sb.ToString(), @"\s+", " ").Trim() + " ";
+        }
+        string albumWords = Words(album);
+        if (albumWords.Trim().Length < 4) return false;
+        return Words(parentName).Contains(albumWords);
+    }
+
+    private static List<string> FolderImageCandidates(Track track)
     {
         try
         {
-            string? dir = Path.GetDirectoryName(realPath);
+            string? dir = Path.GetDirectoryName(track.RealPath);
             if (dir == null || !Directory.Exists(dir)) return new List<string>();
-            lock (_folderImagesCache)
-            {
-                if (_folderImagesCache.TryGetValue(dir, out var hit))
-                    return hit;
-            }
-            string[] exts = { ".jpg", ".jpeg", ".png", ".webp", ".bmp" };
-            var images = Directory.GetFiles(dir)
-                .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant()))
-                .ToList();
             int Score(string f)
             {
                 string n = Path.GetFileNameWithoutExtension(f).ToLowerInvariant();
                 int score = 0;
-                if (n is "cover" or "folder" or "front" or "album" or "artwork" or "jacket") score += 100;
+                if (CoverImageNames.Contains(n)) score += 100;
                 else if (n.Contains("cover") || n.Contains("front") || n.Contains("jacket")
                          || n.Contains("artwork") || n.Contains("album")) score += 60;
                 if (n.Contains("back") || n.Contains("booklet") || n.Contains("disc")
@@ -679,17 +920,32 @@ public partial class MainWindow
                     || n.Contains("obi") || n.Contains("spine")) score -= 80;
                 return score;
             }
-            var ranked = images
-                .OrderByDescending(Score)
-                .ThenByDescending(f => { try { return new FileInfo(f).Length; } catch { return 0L; } })
-                .Take(4)
+            var ranked = FolderImages(dir)
+                .Select(f => (Path: f, Score: Score(f)))
                 .ToList();
-            lock (_folderImagesCache)
+            string? parent = Directory.GetParent(dir)?.FullName;
+            if (parent != null && Directory.Exists(parent)
+                && (IsAlbumSubfolder(Path.GetFileName(dir))
+                    || ParentNameMatchesAlbum(
+                        Path.GetFileName(parent), track.Album)))
             {
-                if (_folderImagesCache.Count > 2000) _folderImagesCache.Clear();
-                _folderImagesCache[dir] = ranked;
+                foreach (string f in FolderImages(parent))
+                {
+                    string n = Path.GetFileNameWithoutExtension(f)
+                        .ToLowerInvariant();
+                    if (CoverImageNames.Contains(n))
+                        // 上層封面命名（100-50=50）要低過同層
+                        // cover-ish 名（60），同層有自己嗰張就用
+                        // 同層；但高過同層背面/隨意圖。
+                        ranked.Add((f, Score(f) - 50));
+                }
             }
-            return ranked;
+            return ranked
+                .OrderByDescending(x => x.Score)
+                .ThenByDescending(x => { try { return new FileInfo(x.Path).Length; } catch { return 0L; } })
+                .Take(6)
+                .Select(x => x.Path)
+                .ToList();
         }
         catch { return new List<string>(); }
     }
@@ -699,13 +955,7 @@ public partial class MainWindow
         // 解碼嗰陣就縮到約 2 倍縮圖尺寸，唔好全尺寸解 3000x3000
         // 原圖再縮——舊版每張封面都全解，CPU 成本高幾十倍。
         using var ms = new MemoryStream(bytes);
-        var bmp = new BitmapImage();
-        bmp.BeginInit();
-        bmp.CacheOption = BitmapCacheOption.OnLoad;
-        bmp.DecodePixelWidth = maxSize * 2;
-        bmp.StreamSource = ms;
-        bmp.EndInit();
-        bmp.Freeze();
+        var bmp = DecodeCapped(ms, maxSize * 2);
         BitmapSource frame = bmp;
         if (frame.PixelWidth <= 0 || frame.PixelHeight <= 0)
             throw new InvalidOperationException("圖片尺寸為零");
@@ -742,7 +992,8 @@ public partial class MainWindow
     // Discord 用：連來源診斷一齊回，失敗原因入設定診斷，唔再靜默空白。
     private (byte[]? Jpeg, string Diag) GetCoverJpeg512WithDiag(Track track)
     {
-        System.Threading.Tasks.Task<(byte[]? Jpeg, string Diag)> task;
+        int coverGen = CoverGen(track.Path);
+        System.Threading.Tasks.Task<(byte[]? Jpeg, string Diag)> task = null!;
         lock (_cover512Cache)
         {
             if (_cover512Cache.TryGetValue(track.Path, out var hit) && hit != null)
@@ -757,7 +1008,10 @@ public partial class MainWindow
                         RunOnSta(() => GetCoverJpeg512Core(track));
                     lock (_cover512Cache)
                     {
-                        if (result != null)
+                        // 失效世代過期：舊 512 唔寫快取，唔移除
+                        // 失效後新請求嘅 in-flight 記錄。
+                        if (result != null
+                            && CoverGen(track.Path) == coverGen)
                         {
                             // 逐出最舊一部分，唔好成個快取清晒集體重解
                             if (_cover512Cache.Count > 32)
@@ -766,7 +1020,10 @@ public partial class MainWindow
                                     _cover512Cache.Remove(k);
                             _cover512Cache[track.Path] = result;
                         }
-                        _cover512InFlight.Remove(track.Path);
+                        if (_cover512InFlight.TryGetValue(track.Path,
+                                out var current)
+                            && ReferenceEquals(current, task))
+                            _cover512InFlight.Remove(track.Path);
                     }
                     // 失敗唔入快取：第一次拎唔到唔好永遠冇封面
                     return (result, diag);
@@ -804,10 +1061,15 @@ public partial class MainWindow
         var sources = new List<Track> { track };
         string? gk = CoverGroupKey(track);
         if (gk != null)
-            sources.AddRange(CoverDonors(gk, track).Take(3));
+            // donor 掃到搵到為止（唔淨頭 3 首就放棄）：有
+            // CoverPath/縮圖嘅排先，釘選唔套落另一首。
+            sources.AddRange(CoverDonors(gk, track)
+                .OrderByDescending(t => !string.IsNullOrEmpty(t.CoverPath))
+                .ThenByDescending(t => t.CoverThumb != null));
         foreach (var src in sources)
         {
-            foreach (var (label, bytes) in CoverCandidates(src))
+            foreach (var (label, bytes) in CoverCandidates(
+                         src, includePinned: src == track))
             {
                 byte[]? jpeg = TryMakeJpeg512(bytes, out string error);
                 if (jpeg != null)
@@ -845,13 +1107,8 @@ public partial class MainWindow
         try
         {
             using var ms = new MemoryStream(bytes);
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.DecodePixelWidth = 768; // 輸出 512，解 768 已夠，唔全尺寸解
-            bmp.StreamSource = ms;
-            bmp.EndInit();
-            bmp.Freeze();
+            // 輸出 512，解 768 已夠，唔全尺寸解；兩維都封頂
+            var bmp = DecodeCapped(ms, 768);
             BitmapSource frame = bmp;
             int side = Math.Min(frame.PixelWidth, frame.PixelHeight);
             if (side <= 0) { error = "尺寸為零"; return null; }
@@ -883,16 +1140,46 @@ public partial class MainWindow
         }
     }
 
-    private static BitmapImage LoadBitmap(string path, int decodeWidth)
+    // 解碼兩維封頂：淨封寬嗰陣超高圖（100x20000）會全高解碼
+    // 爆記憶體。先用 decoder 讀原尺寸，按比例計 decode 寬高。
+    internal static BitmapImage DecodeCapped(Stream stream, int maxDim)
     {
+        int srcW = 0, srcH = 0;
+        try
+        {
+            long pos = stream.CanSeek ? stream.Position : 0;
+            var decoder = BitmapDecoder.Create(stream,
+                BitmapCreateOptions.DelayCreation,
+                BitmapCacheOption.None);
+            if (decoder.Frames.Count > 0)
+            {
+                srcW = decoder.Frames[0].PixelWidth;
+                srcH = decoder.Frames[0].PixelHeight;
+            }
+            if (stream.CanSeek) stream.Position = pos;
+        }
+        catch { /* 讀唔到尺寸就淨封寬，照舊解 */ }
         var bmp = new BitmapImage();
         bmp.BeginInit();
         bmp.CacheOption = BitmapCacheOption.OnLoad;
-        bmp.DecodePixelWidth = decodeWidth;
-        bmp.UriSource = new Uri(path);
+        if (srcW > 0 && srcH > 0 && Math.Max(srcW, srcH) > maxDim)
+        {
+            double scale = (double)maxDim / Math.Max(srcW, srcH);
+            bmp.DecodePixelWidth = Math.Max(1, (int)Math.Round(srcW * scale));
+            bmp.DecodePixelHeight = Math.Max(1, (int)Math.Round(srcH * scale));
+        }
+        else if (srcW > maxDim || srcW == 0)
+            bmp.DecodePixelWidth = maxDim;
+        bmp.StreamSource = stream;
         bmp.EndInit();
         bmp.Freeze();
         return bmp;
+    }
+
+    private static BitmapImage LoadBitmap(string path, int decodeWidth)
+    {
+        using var fs = File.OpenRead(path);
+        return DecodeCapped(fs, decodeWidth);
     }
 
     // ---------- 歌詞（本地優先，今批唔做在線搜尋） ----------
@@ -937,6 +1224,23 @@ public partial class MainWindow
     // 編輯/匯出前要核對路徑，唔係會攞上一首詞覆寫目前首。
     private string? _currentLyricsRawPath;
     private int _lyricsLoadGen; // 清除歌詞後令未返嘅載入失效
+    private System.Threading.CancellationTokenSource? _lyricsLoadCts;
+
+    // 取消進行中線上搜尋（切歌/清除/新載入）：舊搜尋唔好繼續
+    // 發請求同寫快取，跳歌快嗰陣唔好疊成堆搜尋。
+    internal void CancelLyricsLoad()
+    {
+        _lyricsLoadCts?.Cancel();
+        _lyricsLoadCts = null;
+        _lyricsPreloadCts?.Cancel();
+    }
+
+    private void ClearActiveLyricHighlight()
+    {
+        _activeLyricIndex = -1;
+        foreach (var line in _lyricLines)
+            if (line.IsActive) line.IsActive = false;
+    }
 
     // forceOnlineSearch：用戶親手重新搜尋。本地得純文字（內嵌/
     // 同名檔/DB）嗰陣平時唔上網，撳重新搜尋都係即刻返本地純文字，
@@ -945,6 +1249,10 @@ public partial class MainWindow
     private async System.Threading.Tasks.Task LoadLyricsAsync(
         Track track, bool forceOnlineSearch = false)
     {
+        // 新載入取消舊搜尋（包括面板收起淨記 pending 嗰種切歌）
+        _lyricsLoadCts?.Cancel();
+        var loadCts = new System.Threading.CancellationTokenSource();
+        _lyricsLoadCts = loadCts;
         // 面板收起唔載歌詞（讀檔+解析+逐行入集合都係切歌成本），
         // 開面板嗰陣先載目前嗰首。迷你窗歌詞區開住都算要載，
         // 唔係主窗收起咗迷你窗展開都冇詞。
@@ -962,17 +1270,18 @@ public partial class MainWindow
         {
             _currentLyricsRaw = null;
             _currentLyricsRawPath = null;
-            _activeLyricIndex = -1;
+            ClearActiveLyricHighlight();
             _lyricLines = new List<LyricLine>
                 { new() { Text = "找不到歌詞" } };
             _lyricLinesTrackPath = track.Path;
+            InvalidateXpLyricCache();
             ApplyLyricsFontSize();
             LyricsList.ItemsSource = _lyricLines;
             FsLyricsList.ItemsSource = _lyricLines;
             UpdateFormatPill();
             return;
         }
-        _activeLyricIndex = -1;
+        ClearActiveLyricHighlight();
         RefreshLyricsOffsetLabel();
         string? localText;
         if (LyricsExtra.TryGetPreloadedLyrics(track, out string? pre, out _))
@@ -986,8 +1295,10 @@ public partial class MainWindow
             && !HasSyncedTimestamps(text);
         bool hasEdited = forceOnlineSearch
             && LyricsExtra.TryReadEditedLyrics(track) != null;
+        // 親手重新搜尋：本地已有同步詞（可能係錯詞）都照上網，
+        // 唔好 no-op；編輯版優先保留，唔搜尋唔覆蓋。
         if ((string.IsNullOrWhiteSpace(text)
-                || (forceOnlineSearch && localPlainOnly && !hasEdited))
+                || (forceOnlineSearch && !hasEdited))
             && AppSettings.Get("onlineLyrics") != "0")
         {
             // 本地冇先上網：來源次序同嚴格配對跟舊版（OnlineLyrics），
@@ -999,11 +1310,14 @@ public partial class MainWindow
             FsLyricsList.ItemsSource = _lyricLines;
             try
             {
-                var (online, source, _) =
-                    await OnlineLyrics.SearchWithDiagnosticsAsync(track);
-                if (_current != track || loadGen != _lyricsLoadGen) return;
-                // 本地已有純文字嗰陣，線上搵到同步先換；線上都係
-                // 純文字就保留本地嗰份，唔寫快取遮住佢。
+                var (online, source, _, cacheable) =
+                    await OnlineLyrics.SearchWithDiagnosticsAsync(
+                        track, loadCts.Token);
+                if (_current != track || loadGen != _lyricsLoadGen
+                    || loadCts.IsCancellationRequested) return;
+                // 本地已有純文字嗰陣，線上搵到同步先換；本地已有
+                // 同步而親手重搜，線上同步先換（唔降級做純文字）；
+                // 線上都係純文字就保留本地嗰份，唔寫快取遮住佢。
                 if (!string.IsNullOrWhiteSpace(online)
                     && (string.IsNullOrWhiteSpace(text)
                         || HasSyncedTimestamps(online)))
@@ -1011,11 +1325,13 @@ public partial class MainWindow
                     text = online;
                     // 線上歌詞快取開關（預設開）：熄咗唔寫中央資料夾，
                     // 舊版呢度無條件寫，開關得個擺字。
-                    if (AppSettings.Get("lyricsCache") != "0")
+                    // 弱證據後備照顯示唔寫快取，免毒快取
+                    if (cacheable && AppSettings.Get("lyricsCache") != "0")
                         _ = System.Threading.Tasks.Task.Run(
                             () => CacheOnlineLyrics(track, online));
                 }
             }
+            catch (OperationCanceledException) { return; }
             catch { /* 線上失敗照顯示找不到 */ }
         }
         if (_current != track || loadGen != _lyricsLoadGen) return;
@@ -1031,6 +1347,9 @@ public partial class MainWindow
         // 舊版 ItemsControl 非虛擬化，成首歌詞行全部實體化排版。
         _lyricLines = parsed;
         _lyricLinesTrackPath = track.Path;
+        // 主面板載入新詞（編輯/線上/重新搜尋）後 XP cache 失效，
+        // 面板收起嗰陣 XP 條唔好用返舊嗰份。
+        InvalidateXpLyricCache();
         ApplyLyricsFontSize();
         LyricsList.ItemsSource = _lyricLines;
             FsLyricsList.ItemsSource = _lyricLines;
@@ -1081,7 +1400,10 @@ public partial class MainWindow
             {
                 using var file = TagLib.File.Create(track.RealPath);
                 if (!string.IsNullOrWhiteSpace(file.Tag.Lyrics))
-                    return file.Tag.Lyrics;
+                    // 內嵌歌詞大小上限：異常大嘅 tag 唔好成份入解析
+                    return file.Tag.Lyrics.Length > 1_000_000
+                        ? file.Tag.Lyrics[..1_000_000]
+                        : file.Tag.Lyrics;
             }
             catch { }
         }
@@ -1093,9 +1415,33 @@ public partial class MainWindow
         => !string.IsNullOrEmpty(text)
            && Regex.Matches(text, @"\[\d+:\d+(?:[.:]\d+)?\]").Count >= 2;
 
+    // 標記行整行剝：路徑入面有 ]（例如 [241023] 資料夾）嗰陣
+    // 舊 regex 喺第一個 ] 截斷，剩低半截路徑當歌詞顯示。
+    // 第一行成行係 [x-song-path:<路徑>] 先剝，尾 ] 為準；
+    // 舊格式（標記唔喺行首）先退回 regex。
     private static string StripSongPathMarker(string text)
-        => Regex.Replace(text,
-            @"\[(x-song-path|x-online-cache):[^\]]*\]\r?\n?", "");
+    {
+        string body = text;
+        while (true)
+        {
+            string trimmed = body.TrimStart('\uFEFF', '\r', '\n');
+            int nl = trimmed.IndexOf('\n');
+            string first = (nl >= 0 ? trimmed[..nl] : trimmed)
+                .TrimEnd('\r').Trim();
+            if ((first.StartsWith("[x-song-path:", StringComparison.Ordinal)
+                    || first.StartsWith("[x-online-cache:",
+                        StringComparison.Ordinal))
+                && first.EndsWith("]", StringComparison.Ordinal))
+            {
+                body = nl >= 0 ? trimmed[(nl + 1)..] : "";
+                continue;
+            }
+            body = trimmed;
+            break;
+        }
+        return Regex.Replace(body,
+            @"\[x-online-cache:[^\]]*\]\r?\n?", "");
+    }
 
     private static List<LyricLine> ParseLyrics(string? text)
     {

@@ -60,18 +60,19 @@ public partial class MainWindow
     private Color? CoverGlowColor()
     {
         if (_current == null) return null;
-        string key = _current.Path;
-        if (_coverAccentCache.TryGetValue(key, out Color? cached))
-            return cached;
         BitmapSource? cover = FsCoverImage.Source as BitmapSource
             ?? PanelCoverImage.Source as BitmapSource
             ?? _current.CoverThumb;
         if (cover == null) return null;
         bool dark = _uiVersion == 2 || Appearance.IsDarkTheme(_theme);
+        string key = AccentCacheKey(_current, cover, dark);
+        if (TryGetAccent(key, out Color? cached))
+            return cached;
+        if (!BeginAccentCompute(key)) return null; // 已有人計緊
         _ = System.Threading.Tasks.Task.Run(() =>
         {
             Color? accent = Appearance.ExtractAccentColor(cover, dark);
-            Dispatcher.BeginInvoke(() => _coverAccentCache[key] = accent);
+            Dispatcher.BeginInvoke(() => StoreAccent(key, accent));
         });
         return null;
     }

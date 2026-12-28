@@ -83,7 +83,23 @@ public sealed class Track : INotifyPropertyChanged
     }
 
     private string? _artistKey;
-    public string ArtistKey => _artistKey ??= Artist.Trim().ToLowerInvariant();
+    // 舊版相鄰同歌手判定用主歌手：「A feat. B」「A/B」「A & B」
+    // 都當 A，唔好 A 唱完即刻又 A feat. B 當唔同人。
+    public string ArtistKey => _artistKey ??= PrimaryArtistKey(Artist);
+
+    private static string PrimaryArtistKey(string? raw)
+    {
+        string a = (raw ?? "").Trim().ToLowerInvariant();
+        foreach (string marker in new[]
+                 { " feat. ", " feat ", " ft. ", " ft ", " featuring " })
+        {
+            int i = a.IndexOf(marker, StringComparison.Ordinal);
+            if (i >= 0) a = a[..i];
+        }
+        int cut = a.IndexOfAny(new[] { '/', '&', '、', ',', ';', '+', '×' });
+        if (cut >= 0) a = a[..cut];
+        return a.Trim();
+    }
 
     public string AlbumGroup =>
         string.IsNullOrWhiteSpace(Album) ? Artist : $"{Artist} – {Album}";
@@ -246,14 +262,57 @@ public partial class MainWindow : Window
     private int _playbackGen; // 背景 seek 預備世代，過期結果丟棄
     private bool _seekPreparing; // 背景預備緊 seek 管線
     private bool _pendingAutoplay; // 預備期間用戶撳播放/暫停嘅意願
+    private Track? _preparingTrack; // 背景預備緊邊首（_current 仲係舊嗰首）
+    private double? _pendingSeekSecs; // 預備期間用戶 seek 嘅目標，換入後套用
     private ThemePalette _theme = Themes.All[0];
     private List<string>? _navOrder; // null=全部歌曲；否則按清單本身次序
     private string _navTitle = "全部歌曲";
+    // 目前播放清單 Id（導覽嗰陣存低）：同名清單唔可以用名搵，
+    // 拖動/drop/移除/指示塊一律認 Id，名淨係顯示。
+    private string? _navPlaylistId;
+
+    // 目前清單（Id 優先，舊導覽紀錄冇 Id 先退回用名搵第一個）
+    private (string Id, string Name, List<string> Paths) CurrentPlaylist()
+    {
+        if (_navPlaylistId != null)
+        {
+            var byId = _playlists.FirstOrDefault(p => p.Id == _navPlaylistId);
+            if (byId.Id != null) return byId;
+        }
+        return _playlists.FirstOrDefault(p => p.Name == _navTitle);
+    }
+
+    // 可見次序合併返入原清單：可見嗰啲按新次序填返原位，
+    // 非可見（不在庫/隱藏）保留原相對位置，唔好成批推去尾
+    // 或者直接唔見咗（讚好拖動舊版就係咁刪走非可見項）。
+    private static List<string> MergeVisibleOrder(
+        List<string> original, List<string> visibleNewOrder)
+    {
+        var visibleSet = new HashSet<string>(visibleNewOrder,
+            StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>(visibleNewOrder);
+        var result = new List<string>(original.Count);
+        foreach (string path in original)
+            result.Add(visibleSet.Contains(path) && queue.Count > 0
+                ? queue.Dequeue() : path);
+        while (queue.Count > 0) result.Add(queue.Dequeue());
+        return result;
+    }
     private readonly List<(string Id, string Name, List<string> Paths)> _playlists = new();
     private List<Track> _queue = new(); // 目前播放所屬清單次序
     private bool _shuffle;
+    // 舊版 Spotify 式固定隨機佇列：開隨機嗰刻一次過洗牌，之後
+    // 下一首只沿佇列行（_shufflePos + 1），唔每首重新抽。
+    // 循環關閉係無限隨機：剩返唔夠 20 首預先接下一輪洗牌；
+    // 全部循環就沿本輪同一份次序繞返頭。_shuffleBase 係洗牌
+    // 跟邊批歌，_shuffleRoundLens 切分每一輪邊界。
     private List<Track> _shuffleQueue = new();
-    private Track? _pendingRandomNext; // 隨機+冇循環：預載抽定嘅下一首
+    private List<Track> _shuffleBase = new();
+    private bool _shuffleBaseIsAll;
+    private int _shufflePos = -1;
+    private List<int> _shuffleRoundLens = new();
+    private int _shuffleRoundIdx;
+    private readonly HashSet<Track> _manualShuffleTracks = new();
     private int _repeatMode; // 0=關 1=全部 2=單首
     private readonly Random _rng = new();
     private List<string> _likedOrder = new();
@@ -266,6 +325,11 @@ public partial class MainWindow : Window
     private NormalizeSampleProvider? _norm;
     private WaveOutEvent? _fadingOutput; // crossfade 中淡出緊嘅舊 deck
     private WaveStream? _fadingReader;
+    // 每副 deck 自己嘅淡入淡出增益：唔可以用 WaveOut.Volume
+    // 做 crossfade（同一程序兩副 WaveOut 共用工作階段音量，
+    // 後寫覆寫先寫，舊歌一開始就俾壓冇聲，見 Audio.cs）。
+    private FadeGainSampleProvider? _fadeGain;   // 目前 deck
+    private FadeGainSampleProvider? _fadingGain; // 淡出緊舊 deck
     private DateTime _fadeStart;
     private double _fadeDuration;
     // 結尾自動下一首保底（見 Timer_TickCore）：略過結尾靜音將串流
@@ -383,8 +447,11 @@ public partial class MainWindow : Window
             // Show 已關閉主窗，主畫面返唔到出嚟。
             OnMainWindowClosing();
             SaveWindowBounds();
-            FlushLikedFiles(); // 讚好背景寫檔閂程式前同步等佢寫完
-            FlushNativeSaves(); // 刷新背景存檔同樣等寫完先閂
+            bool likedFlushed = FlushLikedFiles();
+            bool savesFlushed = FlushNativeSaves();
+            if (!likedFlushed || !savesFlushed)
+                StatusText.Text =
+                    "存檔未在限時內寫完，本次變更可能不會保留";
             AppSettings.Flush();
         };
         Closed += (_, _) =>
@@ -632,6 +699,9 @@ public partial class MainWindow : Window
 
     private void ApplyFilter()
     {
+        // 搜尋/導覽/排序重篩唔好洗走選取：記低已選同錨點，
+        // 篩完仲可見嗰啲還原，錨點唔可見就清走免 Shift 亂選。
+        var prevSelected = TrackList.SelectedItems.Cast<Track>().ToList();
         string[] tokens = NormalizeForSearch(SearchBox.Text)
             .Split(new[] { ' ', '\t', '　' }, StringSplitOptions.RemoveEmptyEntries);
         // 一次過換成個集合，唔好逐行 Add 觸發千幾次集合通知重排版
@@ -646,6 +716,15 @@ public partial class MainWindow : Window
         }
         _visible = new ObservableCollection<Track>(filtered);
         TrackList.ItemsSource = _visible;
+        if (prevSelected.Count > 0)
+        {
+            var visibleSet = new HashSet<Track>(filtered);
+            BatchSelectTracks(prevSelected.Where(visibleSet.Contains));
+        }
+        if (_selectionAnchor != null
+            && !filtered.Contains(_selectionAnchor))
+            SetSelectionAnchor(null);
+        SyncXpSearchBox();
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
             ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）"
@@ -678,6 +757,19 @@ public partial class MainWindow : Window
 
     // ---------- 播放 ----------
 
+    // 歷史統一入口：封頂 500，PlayTrack/SwapToNext 共用，
+    // 唔好一邊有封頂一邊無限增長。
+    private void AddHistory(Track track)
+    {
+        if (_historyPos >= 0 && _historyPos < _history.Count
+            && _history[_historyPos] == track) return;
+        if (_historyPos < _history.Count - 1)
+            _history.RemoveRange(_historyPos + 1, _history.Count - _historyPos - 1);
+        _history.Add(track);
+        while (_history.Count > 500) _history.RemoveAt(0);
+        _historyPos = _history.Count - 1;
+    }
+
     private void PlayTrack(Track track, bool recordHistory = true,
         bool manualNav = false)
     {
@@ -686,25 +778,17 @@ public partial class MainWindow : Window
             _manualNavTarget = track;
             _manualNavAt = DateTime.UtcNow;
             _consecutivePlaybackFailures = 0;
+            _retryTrack = null; // 用戶親手揀，提早停照俾重試一次
         }
+        // 舊版固定隨機佇列：切歌只將佇列位置對準呢首，唔重新
+        // 洗牌、唔重新抽下一首。經下一首嚟嘅位置自然行前一步；
+        // 自己揀另一首就由佇列入面嗰首嘅位置繼續行；唔喺佇列
+        // 先以佢做起點重新洗牌（AlignShuffleToTrack）。
+        if (_shuffle) AlignShuffleToTrack(track);
         if (StartPlayback(track, track.CueStartSecs ?? 0, autoplay: true)
             && recordHistory)
-        {
-            if (_historyPos >= 0 && _historyPos < _history.Count
-                && _history[_historyPos] == track) return;
-            if (_historyPos < _history.Count - 1)
-                _history.RemoveRange(_historyPos + 1, _history.Count - _historyPos - 1);
-            _history.Add(track);
-            if (_history.Count > 500) _history.RemoveAt(0);
-            _historyPos = _history.Count - 1;
-        }
-        // 隨機+冇循環：每次切歌重新洗預覽 list（目前歌排頭），
-        // 下一首再重新抽，抽中邊首就將佢推上 list 第二位顯示。
-        if (_shuffle && _repeatMode == 0) // 管線背景預備，_current 未換入，唔好靠佢判斷
-        {
-            BuildShuffleQueue(track);
-            RefreshQueuePanel();
-        }
+            AddHistory(track);
+        if (_shuffle) RefreshQueuePanel();
     }
 
     // 用戶喺目前頁面揀歌：播放次序跟目前清單（播放清單本身次序／讚好／全部）。
@@ -712,9 +796,12 @@ public partial class MainWindow : Window
     {
         if (_visible.Contains(track))
         {
+            // 同一批歌就唔好重新洗牌打亂固定佇列；換咗清單
+            // （成員唔同）先按新清單以揀中嗰首做起點洗牌。
+            bool sameBase = _shuffle
+                && SameTrackSet(_visible, _shuffleBase);
             _queue = new List<Track>(_visible);
-            _pendingRandomNext = null;
-            if (_shuffle) BuildShuffleQueue(track);
+            if (_shuffle && !sameBase) BuildShuffleQueue(track);
         }
         PlayTrack(track, manualNav: true);
     }
@@ -725,7 +812,8 @@ public partial class MainWindow : Window
     // 但未播之前設定始位置係 work 嘅（CUE 分曲就係咁播），所以跳轉改為
     // 拆走舊管線、重建新管線由目標位置播，唔再依賴播緊改位置。
     private bool StartPlayback(Track track, double startSecs, bool autoplay,
-        bool useSkip = false, bool prepareInBackground = true)
+        bool useSkip = false, bool prepareInBackground = true,
+        double initialGain = 1)
     {
         if (track.IsMissing)
         {
@@ -745,6 +833,8 @@ public partial class MainWindow : Window
         }
         _playbackGen++; // 取消任何背景 seek 預備
         _seekPreparing = false;
+        _preparingTrack = null;
+        _pendingSeekSecs = null;
         // 同一首重播（單首循環/seek）：封面、歌詞、序列、Discord/SMTC
         // 封面都唔使重做，舊版每次重播同步解碼 512 封面+寫檔+重建歌詞
         // +捲序列，介面凍結幾秒。
@@ -754,13 +844,6 @@ public partial class MainWindow : Window
         {
             _reader = AudioReaders.Create(track.RealPath, startSecs,
                 out _lastSeekRoute);
-            _output = new WaveOutEvent
-            {
-                DesiredLatency = 200,
-                DeviceNumber = Math.Clamp(AudioSettings.OutputDevice, -1,
-                    Math.Max(-1, CachedDeviceCount() - 1)),
-            };
-            _output.Volume = (float)(VolumeSlider.Value / 100.0);
             _outputFromPreloadDeck = false;
             _outputStartedAt = DateTime.UtcNow;
             // 音訊鏈三條路共用 BuildAudioChain（Wiring.cs）
@@ -770,7 +853,17 @@ public partial class MainWindow : Window
             _eq = built.Eq;
             _fxBack = built.Back;
             _chainHead = built.Head;
-            _output.Init(_chainHead);
+            // 淡入嗰陣增益由 0 開始，Init/Play 之前定好，
+            // 唔好全音量出咗一截先俾 UpdateFade 壓返。
+            _fadeGain = new FadeGainSampleProvider(_chainHead)
+            {
+                Gain = (float)Math.Clamp(initialGain, 0, 1),
+            };
+            // 指定裝置 Init 失敗退回預設重試一次（見 PerfWarmup）
+            _output = InitOutputWithFallback(
+                Math.Clamp(AudioSettings.OutputDevice, -1,
+                    Math.Max(-1, CachedDeviceCount() - 1)),
+                (float)(VolumeSlider.Value / 100.0), _fadeGain);
             _output.PlaybackStopped += Output_PlaybackStopped;
             _manualStop = false;
             if (autoplay) _output.Play();
@@ -811,7 +904,9 @@ public partial class MainWindow : Window
         }
         else
         {
-            _activeLyricIndex = -1; // 歌詞唔重載，timer 會由頭高亮
+            // 歌詞唔重載：清走舊高亮行，未唱到第一行之前唔好
+            // 留住上一輪嗰行亮住；timer 會由頭高亮。
+            ClearActiveLyricHighlight();
         }
         SyncPlayState(autoplay);
         if (_fxFront != null)
@@ -835,6 +930,8 @@ public partial class MainWindow : Window
         bool sameTrack = _current == track;
         int gen = ++_playbackGen;
         _seekPreparing = true;
+        _preparingTrack = track;
+        _pendingSeekSecs = null; // 新預備取代舊 seek 意願
         _pendingAutoplay = autoplay;
         StopPlayback(manual: true);
         // 設定喺 UI 線程先拎，背景唔掂 UI 控件
@@ -849,6 +946,7 @@ public partial class MainWindow : Window
         AudioFxFrontEnd? fxFront = null;
         AudioFxBackEnd? fxBack = null;
         ISampleProvider? chainHead = null;
+        FadeGainSampleProvider? fadeGain = null;
         Exception? error = null;
         await System.Threading.Tasks.Task.Run(() =>
         {
@@ -856,8 +954,6 @@ public partial class MainWindow : Window
             {
                 reader = AudioReaders.Create(track.RealPath, startSecs,
                     out route);
-                output = new WaveOutEvent { DesiredLatency = 200, DeviceNumber = device };
-                output.Volume = volume;
                 // 同同步路同一條鏈：舊版呢度冇 AudioFx，變速/移調/
                 // 混響/防削波/略過靜音平時播歌全部唔生效。
                 var built = BuildAudioChain(
@@ -867,7 +963,9 @@ public partial class MainWindow : Window
                 eq = built.Eq;
                 fxBack = built.Back;
                 chainHead = built.Head;
-                output.Init(chainHead); // 預緩衝讀取亦喺背景
+                fadeGain = new FadeGainSampleProvider(chainHead);
+                // 指定裝置 Init 失敗退回預設重試一次（見 PerfWarmup）
+                output = InitOutputWithFallback(device, volume, fadeGain);
             }
             catch (Exception ex) { error = ex; }
         });
@@ -884,14 +982,18 @@ public partial class MainWindow : Window
             return;
         }
         _seekPreparing = false;
+        _preparingTrack = null;
         if (error != null || reader == null || output == null)
         {
+            _pendingSeekSecs = null;
             StatusText.Text = $"播放失敗：{track.Title}（{error?.Message}）";
             try { output?.Dispose(); } catch { }
             try { reader?.Dispose(); } catch { }
             SyncPlayState(false);
             return;
         }
+        try
+        {
         _reader = reader;
         _lastSeekRoute = route;
         _output = output;
@@ -900,6 +1002,7 @@ public partial class MainWindow : Window
         _fxFront = fxFront;
         _fxBack = fxBack;
         _chainHead = chainHead;
+        _fadeGain = fadeGain;
         _manualStop = false;
         _outputFromPreloadDeck = false;
         _outputStartedAt = DateTime.UtcNow;
@@ -913,6 +1016,29 @@ public partial class MainWindow : Window
         if (play) _output.Play();
         _seekSuppressUntil = DateTime.Now.AddMilliseconds(250);
         FinishStartPlayback(track, play, sameTrack);
+        }
+        catch (Exception ex)
+        {
+            // 換入中途失敗（Play/Finish 拋例外）：唔好留半換入
+            // 狀態俾 dispatcher handler 吞咗之後假播放。清走
+            // 管線欄位、停低狀態、顯示失敗，撳播放可以重試 _current。
+            _current = track;
+            StopPlayback(manual: true);
+            _fxFront = null; _fxBack = null; _norm = null; _eq = null;
+            _chainHead = null; _fadeGain = null;
+            _pendingSeekSecs = null;
+            StatusText.Text = $"播放失敗：{track.Title}（{ex.Message}）";
+            SyncPlayState(false);
+            return;
+        }
+        // 預備期間用戶 seek 過：換入完成先套用去目標位置，
+        // 播放/暫停意願跟 _pendingAutoplay，唔會變暫停。
+        if (_pendingSeekSecs is double pendingSeek)
+        {
+            _pendingSeekSecs = null;
+            if (Math.Abs(pendingSeek - startSecs) > 0.5)
+                SeekTo(pendingSeek);
+        }
     }
 
     private void StopPlayback(bool manual)
@@ -947,7 +1073,14 @@ public partial class MainWindow : Window
             if (!ReferenceEquals(sender, _output)) return;
             if (e.Exception == null)
             {
+                // 自然 EOF 但啱啱開始就停、離結尾仲遠：唔係播完，
+                // 係預載 deck/結尾靜音截斷等提早 EOF。舊版照
+                // AutoAdvanceOnce，成首歌俾跳過（開無縫換入預載
+                // deck 之後先現形，熄無縫自然 EOF 都行預載接歌，
+                // 所以熄咗都 keep 住）。重試同一首一次，唔跳歌。
+                if (TryHandleEarlyStop()) return;
                 _consecutivePlaybackFailures = 0;
+                _retryTrack = null; // 自然播完：重試窗口唔好留俾下一首/單首循環
                 AutoAdvanceOnce();
                 return;
             }
@@ -996,6 +1129,40 @@ public partial class MainWindow : Window
             _failedOutput = null;
             AutoAdvanceOnce();
         });
+    }
+
+    // 提早停（啱啱開始、離有效結尾仲遠）唔當播完：用正常管線
+    // 重試同一首一次；重試過都提早停就停喺嗰首俾用戶決定，
+    // 唔好自動跳過成首。真短歌/短分曲（剩餘唔遠）唔受影響，
+    // 照常自動下一首。回傳 true 表示已處理、唔好再推進。
+    private bool TryHandleEarlyStop()
+    {
+        if (_current == null || _output == null) return false;
+        if (DateTime.UtcNow - _outputStartedAt > TimeSpan.FromSeconds(3))
+            return false;
+        if (RemainingSourceSecs(out _, out double segment)
+                is not double remaining
+            || segment <= 5 || remaining <= 3)
+            return false;
+        _failedOutput = _output;
+        bool alreadyRetried = _retryTrack == _current
+            && DateTime.UtcNow - _retryAt < TimeSpan.FromSeconds(60);
+        if (alreadyRetried)
+        {
+            StatusText.Text = $"播放提早中斷：{_current.Title}";
+            SyncPlayState(false);
+            return true;
+        }
+        _retryTrack = _current;
+        _retryAt = DateTime.UtcNow;
+        var track = _current;
+        double cueStart = track.CueStartSecs ?? 0;
+        double pos = Math.Max(cueStart, HeardAbsSecs() - 0.25);
+        if (track.CueEndSecs is double cueEnd)
+            pos = Math.Min(pos, Math.Max(cueStart, cueEnd - 0.5));
+        _failedOutput = null;
+        StartPlayback(track, pos, autoplay: true);
+        return true;
     }
 
     // 自然播完自動下一首（事件/計時器保底共用）：有預載 deck 就
@@ -1050,6 +1217,9 @@ public partial class MainWindow : Window
             if (DateTime.UtcNow - _stoppedSeenAt
                 < TimeSpan.FromMilliseconds(600))
                 return false;
+            // 提早停離結尾仲遠：同 PlaybackStopped 一樣重試同一首，
+            // 保底唔好搶先跳過成首。
+            if (TryHandleEarlyStop()) return true;
             AutoAdvanceOnce();
             return true;
         }
@@ -1057,7 +1227,7 @@ public partial class MainWindow : Window
         if (_output.PlaybackState != PlaybackState.Playing
             || _fxFront is not { SkipTrailingSilenceEnabled: true } front
             || !double.IsFinite(front.AudibleEndSeconds)
-            || front.AudibleEndSeconds <= (_current.CueStartSecs ?? 0))
+            || front.AudibleEndSeconds <= (_current.CueStartSecs ?? 0) + 1)
         {
             _endWatchOutput = null;
             _endWatchDeadline = DateTime.MaxValue;
@@ -1090,96 +1260,105 @@ public partial class MainWindow : Window
 
     private List<Track> ActiveOrder()
     {
-        // 開隨機就有一條洗好 list：全部循環跟住行；冇循環係預覽，
-        // 下一首重新抽（抽中推上第二位，顯示同實際一致）。
+        // 開隨機係固定洗牌佇列（舊版做法）：面板、預載、實際
+        // 下一首全部沿同一份佇列行，唔每首重新抽。
         if (_shuffle)
         {
-            if (_shuffleQueue.Count == 0
-                || (_current != null && !_shuffleQueue.Contains(_current)
-                    && _queue.Contains(_current)))
-                BuildShuffleQueue(_current);
+            SyncShuffleQueue();
+            EnsureEndlessShuffleQueue();
             if (_shuffleQueue.Count > 0) return _shuffleQueue;
         }
         if (_queue.Count > 0) return _queue;
         return _all;
     }
 
-    // 下一首（唔郁狀態）：crossfade/無縫預載同 PlayRelative 共用同一邏輯，
-    // 保證序列面板、預載、實際下一首一致。endlessNewRound 表示要開新一輪洗牌。
+    // 下一首（唔郁播放狀態）：crossfade/無縫預載同 PlayRelative
+    // 共用同一邏輯，保證序列面板、預載、實際下一首一致。
+    // 開隨機只沿固定洗牌佇列行去 _shufflePos + 1，唔重新抽；
+    // endlessNewRound 表示候選已跨入預先接上嘅下一輪。
     private Track? PeekNext(bool auto, out bool endlessNewRound)
     {
-endlessNewRound = false;
+        endlessNewRound = false;
         if (_manualQueue.Count > 0) return _manualQueue[0];
         if (auto && _repeatMode == 2) return _current;
-        // 隨機+冇循環：每次下一首重新隨機抽（預載抽定一次，唔重抽）。
-        if (_shuffle && _repeatMode == 0)
+        if (_shuffle)
         {
-            // cueSkipInstrumental：自動推進唔播伴奏分曲。手動抽定嘅
-            // 伴奏到自動推進嗰陣要重抽，唔好照播。
-            if (auto && CueSkipInstrumentalSetting
-                && _pendingRandomNext != null
-                && IsCueInstrumental(_pendingRandomNext))
-                _pendingRandomNext = null;
-            if (_pendingRandomNext == null)
+            SyncShuffleQueue();
+            if (_shuffleQueue.Count == 0) return null;
+            if (_current != null
+                && (_shufflePos < 0 || _shufflePos >= _shuffleQueue.Count
+                    || _shuffleQueue[_shufflePos] != _current))
+                AlignShuffleToTrack(_current);
+            EnsureEndlessShuffleQueue();
+            int startPos = _shufflePos;
+            int startRound = _shuffleRoundIdx;
+            // 最多行晒成條佇列再加一輪：自動略過伴奏/缺檔嗰陣
+            // 要跨輪搵，全部都係伴奏就停，唔無限接新輪。
+            int maxSteps = _shuffleQueue.Count
+                + Math.Max(1, _shuffleBase.Count) + 1;
+            for (int step = 1; step <= maxSteps; step++)
             {
-                _pendingRandomNext = DrawRandomNext(auto);
-                if (_pendingRandomNext != null)
+                int idx = startPos + step;
+                if (idx >= _shuffleQueue.Count)
                 {
-                    // 抽中邊首即推上預覽 list 第二位，面板顯示嘅
-                    // 下一首就係實際會播嗰首。
-                    _shuffleQueue.Remove(_pendingRandomNext);
-                    int at = _current != null && _shuffleQueue.Contains(_current)
-                        ? _shuffleQueue.IndexOf(_current) + 1 : 0;
-                    _shuffleQueue.Insert(Math.Min(at, _shuffleQueue.Count),
-                        _pendingRandomNext);
-                    RefreshQueuePanel();
+                    if (_repeatMode == 0)
+                    {
+                        // 無限隨機：預先接下一輪，唔停、唔繞返
+                        // 舊佇列頭。新一輪第一首避開今輪最後一首。
+                        if (!EnsureEndlessShuffleQueue(force: true)
+                            && _shuffleBase.Count >= 2)
+                            return null;
+                        if (idx >= _shuffleQueue.Count)
+                        {
+                            // 得一首歌冇得避，照舊版重播嗰首。
+                            idx = 0;
+                        }
+                    }
+                    else
+                    {
+                        // 全部循環沿本輪同一份次序繞返頭；單曲
+                        // 循環手動下一首同樣沿佇列行、到尾繞返頭。
+                        idx %= _shuffleQueue.Count;
+                    }
                 }
+                var cand = _shuffleQueue[idx];
+                if (cand.IsMissing) continue;
+                // cueSkipInstrumental 淨係自動推進略過；手動下一首
+                // 照播（用戶明確想聽）。
+                if (auto && CueSkipInstrumentalSetting
+                    && IsCueInstrumental(cand))
+                    continue;
+                endlessNewRound = _repeatMode == 0
+                    && ShuffleRoundIndexAt(idx) > startRound;
+                return cand;
             }
-            return _pendingRandomNext;
+            return null;
         }
         // 手動下一首：如果之前按過上一首，沿歷史向前返
         if (!auto && _historyPos >= 0 && _historyPos < _history.Count - 1)
             return _history[_historyPos + 1];
         var order = ActiveOrder();
         if (order.Count == 0) return null;
-        int idx = _current == null ? -1 : order.IndexOf(_current);
+        int idx2 = _current == null ? -1 : order.IndexOf(_current);
         for (int step = 0; step < order.Count; step++)
         {
-            idx++;
-            if (idx >= order.Count)
+            idx2++;
+            if (idx2 >= order.Count)
             {
                 // loopListAtEnd：清單播完自動由頭播（設定頁開關，
                 // 舊版冇消費端）。唔開就跟循環模式：關=停。
                 if (_repeatMode == 0 && auto
                     && AppSettings.Get("loopListAtEnd") != "1")
                     return null;
-                idx = 0; // 全部循環行完由頭同一序列；手動下一首到尾都返頭
+                idx2 = 0; // 全部循環行完由頭同一序列；手動下一首到尾都返頭
             }
-            if (order[idx].IsMissing) continue;
-            // cueSkipInstrumental 淨係自動推進略過；手動下一首/手動
-            // 揀歌照播（用戶明確想聽）。全部都係伴奏就回 null 停，
-            // 唔好無限循環搵。
+            if (order[idx2].IsMissing) continue;
             if (auto && CueSkipInstrumentalSetting
-                && IsCueInstrumental(order[idx]))
+                && IsCueInstrumental(order[idx2]))
                 continue;
-            return order[idx];
+            return order[idx2];
         }
         return null;
-    }
-
-    // 重新隨機抽一首：唔抽目前嗰首，盡量避開連續同一歌手。
-    private Track? DrawRandomNext(bool auto = false)
-    {
-        var source = _shuffleQueue.Count > 0 ? _shuffleQueue
-            : _queue.Count > 0 ? _queue : _all;
-        var pool = source.Where(t => !t.IsMissing && t != _current
-            && !(auto && CueSkipInstrumentalSetting
-                 && IsCueInstrumental(t))).ToList();
-        if (pool.Count == 0) return null;
-        var diffArtist = _current == null ? pool
-            : pool.Where(t => !SameArtist(_current, t)).ToList();
-        var pickFrom = diffArtist.Count > 0 ? diffArtist : pool;
-        return pickFrom[_rng.Next(pickFrom.Count)];
     }
 
     private void PlayRelative(int delta, bool auto = false)
@@ -1196,18 +1375,37 @@ endlessNewRound = false;
             }
             var order = ActiveOrder();
             if (order.Count == 0) return;
-            int idx = _current == null ? 0 : order.IndexOf(_current);
+            // 開隨機+循環關閉去到佇列頭就重播目前嗰首（舊版）：
+            // 唔繞去今輪佇列尾嗰啲未播嘅歌。
+            if (_shuffle && _repeatMode == 0 && _shufflePos <= 0
+                && _current != null)
+            {
+                PlayTrack(_current, recordHistory: false,
+                    manualNav: true);
+                return;
+            }
+            int idx = _shuffle
+                ? _shufflePos
+                : _current == null ? 0 : order.IndexOf(_current);
             for (int step = 0; step < order.Count; step++)
             {
                 idx--;
                 if (idx < 0) idx = order.Count - 1;
                 if (!order[idx].IsMissing)
-                { PlayTrack(order[idx], manualNav: true); return; }
+                {
+                    // 歷史到頭 wrap 去清單尾嗰步唔記入歷史：
+                    // 記咗嘅話再撳上一首會沿歷史彈返 wrap 前
+                    // 嗰首，兩首之間乒乓；唔記就繼續沿清單次序行。
+                    PlayTrack(order[idx], recordHistory: false,
+                        manualNav: true);
+                    return;
+                }
             }
             return;
         }
-        bool redrawRandom = _shuffle && _repeatMode == 0;
-        if (!auto && !redrawRandom
+        // 開隨機下一首永遠沿固定佇列行，唔俾歷史向前覆蓋；
+        // 撳完上一首再撳下一首，佇列位置 +1 自然返去啱啱嗰首。
+        if (!auto && !_shuffle
             && _historyPos >= 0 && _historyPos < _history.Count - 1)
         {
             _historyPos++;
@@ -1222,58 +1420,459 @@ endlessNewRound = false;
             return;
         }
         // 有預載好嘅下一首 deck 就即刻換入（手動下一首/自動下一首
-        // 都係），唔使等背景開檔；SwapToNext 自己消費手動佇列同
-        // pending 隨機、記歷史。deck 唔啱身份/未砌好就照舊路，
-        // 佇列消費喺下面做返，唔好兩邊都消費。
+        // 都係），唔使等背景開檔；SwapToNext 自己消費手動佇列、
+        // 對準隨機佇列位置、記歷史。deck 唔啱身份/未砌好就照
+        // 舊路，佇列消費喺下面做返，唔好兩邊都消費。
         if (!auto) { _manualNavTarget = next; _manualNavAt = DateTime.UtcNow; }
         if (SwapToNext(next, wantFade: false, remainingSource: 0,
-                EffectivePlaySpeed, requirePreloaded: true))
-        {
-            if (_shuffle && _repeatMode == 0)
-            {
-                BuildShuffleQueue(next);
-                RefreshQueuePanel();
-            }
+                EffectivePlaySpeed, requirePreloaded: true,
+                manual: !auto))
             return;
-        }
         if (_manualQueue.Count > 0 && _manualQueue[0] == next)
             ConsumeManualQueue();
-        _pendingRandomNext = null; // 抽咗就用，下一首再重新抽
         PlayTrack(next, manualNav: !auto);
     }
 
-    // 真隨機：Fisher-Yates 均勻洗牌，再修復相鄰同一歌手（同後面唔同歌手交換）。
-    private void BuildShuffleQueue(Track? first, Track? avoidFirst = null)
+    // ---------- 舊版固定隨機佇列 ----------
+    // 開隨機嗰刻將目前清單一次過洗牌生成固定佇列，播緊嗰首做
+    // 起點唔切走；之後下一首/上一首/播完自動切歌只沿佇列行，
+    // 唔每首重新洗牌或者重新抽。閂咗再開先生成新佇列。
+    // 循環關閉 = 無限隨機：剩返唔夠 20 首預先接下一輪洗牌，
+    // 新一輪第一首避開今輪最後一首；全部循環捨棄預接輪次，
+    // 沿本輪同一份次序繞返頭；單曲循環手動下一首沿佇列行。
+    // 洗牌質素跟舊版：真隨機均勻排列、唔推後最近播過、相鄰
+    // 同一主歌手交換修復。
+
+    private static bool SameTrackSet(
+        IEnumerable<Track> a, IEnumerable<Track> b)
     {
-        var pool = _queue.Where(t => !t.IsMissing).ToList();
-        if (pool.Count == 0) pool = _all.Where(t => !t.IsMissing).ToList();
-        for (int i = pool.Count - 1; i > 0; i--)
-        {
-            int j = _rng.Next(i + 1);
-            (pool[i], pool[j]) = (pool[j], pool[i]);
-        }
-        if (first != null) { pool.Remove(first); pool.Insert(0, first); }
-        else if (avoidFirst != null && pool.Count > 1 && pool[0] == avoidFirst)
-            (pool[0], pool[1]) = (pool[1], pool[0]);
-        for (int i = 1; i < pool.Count; i++)
-        {
-            if (!SameArtist(pool[i - 1], pool[i])) continue;
-            // 修復掃描有上限：同歌手佔多數嗰陣全掃係 O(n²)，搵唔到就算
-            for (int j = i + 1; j < Math.Min(pool.Count, i + 64); j++)
-            {
-                if (!SameArtist(pool[i - 1], pool[j])
-                    && (j + 1 >= pool.Count || !SameArtist(pool[j + 1], pool[i])))
-                {
-                    (pool[i], pool[j]) = (pool[j], pool[i]);
-                    break;
-                }
-            }
-        }
-        _shuffleQueue = pool;
+        var setA = new HashSet<Track>(a.Where(t => !t.IsMissing));
+        var setB = new HashSet<Track>(b.Where(t => !t.IsMissing));
+        return setA.SetEquals(setB);
     }
 
-    // ArtistKey 快取：舊版每次比較都 Trim+配置字串，洗牌修復 O(n²)
-    // 比較即幾十萬次配置，撳隨機/切歌都卡。
+    private void NormalizeShuffleRounds()
+    {
+        if (_shuffleRoundLens.Sum() != _shuffleQueue.Count)
+        {
+            _shuffleRoundLens = _shuffleQueue.Count > 0
+                ? new List<int> { _shuffleQueue.Count }
+                : new List<int>();
+            _shuffleRoundIdx = 0;
+        }
+        if (_shuffleRoundIdx < 0) _shuffleRoundIdx = 0;
+        if (_shuffleRoundIdx >= _shuffleRoundLens.Count)
+            _shuffleRoundIdx = Math.Max(0, _shuffleRoundLens.Count - 1);
+    }
+
+    private (int Start, int End) ShuffleRoundBounds(int idx)
+    {
+        NormalizeShuffleRounds();
+        int start = 0;
+        for (int i = 0; i < idx && i < _shuffleRoundLens.Count; i++)
+            start += _shuffleRoundLens[i];
+        int len = idx >= 0 && idx < _shuffleRoundLens.Count
+            ? _shuffleRoundLens[idx] : 0;
+        return (start, start + len);
+    }
+
+    private int ShuffleRoundIndexAt(int pos)
+    {
+        NormalizeShuffleRounds();
+        if (pos < 0 || _shuffleRoundLens.Count == 0) return 0;
+        int start = 0;
+        for (int i = 0; i < _shuffleRoundLens.Count; i++)
+        {
+            if (pos < start + _shuffleRoundLens[i]) return i;
+            start += _shuffleRoundLens[i];
+        }
+        return _shuffleRoundLens.Count - 1;
+    }
+
+    private void UpdateShuffleRoundIdxFromPos()
+    {
+        if (_shufflePos < 0 || _shuffleRoundLens.Count == 0) return;
+        _shuffleRoundIdx = ShuffleRoundIndexAt(_shufflePos);
+    }
+
+    private void SetShuffleSingleRound()
+    {
+        _shuffleRoundLens = _shuffleQueue.Count > 0
+            ? new List<int> { _shuffleQueue.Count }
+            : new List<int>();
+        _shuffleRoundIdx = 0;
+    }
+
+    // 按 keep(track, pos) 過濾佇列，同步重算輪次邊界同位置。
+    // 目前位置嗰首被剔走嗰陣，位置退去佢前面一格，下一首
+    // 就係原本跟住佢嗰首，唔跳返佇列頭。
+    private void FilterShuffleQueue(Func<Track, int, bool> keep)
+    {
+        NormalizeShuffleRounds();
+        var segOfPos = new List<int>(_shuffleQueue.Count);
+        for (int seg = 0; seg < _shuffleRoundLens.Count; seg++)
+            for (int i = 0; i < _shuffleRoundLens[seg]; i++)
+                segOfPos.Add(seg);
+        var kept = new List<Track>(_shuffleQueue.Count);
+        var newLens = _shuffleRoundLens.Select(_ => 0).ToList();
+        int oldPos = _shufflePos;
+        int newPos = -1;
+        int keptBeforePos = 0;
+        for (int pos = 0; pos < _shuffleQueue.Count; pos++)
+        {
+            if (!keep(_shuffleQueue[pos], pos)) continue;
+            if (pos < oldPos) keptBeforePos++;
+            if (pos == oldPos) newPos = kept.Count;
+            kept.Add(_shuffleQueue[pos]);
+            if (pos < segOfPos.Count) newLens[segOfPos[pos]]++;
+        }
+        _shuffleQueue = kept;
+        _shuffleRoundLens = newLens.Where(n => n > 0).ToList();
+        _shufflePos = newPos >= 0 ? newPos : keptBeforePos - 1;
+        if (_shufflePos >= _shuffleQueue.Count)
+            _shufflePos = _shuffleQueue.Count - 1;
+        UpdateShuffleRoundIdxFromPos();
+    }
+
+    private void InsertIntoShuffleRound(
+        int insertAt, int seg, List<Track> tracks)
+    {
+        if (tracks.Count == 0) return;
+        NormalizeShuffleRounds();
+        if (_shuffleRoundLens.Count == 0)
+        {
+            _shuffleRoundLens = new List<int> { 0 };
+            seg = 0;
+        }
+        if (seg < 0 || seg >= _shuffleRoundLens.Count)
+            seg = _shuffleRoundIdx;
+        insertAt = Math.Clamp(insertAt, 0, _shuffleQueue.Count);
+        _shuffleQueue.InsertRange(insertAt, tracks);
+        _shuffleRoundLens[seg] += tracks.Count;
+        if (insertAt <= _shufflePos) _shufflePos += tracks.Count;
+        UpdateShuffleRoundIdxFromPos();
+    }
+
+    // 開全部循環：捨棄預接嘅未來輪次同之前輪次，淨返本輪
+    // 隨機次序循環，唔重新洗牌、唔跟原本次序。
+    private bool TruncateShuffleToCurrentRound()
+    {
+        NormalizeShuffleRounds();
+        UpdateShuffleRoundIdxFromPos();
+        if (_shuffleRoundLens.Count <= 1) return false;
+        var (start, end) = ShuffleRoundBounds(_shuffleRoundIdx);
+        _shuffleQueue = _shuffleQueue.GetRange(start, end - start);
+        if (_shufflePos >= 0) _shufflePos -= start;
+        SetShuffleSingleRound();
+        return true;
+    }
+
+    // 真隨機：Fisher-Yates 均勻洗牌，再修復相鄰同一主歌手。
+    // keepFirst 保留做佇列頭；avoidFirst 唔做新一輪第一首，
+    // 洗完其餘先隨機插返去唔同歌手鄰居之間。
+    private List<Track> ShuffleTracks(
+        List<Track> baseTracks, Track? keepFirst, Track? avoidFirst)
+    {
+        var rest = baseTracks.Where(t => t != keepFirst).ToList();
+        Track? insertLater = null;
+        if (avoidFirst != null && rest.Count > 1
+            && rest.Contains(avoidFirst))
+        {
+            insertLater = avoidFirst;
+            rest.RemoveAll(t => t == avoidFirst);
+        }
+        for (int i = rest.Count - 1; i > 0; i--)
+        {
+            int j = _rng.Next(i + 1);
+            (rest[i], rest[j]) = (rest[j], rest[i]);
+        }
+        var seq = new List<Track>(rest.Count
+            + (keepFirst != null ? 1 : 0)
+            + (insertLater != null ? 1 : 0));
+        if (keepFirst != null) seq.Add(keepFirst);
+        seq.AddRange(rest);
+
+        var distinctArtists = new HashSet<string>(
+            seq.Select(t => t.ArtistKey).Where(a => a.Length > 0));
+        if (distinctArtists.Count > 1)
+        {
+            int firstMovable = keepFirst != null ? 1 : 0;
+            string ArtistAtAfterSwap(int pos, int i, int j)
+                => (pos == i ? seq[j]
+                    : pos == j ? seq[i] : seq[pos]).ArtistKey;
+            bool SwapKeepsClean(int i, int j)
+            {
+                foreach (int pos in new[]
+                         { i - 1, i, i + 1, j - 1, j, j + 1 })
+                {
+                    if (pos <= 0 || pos >= seq.Count) continue;
+                    string a = ArtistAtAfterSwap(pos, i, j);
+                    if (a.Length > 0
+                        && a == ArtistAtAfterSwap(pos - 1, i, j))
+                        return false;
+                }
+                return true;
+            }
+            for (int i = 1; i < seq.Count; i++)
+            {
+                string cur = seq[i].ArtistKey;
+                if (cur.Length == 0 || cur != seq[i - 1].ArtistKey)
+                    continue;
+                int found = -1;
+                for (int attempt = 0; attempt < 96
+                     && seq.Count - firstMovable > 1; attempt++)
+                {
+                    int j = firstMovable
+                        + _rng.Next(seq.Count - firstMovable);
+                    if (j == i || seq[j].ArtistKey == cur) continue;
+                    if (SwapKeepsClean(i, j)) { found = j; break; }
+                }
+                if (found < 0)
+                {
+                    for (int j = firstMovable; j < seq.Count; j++)
+                    {
+                        if (j == i || seq[j].ArtistKey == cur) continue;
+                        if (SwapKeepsClean(i, j)) { found = j; break; }
+                    }
+                }
+                if (found >= 0)
+                    (seq[i], seq[found]) = (seq[found], seq[i]);
+            }
+        }
+
+        if (insertLater != null)
+        {
+            string avoidArtist = insertLater.ArtistKey;
+            bool CleanInsertAt(int pos)
+            {
+                string prev = seq[pos - 1].ArtistKey;
+                string? next = pos < seq.Count
+                    ? seq[pos].ArtistKey : null;
+                return prev != avoidArtist && next != avoidArtist;
+            }
+            int insertAt = seq.Count;
+            for (int attempt = 0; attempt < 96; attempt++)
+            {
+                int pos = 1 + _rng.Next(seq.Count);
+                if (CleanInsertAt(pos)) { insertAt = pos; break; }
+            }
+            if (insertAt == seq.Count && !CleanInsertAt(insertAt))
+            {
+                for (int pos = 1; pos <= seq.Count; pos++)
+                    if (CleanInsertAt(pos)) { insertAt = pos; break; }
+            }
+            seq.Insert(insertAt, insertLater);
+        }
+        return seq;
+    }
+
+    private void BuildShuffleQueue(Track? first, Track? avoidFirst = null)
+    {
+        var baseTracks = _queue.Where(t => !t.IsMissing).ToList();
+        bool baseIsAll = baseTracks.Count == 0
+            || (_navOrder == null && SameTrackSet(baseTracks, _all));
+        if (baseTracks.Count == 0)
+            baseTracks = _all.Where(t => !t.IsMissing).ToList();
+        if (first != null && !first.IsMissing
+            && !baseTracks.Contains(first) && _all.Contains(first))
+        {
+            // 目前歌唔喺睇緊/播放緊嘅清單：跟舊版用成個歌庫
+            // 洗牌，唔好令目前嗰首跌出佇列。
+            baseTracks = _all.Where(t => !t.IsMissing).ToList();
+            baseIsAll = true;
+        }
+        _shuffleBase = new List<Track>(baseTracks);
+        _shuffleBaseIsAll = baseIsAll;
+        _manualShuffleTracks.Clear();
+        _shuffleQueue = ShuffleTracks(baseTracks, first, avoidFirst);
+        _shufflePos = first != null ? 0 : -1;
+        SetShuffleSingleRound();
+        EnsureEndlessShuffleQueue();
+    }
+
+    // 無限隨機滾動佇列：剩返唔夠 20 首（或者唔夠成輪）就
+    // 預先洗好下一輪接喺尾，目前歌後面永遠有下一首；播過嘅
+    // 前段定期修剪保留最近 100 首，佇列唔無限增長。
+    private bool EnsureEndlessShuffleQueue(bool force = false)
+    {
+        if (!_shuffle || _repeatMode != 0
+            || _shuffleQueue.Count == 0 || _shuffleBase.Count < 2)
+            return false;
+        NormalizeShuffleRounds();
+        if (_shufflePos > 200)
+        {
+            int trim = _shufflePos - 100;
+            _shuffleQueue.RemoveRange(0, trim);
+            _shufflePos -= trim;
+            int left = trim;
+            while (left > 0 && _shuffleRoundLens.Count > 0)
+            {
+                int take = Math.Min(left, _shuffleRoundLens[0]);
+                _shuffleRoundLens[0] -= take;
+                left -= take;
+                if (_shuffleRoundLens[0] == 0)
+                {
+                    _shuffleRoundLens.RemoveAt(0);
+                    if (_shuffleRoundIdx > 0) _shuffleRoundIdx--;
+                }
+            }
+            UpdateShuffleRoundIdxFromPos();
+        }
+        int remaining = _shuffleQueue.Count - 1 - _shufflePos;
+        int threshold = Math.Min(_shuffleBase.Count, 20);
+        if (!force && remaining >= threshold) return false;
+        var allSet = new HashSet<Track>(_all);
+        var baseValid = _shuffleBase
+            .Where(t => !t.IsMissing && allSet.Contains(t)).ToList();
+        if (baseValid.Count < 2) return false;
+        var cycle = ShuffleTracks(
+            baseValid, null, _shuffleQueue[^1]);
+        if (cycle.Count == 0) return false;
+        _shuffleQueue.AddRange(cycle);
+        _shuffleRoundLens.Add(cycle.Count);
+        return true;
+    }
+
+    // 佇列同歌庫/清單同步：刪走嘅歌剔走；新加入屬於原本
+    // 清單嘅歌排入本輪尾，唔重新洗牌打亂排好嘅次序。
+    // syncBaseMembership 用喺清單成員真係改咗嗰陣（清單編輯、
+    // 拖放加入目前清單）；平時淨同步成個歌庫嗰種 base。
+    private void SyncShuffleQueue(bool syncBaseMembership = false)
+    {
+        if (!_shuffle) return;
+        if (_shuffleQueue.Count == 0)
+        {
+            if (_all.Any(t => !t.IsMissing))
+                BuildShuffleQueue(_current);
+            return;
+        }
+        var allSet = new HashSet<Track>(_all);
+        List<Track>? source = syncBaseMembership
+            ? _queue.Where(t => !t.IsMissing).ToList()
+            : _shuffleBaseIsAll
+                ? _all.Where(t => !t.IsMissing).ToList()
+                : null;
+        var sourceSet = source == null
+            ? null : new HashSet<Track>(source);
+        FilterShuffleQueue((t, pos) =>
+            pos == _shufflePos
+            || _manualShuffleTracks.Contains(t)
+            || (allSet.Contains(t)
+                && (sourceSet == null || sourceSet.Contains(t))));
+        if (source != null && sourceSet != null)
+        {
+            _shuffleBase.RemoveAll(t =>
+                !sourceSet.Contains(t) && t != _current
+                && !_manualShuffleTracks.Contains(t));
+            var inBase = new HashSet<Track>(_shuffleBase);
+            var newTracks = source
+                .Where(t => !inBase.Contains(t))
+                .Distinct().ToList();
+            if (newTracks.Count > 0)
+            {
+                int roundEnd = ShuffleRoundBounds(_shuffleRoundIdx).End;
+                InsertIntoShuffleRound(
+                    roundEnd, _shuffleRoundIdx, newTracks);
+                _shuffleBase.AddRange(newTracks);
+            }
+            if (syncBaseMembership)
+                _shuffleBaseIsAll = _navOrder == null
+                    && SameTrackSet(source, _all);
+        }
+        if (_repeatMode == 1) TruncateShuffleToCurrentRound();
+        EnsureEndlessShuffleQueue();
+    }
+
+    // 將佇列位置對準呢首：經下一首嚟嘅係位置 +1 嗰個出現；
+    // 自己揀嘅揀最接近目前位置嗰個出現（滾動佇列同一首會喺
+    // 唔同輪出現，唔好用 IndexOf 跳返上一輪）；唔喺佇列先
+    // 以佢做起點重新洗牌。
+    private void AlignShuffleToTrack(Track track)
+    {
+        SyncShuffleQueue();
+        if (_shuffleQueue.Count == 0)
+        {
+            BuildShuffleQueue(track);
+            return;
+        }
+        if (_shufflePos >= 0 && _shufflePos < _shuffleQueue.Count
+            && _shuffleQueue[_shufflePos] == track)
+        {
+            EnsureEndlessShuffleQueue();
+            return;
+        }
+        int best = -1;
+        int bestDist = int.MaxValue;
+        for (int i = 0; i < _shuffleQueue.Count; i++)
+        {
+            if (_shuffleQueue[i] != track) continue;
+            int dist = _shufflePos < 0 ? i : Math.Abs(i - _shufflePos);
+            // 距離一樣優先揀前面嗰個（下一首候選），唔退返上一首。
+            if (dist < bestDist
+                || (dist == bestDist && i > _shufflePos && best < _shufflePos))
+            {
+                best = i;
+                bestDist = dist;
+            }
+        }
+        if (best >= 0)
+        {
+            _shufflePos = best;
+            UpdateShuffleRoundIdxFromPos();
+            EnsureEndlessShuffleQueue();
+            return;
+        }
+        BuildShuffleQueue(track);
+    }
+
+    // 新增至佇列：開隨機直接插入固定佇列目前位置之後（舊版），
+    // 原本喺佇列其他位置嘅先剔走再插入唔重複；閂隨機入
+    // 手動佇列，播晒先跟返原本次序。回傳實際排入首數。
+    private int AddToQueueNext(List<Track> tracks)
+    {
+        var valid = tracks.Where(t => !t.IsMissing).ToList();
+        if (valid.Count == 0) return 0;
+        if (!_shuffle)
+        {
+            _manualQueue.AddRange(valid);
+            InvalidateGaplessPreload();
+            RefreshQueuePanel();
+            return valid.Count;
+        }
+        SyncShuffleQueue();
+        if (_shuffleQueue.Count == 0) BuildShuffleQueue(_current);
+        var idSet = new HashSet<Track>(valid);
+        FilterShuffleQueue((t, pos) =>
+            pos == _shufflePos || !idSet.Contains(t));
+        int insertAt = _shufflePos < 0
+            ? 0
+            : Math.Min(_shufflePos + 1, _shuffleQueue.Count);
+        var toInsert = valid.Where(t => t != _current).ToList();
+        InsertIntoShuffleRound(insertAt, _shuffleRoundIdx, toInsert);
+        _shuffleBase.RemoveAll(t =>
+            idSet.Contains(t) && t != _current);
+        foreach (var t in toInsert)
+        {
+            _manualShuffleTracks.Add(t);
+            if (!_shuffleBase.Contains(t)) _shuffleBase.Add(t);
+        }
+        InvalidateGaplessPreload();
+        RefreshQueuePanel();
+        return toInsert.Count;
+    }
+
+    private void ClearShuffleQueue()
+    {
+        _shuffleQueue = new List<Track>();
+        _shuffleBase = new List<Track>();
+        _shuffleBaseIsAll = false;
+        _shufflePos = -1;
+        _shuffleRoundLens = new List<int>();
+        _shuffleRoundIdx = 0;
+        _manualShuffleTracks.Clear();
+    }
+
+    // ArtistKey 已快取主歌手，洗牌修復比較唔再逐次配置字串。
     private static bool SameArtist(Track a, Track b)
         => a.ArtistKey.Length > 0 && a.ArtistKey == b.ArtistKey;
 
@@ -1281,12 +1880,25 @@ endlessNewRound = false;
     {
         _shuffle = !_shuffle;
         AppSettings.Set("shuffle", _shuffle ? "1" : "0");
-        _pendingRandomNext = null;
-        InvalidateGaplessPreload(); // 下一首會重抽，舊預載唔啱用
+        InvalidateGaplessPreload(); // 下一首跟新次序，舊預載唔啱用
         if (_shuffle)
         {
             if (_queue.Count == 0) _queue = new List<Track>(_all);
             BuildShuffleQueue(_current);
+            // 開隨機之前排入嘅手動佇列，照舊版插入固定佇列
+            // 目前位置之後，唔留喺另一條路同佇列打架。
+            if (_manualQueue.Count > 0)
+            {
+                var manual = new List<Track>(_manualQueue);
+                _manualQueue.Clear();
+                AddToQueueNext(manual);
+            }
+        }
+        else
+        {
+            // 閂隨機丟棄佇列，之後跟返原本歌單次序，由目前
+            // 歌曲喺原本歌單嘅位置繼續行（舊版）。
+            ClearShuffleQueue();
         }
         UpdateShuffleRepeatButtons();
         if (ShuffleButton.Content is FrameworkElement shuffleIcon)
@@ -1300,16 +1912,22 @@ endlessNewRound = false;
     {
         _repeatMode = (_repeatMode + 1) % 3;
         AppSettings.SetDouble("repeatMode", _repeatMode);
-        _pendingRandomNext = null;
         InvalidateGaplessPreload(); // 循環規則變咗，下一首可能唔同
-        if (_shuffle && _repeatMode == 1
-            && (_shuffleQueue.Count == 0
-                || (_current != null && !_shuffleQueue.Contains(_current))))
+        if (_shuffle)
         {
-            // 轉去全部循環跟返預覽嗰條 list 行，唔重新洗走用戶睇啱嗰條；
-            // 只有 list 空/目前歌唔喺入面先重建。
-            if (_queue.Count == 0) _queue = new List<Track>(_all);
-            BuildShuffleQueue(_current);
+            if (_shuffleQueue.Count == 0
+                || (_current != null
+                    && !_shuffleQueue.Contains(_current)))
+            {
+                if (_queue.Count == 0) _queue = new List<Track>(_all);
+                BuildShuffleQueue(_current);
+            }
+            // 中途開全部循環即捨棄預接嘅未來輪次，沿本輪次序
+            // 循環；閂返循環就恢復無限隨機預接下一輪（舊版）。
+            else if (_repeatMode == 1)
+                TruncateShuffleToCurrentRound();
+            else if (_repeatMode == 0)
+                EnsureEndlessShuffleQueue();
         }
         UpdateShuffleRepeatButtons();
         if (RepeatButton.Content is FrameworkElement repeatIcon)
@@ -1453,23 +2071,29 @@ endlessNewRound = false;
     }
 
     private static void WriteLinesAtomic(string name, string[] lines)
-    {
-        string path = Path.Combine(NativeDataDir, name);
-        string tmp = path + ".tmp";
-        File.WriteAllLines(tmp, lines);
-        File.Move(tmp, path, overwrite: true);
-    }
+        => AtomicFile.WriteAllLines(
+            Path.Combine(NativeDataDir, name), lines);
 
     // 閂程式前同步等排隊中嘅寫檔完成（再入隊一次最新狀態，
     // 保證最後狀態一定寫到）。UI 線程等背景寫，唔會死鎖。
-    private void FlushLikedFiles()
+    private bool FlushLikedFiles()
     {
-        if (!_likedInitialized) return;
+        if (!_likedInitialized) return true;
         SaveLikedFiles();
         System.Threading.Tasks.Task chain;
         lock (_likedSaveLock) chain = _likedSaveChain;
-        try { chain.Wait(TimeSpan.FromSeconds(5)); }
-        catch { }
+        try
+        {
+            if (chain.Wait(TimeSpan.FromSeconds(5))) return true;
+            CrashLog.Write("FlushLikedFiles 逾時（5 秒），"
+                + "讚好存檔未寫完就關閉", null);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("FlushLikedFiles 失敗", ex);
+            return false;
+        }
     }
 
     private void ToggleLiked(Track track)
@@ -1570,8 +2194,7 @@ endlessNewRound = false;
                 SyncMultiSelectedVisual();
             }
             StatusText.Text = $"{t.Title}：{t.CoverDiag}";
-            ClearCoverNegative(t); // 右鍵即重試，唔受負快取擋
-            _ = EnsureCoverAsync(t);
+            RetryCover(t); // 右鍵即強制重試（刪 thumb 重掃來源）
         }
         else if (e.OriginalSource is FrameworkElement afe
             && afe.DataContext is AlbumBlock block)
@@ -1590,12 +2213,9 @@ endlessNewRound = false;
                     tr => TrackList.SelectedItems.Contains(tr));
             if (!exactlyAlbum)
             {
-                TrackList.SelectedItems.Clear();
-                foreach (var tr in block.Tracks)
-                    TrackList.SelectedItems.Add(tr);
+                BatchSelectTracks(block.Tracks);
                 SetSelectionAnchor(block.Tracks.FirstOrDefault(),
                     block.Tracks.LastOrDefault());
-                SyncMultiSelectedVisual();
             }
             StatusText.Text =
                 $"已選取專輯「{block.Album}」共 {block.Tracks.Count} 首歌曲";
@@ -1714,8 +2334,9 @@ endlessNewRound = false;
         // 標記 dirty，開面板嗰陣 SetRightPanel 會 refresh。
         if (!(_fullscreen && _fsPane == "queue") && !(_uiVersion == 2 && _xpNowTab)) { _queueDirty = true; return; }
         _queueDirty = false;
-        // 手動佇列排最前顯示（實際下一首就係佢哋）；舊版加入佇列
-        // 之後面板完全唔顯示，用戶唔知加咗去邊。
+        // 手動佇列排最前顯示（實際下一首就係佢哋）；開隨機嗰陣
+        // 新增至佇列已直接插入固定佇列，唔再另排一截。固定
+        // 佇列跨輪會有同一首歌出現兩次，照真次序顯示。
         var active = ActiveOrder();
         var order = _manualQueue.Count == 0
             ? active
@@ -1729,15 +2350,16 @@ endlessNewRound = false;
         if (!same)
         {
             // 一次過換成個清單（單一重置通知），唔好逐行 Add 千幾次
-            // 集合通知令面板反覆排版——序列面板開住嗰陣每次切歌/
-            // 隨機重抽都係咁凍結。QueueItem 按歌重用，保住 IsCurrent。
-            var byTrack = new Dictionary<Track, QueueItem>(_queueItems.Count);
-            foreach (var q in _queueItems) byTrack[q.Track] = q;
+            // 集合通知令面板反覆排版。QueueItem 按出現位置重用，
+            // 唔按歌重用——跨輪同一首歌兩個出現係兩行，唔可以
+            // 共用同一個 item 令目前標示黐去另一輪。
             var next = new List<QueueItem>(order.Count);
             for (int i = 0; i < order.Count; i++)
             {
-                if (!byTrack.TryGetValue(order[i], out var item))
-                    item = new QueueItem { Track = order[i] };
+                var item = i < _queueItems.Count
+                        && _queueItems[i].Track == order[i]
+                    ? _queueItems[i]
+                    : new QueueItem { Track = order[i] };
                 item.PosText = (i + 1).ToString();
                 next.Add(item);
             }
@@ -1746,10 +2368,16 @@ endlessNewRound = false;
             FsQueueList.ItemsSource = _queueItems;
             _queueCurrentItem = null;
         }
-        // 只更新舊/新目前歌兩行，唔掃成個清單寫 IsCurrent
+        // 目前行跟佇列位置，唔用第一個同名出現：跨輪同一首歌
+        // 播緊第二輪嗰個出現，標示要喺嗰行。
         QueueItem? currentItem = null;
-        foreach (var item in _queueItems)
-            if (item.Track == _current) { currentItem = item; break; }
+        if (_shuffle && _manualQueue.Count == 0
+            && _shufflePos >= 0 && _shufflePos < _queueItems.Count
+            && _queueItems[_shufflePos].Track == _current)
+            currentItem = _queueItems[_shufflePos];
+        else
+            foreach (var item in _queueItems)
+                if (item.Track == _current) { currentItem = item; break; }
         if (_queueCurrentItem != currentItem)
         {
             if (_queueCurrentItem != null) _queueCurrentItem.IsCurrent = false;
@@ -1762,7 +2390,7 @@ endlessNewRound = false;
             + (_repeatMode == 2
                 ? "單首循環中"
                 : _shuffle && _repeatMode == 1 ? "隨機佇列（全部循環）"
-                : _shuffle ? "隨機預覽：下一首重新抽取"
+                : _shuffle ? "隨機佇列（無限隨機）"
                 : "清單佇列");
         if (_fullscreen && _fsPane == "queue" && currentItem != null && scrollToCurrent)
         {
@@ -1772,14 +2400,43 @@ endlessNewRound = false;
         }
     }
 
+    // 佇列行撳放先播：記低按下嗰行同位置，放手要同一行、
+    // 移動細先算撳。舊版淨睇放手位置，撳住捲軸拉完喺某行
+    // 放手都會播嗰首。
+    private QueueItem? _queuePressItem;
+    private Point _queuePressPos;
+    private object? _queuePressList;
+
+    private void QueueList_PreviewMouseLeftButtonDown(
+        object sender, MouseButtonEventArgs e)
+    {
+        _queuePressList = sender;
+        _queuePressPos = e.GetPosition(sender as IInputElement);
+        _queuePressItem = e.OriginalSource is FrameworkElement fe
+            && fe.DataContext is QueueItem item ? item : null;
+    }
+
     private void QueueList_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
+        var pressItem = _queuePressItem;
+        var pressPos = _queuePressPos;
+        var pressList = _queuePressList;
+        _queuePressItem = null;
+        _queuePressList = null;
         // 行尾「＋」加入播放清單掣唔好順手播嗰首。
         if (e.OriginalSource is DependencyObject src
             && FindAncestorButton(src) != null)
             return;
+        if (pressItem == null || !ReferenceEquals(pressList, sender))
+            return;
+        Point pos = e.GetPosition(sender as IInputElement);
+        if (Math.Abs(pos.X - pressPos.X)
+                > SystemParameters.MinimumHorizontalDragDistance
+            || Math.Abs(pos.Y - pressPos.Y)
+                > SystemParameters.MinimumVerticalDragDistance)
+            return;
         if (e.OriginalSource is FrameworkElement fe && fe.DataContext is QueueItem item
-            && !item.Track.IsMissing)
+            && item == pressItem && !item.Track.IsMissing)
         {
             PlayTrack(item.Track, manualNav: true);
         }
@@ -1813,6 +2470,17 @@ endlessNewRound = false;
         }
         if (_output == null || _reader == null)
         {
+            // 上次播放失敗 _current 仲係嗰首：撳播放重試佢，
+            // 唔好跳去選取/第一首好似唔見咗首歌。
+            if (_current != null && !_current.IsMissing)
+            {
+                _retryTrack = null;
+                _manualNavTarget = _current;
+                _manualNavAt = DateTime.UtcNow;
+                StartPlayback(_current, _current.CueStartSecs ?? 0,
+                    autoplay: true);
+                return;
+            }
             var target = TrackList.SelectedItem as Track ?? _visible.FirstOrDefault(t => !t.IsMissing);
             if (target != null) PlayFromVisible(target);
             return;
@@ -1833,11 +2501,28 @@ endlessNewRound = false;
         }
         if (_output.PlaybackState == PlaybackState.Playing)
         {
+            // crossfade 中暫停：舊 deck 唔停會自己播埋尾巴
+            // （最長成段淡出），暫停咗都仲有聲。停舊 deck，
+            // 目前 deck 增益即刻返 1，唔好停喺淡入中段。
+            StopFadingDeck();
+            if (_fadeGain != null) _fadeGain.Gain = 1;
             _output.Pause();
             SyncPlayState(false);
         }
         else
         {
+            if (_output.PlaybackState == PlaybackState.Stopped)
+            {
+                // 清單播完 claim 咗呢副輸出之後再撳播放（例如
+                // seek 返轉頭再播）：唔清 claim，呢副輸出再播完
+                // 都唔會自動下一首，停喺度唔郁。
+                if (ReferenceEquals(_endWatchAdvancedOutput, _output))
+                    _endWatchAdvancedOutput = null;
+                if (ReferenceEquals(_stoppedSeenOutput, _output))
+                    _stoppedSeenOutput = null;
+                _endWatchOutput = null;
+                _endWatchDeadline = DateTime.MaxValue;
+            }
             _output.Play();
             SyncPlayState(true);
         }
@@ -1977,6 +2662,15 @@ endlessNewRound = false;
                 CurrentRelSecs(), CurrentRelDuration(), _smtcCoverPath);
         }
         if (_reader == null || _current == null) return;
+        // 成功播過 10 秒：提早停重試窗口使命完成，清走佢，
+        // 唔好 60 秒內單首循環/再出事嗰陣殺咗正常重試。
+        if (_retryTrack == _current
+            && _output?.PlaybackState == PlaybackState.Playing
+            && DateTime.UtcNow - _outputStartedAt > TimeSpan.FromSeconds(10))
+        {
+            _retryTrack = null;
+            _consecutivePlaybackFailures = 0;
+        }
         // 預載對照約 100ms 一次就夠；結尾觸發要密啲（33ms），
         // 高速播放嗰陣 100ms 牆鐘已經行咗 200ms 音樂，淡出點
         // 同無縫接點都會遲。MaybeStartCrossfade 未入觸發窗只係
@@ -2046,6 +2740,7 @@ endlessNewRound = false;
 
     private void SeekBar_MouseDown(object sender, MouseButtonEventArgs e)
     {
+        HookSeekCaptureLoss();
         _seekDragging = true;
         _seekFraction = SeekFractionFromMouse(e);
         SetSeekVisual(_seekFraction);
@@ -2053,9 +2748,26 @@ endlessNewRound = false;
         e.Handled = true;
     }
 
+    private bool _seekCaptureHooked;
+
+    private void HookSeekCaptureLoss()
+    {
+        if (_seekCaptureHooked) return;
+        _seekCaptureHooked = true;
+        // capture 俾人搶走（彈窗/切視窗）唔好留低拖動狀態，
+        // 之後滑鼠經過進度條就自己跳位。
+        SeekBar.LostMouseCapture += (_, _) => _seekDragging = false;
+        FsSeekBar.LostMouseCapture += (_, _) => _seekDragging = false;
+    }
+
     private void SeekBar_MouseMove(object sender, MouseEventArgs e)
     {
         if (!_seekDragging) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            _seekDragging = false;
+            return;
+        }
         _seekFraction = SeekFractionFromMouse(e,
             sender is FrameworkElement fe && fe.Name == "FsSeekBar" ? FsSeekBar : SeekBar);
         SetSeekVisual(_seekFraction);
@@ -2077,27 +2789,31 @@ endlessNewRound = false;
         SeekBar.ReleaseMouseCapture();
         FsSeekBar.ReleaseMouseCapture();
         e.Handled = true;
-        if (_current == null)
+        // 預備期間目標歌係 _preparingTrack，時長/起點用佢計，
+        // 唔好用舊 _current 計出錯位置再排隊。
+        var seekTrack = _seekPreparing ? _preparingTrack : _current;
+        if (seekTrack == null)
         {
             StatusText.Text = "未播放歌曲，無法跳轉";
             return;
         }
-        double dur = CurrentRelDuration();
+        double dur = _seekPreparing
+            ? seekTrack.DurationSecs : CurrentRelDuration();
         if (dur <= 0)
         {
             StatusText.Text = "無法取得歌曲時長，無法跳轉";
             return;
         }
-        double target = _seekFraction * dur + (_current.CueStartSecs ?? 0);
+        double target = _seekFraction * dur + (seekTrack.CueStartSecs ?? 0);
         SeekTo(target);
     }
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        // crossfade 淡出期間兩副 deck 音量由 UpdateFade 按滑桿值
-        // 比例分配，呢度唔好直接寫爆新 deck（會跳一格先俾
-        // UpdateFade 修正返）。
-        if (_output != null && _fadingOutput == null)
+        // 用戶音量行裝置/工作階段音量，crossfade 期間兩副 deck
+        // 共用同一個值啱啱好；淡入淡出比例由每副 deck 自己嘅
+        // FadeGain 乘，唔經呢度，拖音量唔會打亂淡出。
+        if (_output != null)
             _output.Volume = (float)(e.NewValue / 100.0);
         if (_volumeReady) AppSettings.SetDouble("volume", e.NewValue);
         // 拖到 0 圖示變靜音樣；InitializeComponent 期間掣未砌好要守。
@@ -2109,48 +2825,125 @@ endlessNewRound = false;
     // 拉去最後幾秒唔使等解碼成首歌。暫停狀態 seek 保持暫停。
     private void SeekTo(double targetSecs)
     {
+        if (!double.IsFinite(targetSecs)) return;
+        if (_seekPreparing && _preparingTrack != null)
+        {
+            // 預備期間 _current/_output 仲係舊歌/空：舊版照行會
+            // 當暫停兼 seek 去舊歌。改排隊：目標用預備緊嗰首嘅
+            // 範圍夾，換入完成套用；播放意願唔郁。
+            var prep = _preparingTrack;
+            double prepStart = prep.CueStartSecs ?? 0;
+            double prepUpper = prep.CueEndSecs
+                ?? (prep.DurationSecs > 0
+                    ? prepStart + prep.DurationSecs
+                    : double.PositiveInfinity);
+            if (prepUpper < prepStart) prepUpper = prepStart;
+            _pendingSeekSecs = Math.Clamp(targetSecs, prepStart, prepUpper);
+            return;
+        }
         if (_current == null) return;
         bool wasPlaying = _output?.PlaybackState == PlaybackState.Playing;
         var track = _current;
         double cueStart = track.CueStartSecs ?? 0;
+        // SMTC/外部 seek 可能俾負數或者長過成首嘅位置：clamp
+        // 入分曲範圍 [cueStart, cueEnd]，冇 cue 就 [0, 時長]。
+        double upper = track.CueEndSecs
+            ?? (track.DurationSecs > 0 ? cueStart + track.DurationSecs
+                : double.PositiveInfinity);
+        if (upper < cueStart) upper = cueStart;
+        targetSecs = Math.Clamp(targetSecs, cueStart, upper);
         double rel = Math.Max(0, targetSecs - cueStart);
+        // crossfade 中途 seek：舊 deck 即刻停（唔停會繼續播尾巴
+        // 同 seek 後位置重疊），目前 deck 增益返 1。
+        StopFadingDeck();
+        if (_fadeGain != null) _fadeGain.Gain = 1;
         string route;
-        if (_reader != null && _output != null
-            && _reader is not SkipWaveStream)
+        bool rebuild = _reader == null || _output == null
+            || _reader is SkipWaveStream;
+        if (!rebuild)
         {
             try
             {
                 // 停輸出清走舊緩衝，改 reader 位置，重新 Init 同一條
                 // 音訊鏈（EQ/正常化保持），再按原狀態播/暫停。
                 _manualStop = true;
-                _output.Stop();
-                route = AudioReaders.SeekInPlace(_reader, targetSecs);
+                _output!.Stop();
+                route = AudioReaders.SeekInPlace(_reader!, targetSecs,
+                    out double actualSecs);
                 _lastSeekRoute = route;
-                // 用返成條鏈重 Init：舊版淨包 EQ，seek 完混響/
-                // limiter/變速即刻冇咗。Fx 狀態 reset 免舊尾巴。
-                _fxFront?.Reset(targetSecs);
-                _fxBack?.Reset();
-                _output.Init(_chainHead ?? new TapSampleProvider(_eq!));
-                _manualStop = false;
-                if (wasPlaying) _output.Play();
+                // MF 原地 seek 有啲檔案靜默唔生效：實際位置差
+                // 目標 >2 秒就唔好照播（會由錯位置繼續），改重建
+                // 管線，Create 嗰邊驗證唔到會行解碼丟棄保底。
+                if (_reader is MediaFoundationReader
+                    && Math.Abs(actualSecs - targetSecs) > 2)
+                {
+                    rebuild = true;
+                }
+                else
+                {
+                    // 用返成條鏈重 Init：舊版淨包 EQ，seek 完混響/
+                    // limiter/變速即刻冇咗。Fx 狀態 reset 免舊尾巴。
+                    _fxFront?.Reset(targetSecs);
+                    _fxBack?.Reset();
+                    // 經返目前 deck 嘅 FadeGain 重 Init（預載 deck
+                    // 原本包住 Prefill，換源做鏈頭免重播預填舊樣本）。
+                    var seekHead = _chainHead ?? new TapSampleProvider(_eq!);
+                    if (_fadeGain == null)
+                        _fadeGain = new FadeGainSampleProvider(seekHead);
+                    else
+                        _fadeGain.Source = seekHead;
+                    _output.Init(_fadeGain);
+                    _manualStop = false;
+                    if (wasPlaying) _output.Play();
+                    else SyncPlayState(false);
+                }
             }
             catch (Exception ex)
             {
-                StatusText.Text = $"跳轉失敗：{ex.Message}";
+                // 原地 seek 失敗唔可以留低 _manualStop=true +
+                // IsPlayingState=true + 輸出已停嘅假播放狀態：
+                // 還原旗標、清結尾 claim，用正常管線由目標位置
+                // 重建；重建都唔得就停低播放狀態俾用戶再撳。
+                _manualStop = false;
+                _endWatchAdvancedOutput = null;
+                _stoppedSeenOutput = null;
+                _failedOutput = null;
+                _endWatchOutput = null;
+                _endWatchDeadline = DateTime.MaxValue;
+                StatusText.Text = $"跳轉失敗，正在重建播放：{ex.Message}";
+                if (!StartPlayback(track, targetSecs, autoplay: wasPlaying))
+                    SyncPlayState(false);
                 return;
             }
         }
-        else
+        if (rebuild)
         {
-            // 未有管線或保底路線：重建（新 reader 本身可 seek，快）
+            // 未有管線/保底路線/MF seek 未生效：重建（新 reader
+            // 本身可 seek，快；MF 驗證唔到 Create 會解碼丟棄）。
+            _manualStop = false;
             if (!StartPlayback(track, targetSecs, autoplay: wasPlaying))
             {
+                SyncPlayState(false);
                 StatusText.Text = $"跳轉失敗：{track.Title}";
                 return;
             }
             route = _lastSeekRoute;
         }
+        // seek 成功：清走呢副輸出嘅結尾 claim。清單播完 claim
+        // 咗之後 seek 返轉頭再播同一副輸出，唔清就永遠唔會
+        // 再自動下一首。
+        if (ReferenceEquals(_endWatchAdvancedOutput, _output))
+            _endWatchAdvancedOutput = null;
+        if (ReferenceEquals(_stoppedSeenOutput, _output))
+            _stoppedSeenOutput = null;
+        if (ReferenceEquals(_failedOutput, _output))
+            _failedOutput = null;
+        _endWatchOutput = null;
+        _endWatchDeadline = DateTime.MaxValue;
         _seekSuppressUntil = DateTime.Now.AddMilliseconds(250);
+        // 結尾靜音掃描結果之前遲到俾拒絕（播過咗有聲結尾）：
+        // seek 返轉頭重新調度，命中快取會重新判定套用。
+        if (_fxFront != null) ScheduleTrailingSilenceScan(track, _fxFront);
         TimeCurText.Text = Track.FormatTime(rel);
         double dur = CurrentRelDuration();
         if (dur > 0) SetSeekVisual(rel / dur);
@@ -2228,11 +3021,12 @@ endlessNewRound = false;
             PlaylistPanel.Children.Add(MakeSidebarRow(
                 icon, playlist.Name,
                 playlist.Paths.Count.ToString("N0"),
-                _navKind == "playlist" && _navTitle == playlist.Name,
+                _navKind == "playlist" && _navPlaylistId == playlist.Id,
                 () =>
                 {
                     SetNavKind(playlist.Name,
-                        new List<string>(playlist.Paths), "playlist");
+                        new List<string>(playlist.Paths), "playlist",
+                        playlist.Id);
                     if (_uiVersion == 2) SetXpTab(false, "library");
                 },
                 playlist.Id, out _));
@@ -2252,10 +3046,10 @@ endlessNewRound = false;
         // 切清單後播放次序跟新清單；開住隨機就即刻按新清單洗牌，
         // 下一首仍然隨機，唔好跟返舊清單順序。
         _queue = NavTracks();
-        _pendingRandomNext = null;
         if (_shuffle)
             BuildShuffleQueue(_current != null && _queue.Contains(_current)
                 ? _current : null);
+        InvalidateGaplessPreload();
         RefreshQueuePanel();
         PreloadCoversAround(0);
     }
@@ -2382,9 +3176,11 @@ endlessNewRound = false;
         if (RemainingSourceSecs(out double speed, out double segment)
             is not double remaining)
             return;
-        // 時長 metadata 短過實際檔案：剩餘負好多都仲播緊唔好截尾，
-        // 真正 EOF 嗰陣 Output_PlaybackStopped 會用預載 deck 接。
-        if (remaining < -1) return;
+        // 時長 metadata 短過實際檔案、或者結尾靜音掃描結果已經
+        // 過咗好耐先套用（開無縫嗰下剩餘已經負好多）：唔好即刻
+        // 換入截走成段尾，真正 EOF 嗰陣 Output_PlaybackStopped
+        // 會用預載 deck 接。淨係剩餘喺觸發窗附近先無縫換入。
+        if (remaining < -0.25) return;
         // 短歌/短分曲：淡出唔好長過成段一半，唔好一開始就重疊晒。
         double effectiveCrossfade = crossfade > 0
             ? Math.Min(crossfade, Math.Max(0.1, segment * 0.5)) : 0;
@@ -2423,19 +3219,46 @@ endlessNewRound = false;
     // 冇預載/預載失敗/身份唔啱就 fallback 同步砌 deck 舊路。
     // remainingSource 係舊歌剩餘音樂秒數，淡出牆鐘時長由此除速度。
     private bool SwapToNext(Track next, bool wantFade,
-        double remainingSource, double speed, bool requirePreloaded = false)
+        double remainingSource, double speed, bool requirePreloaded = false,
+        bool manual = false)
     {
         var oldTrack = _current;
         if (oldTrack == null) return false;
+        if (manual)
+        {
+            // 手動換入同 PlayTrack(manualNav) 一致：清重試窗口
+            // 同連續失敗計數，唔好俾 60 秒窗口殺咗提早停重試。
+            _retryTrack = null;
+            _consecutivePlaybackFailures = 0;
+            _manualNavTarget = next;
+            _manualNavAt = DateTime.UtcNow;
+        }
         var deck = TakePreloadedDeck(next);
         if (deck == null && requirePreloaded) return false;
+        // 上一輪 crossfade 仲淡出緊嗰副舊 deck 要即刻停：手動
+        // 下一首唔停會三首重疊，而且 UpdateFade 之後會將 ramp
+        // 寫落新 _fadeGain。目前 deck（即將變舊 deck）增益返 1。
+        StopFadingDeck();
+        if (_fadeGain != null) _fadeGain.Gain = 1;
         // 先消費佇列狀態，FinishStartPlayback 入面 PeekNext（歌詞
-        // 預載/下一首預載）先會抽/睇到再下一首，唔係啱啱換入呢首。
+        // 預載/下一首預載）先會睇到再下一首，唔係啱啱換入呢首。
         // 舊版 crossfade 路冇消費手動佇列，佇列頭會重複播。
         bool consumedManual = _manualQueue.Count > 0 && _manualQueue[0] == next;
         if (consumedManual) ConsumeManualQueue();
-        var pendingWas = _pendingRandomNext;
-        _pendingRandomNext = null;
+        // 隨機佇列位置先行去換入嗰首；換入失敗要成份還原，
+        // 唔好位置行咗但歌冇播到，下一首跳過一首。
+        var shuffleQueueWas = _shuffle
+            ? new List<Track>(_shuffleQueue) : null;
+        var shuffleBaseWas = _shuffle
+            ? new List<Track>(_shuffleBase) : null;
+        var shuffleRoundsWas = _shuffle
+            ? new List<int>(_shuffleRoundLens) : null;
+        var manualShuffleWas = _shuffle
+            ? new HashSet<Track>(_manualShuffleTracks) : null;
+        bool shuffleBaseIsAllWas = _shuffleBaseIsAll;
+        int shufflePosWas = _shufflePos;
+        int shuffleRoundIdxWas = _shuffleRoundIdx;
+        if (_shuffle) AlignShuffleToTrack(next);
         // 保存舊 deck：淡出用，或者新 deck 起唔到嗰陣還原繼續播。
         var oldOutput = _output;
         var oldReader = _reader;
@@ -2444,6 +3267,7 @@ endlessNewRound = false;
         var oldNorm = _norm;
         var oldEq = _eq;
         var oldChainHead = _chainHead;
+        var oldGain = _fadeGain;
         if (oldOutput != null) oldOutput.PlaybackStopped -= Output_PlaybackStopped;
         _output = null;
         _reader = null;
@@ -2457,6 +3281,7 @@ endlessNewRound = false;
             _fxFront = deck.Front;
             _fxBack = deck.Back;
             _chainHead = deck.ChainHead;
+            _fadeGain = deck.FadeGain;
             _lastSeekRoute = deck.Route;
             _manualStop = false;
             _outputFromPreloadDeck = true;
@@ -2467,7 +3292,10 @@ endlessNewRound = false;
             deck.Norm.SetEnabled(AudioSettings.Normalize);
             deck.Eq.Update(AudioSettings.EqGains(), AudioSettings.EqEnabled);
             float userVol = (float)(VolumeSlider.Value / 100.0);
-            deck.Output.Volume = wantFade ? 0 : userVol;
+            // 裝置音量兩副 deck 共用，照寫用戶音量；淡入由
+            // deck 自己嘅 FadeGain 由 0 開始，Play 之前定好。
+            deck.Output.Volume = userVol;
+            deck.FadeGain.Gain = wantFade ? 0 : 1;
             deck.Output.PlaybackStopped += Output_PlaybackStopped;
             try
             {
@@ -2490,7 +3318,8 @@ endlessNewRound = false;
             // Fallback：同步砌 deck（舊路）。StartPlayback 會
             // StopPlayback，所以上面先抽走舊 deck 引用。
             started = StartPlayback(next, next.CueStartSecs ?? 0,
-                autoplay: true, prepareInBackground: false);
+                autoplay: true, prepareInBackground: false,
+                initialGain: wantFade ? 0 : 1);
         }
         if (!started)
         {
@@ -2502,33 +3331,55 @@ endlessNewRound = false;
             _norm = oldNorm;
             _eq = oldEq;
             _chainHead = oldChainHead;
+            _fadeGain = oldGain;
+            if (_fadeGain != null) _fadeGain.Gain = 1;
             if (oldOutput != null) oldOutput.PlaybackStopped += Output_PlaybackStopped;
             _manualStop = false;
             if (consumedManual) _manualQueue.Insert(0, next);
-            _pendingRandomNext = pendingWas;
+            if (shuffleQueueWas != null && shuffleBaseWas != null
+                && shuffleRoundsWas != null && manualShuffleWas != null)
+            {
+                _shuffleQueue = shuffleQueueWas;
+                _shuffleBase = shuffleBaseWas;
+                _shuffleRoundLens = shuffleRoundsWas;
+                _manualShuffleTracks.Clear();
+                _manualShuffleTracks.UnionWith(manualShuffleWas);
+                _shuffleBaseIsAll = shuffleBaseIsAllWas;
+                _shufflePos = shufflePosWas;
+                _shuffleRoundIdx = shuffleRoundIdxWas;
+            }
             _swapFailedNext = next;
             _swapFailedAt = DateTime.UtcNow;
             return false;
         }
         _swapFailedNext = null;
-        // 記錄歷史（同自動下一首一致）
-        if (_historyPos < _history.Count - 1)
-            _history.RemoveRange(_historyPos + 1, _history.Count - _historyPos - 1);
-        _history.Add(next);
-        _historyPos = _history.Count - 1;
+        // 換入成功即 claim 舊輸出：之後舊 deck 嘅停止事件/結尾
+        // 保底唔可以再推進多一次跳過啱啱換入嗰首。失敗還原嗰條
+        // 路唔 claim，舊歌播完照常自動下一首。
+        _endWatchAdvancedOutput = oldOutput;
+        _endWatchOutput = null;
+        _endWatchDeadline = DateTime.MaxValue;
+        _stoppedSeenOutput = null;
+        // 記錄歷史（同自動下一首一致，封頂共用 AddHistory）
+        AddHistory(next);
         if (wantFade && oldOutput != null)
         {
             _fadingOutput = oldOutput;
             _fadingReader = oldReader;
+            _fadingGain = oldGain;
+            if (_fadingGain != null) _fadingGain.Gain = 1;
+            if (_fadeGain != null) _fadeGain.Gain = 0;
             _fadeStart = DateTime.Now;
             // 牆鐘淡出時長 = 舊歌剩餘音樂秒數 / 速度，淡完啱啱
             // 舊歌播完，唔截尾唔留空隙；觸發遲咗（計時器粒度）
             // 就按實際剩餘縮短，仍然對齊結尾。
             _fadeDuration = Math.Max(0.08, remainingSource / speed);
-            if (_output != null) _output.Volume = 0;
         }
         else
         {
+            // 冇舊 deck 淡出（wantFade 但舊輸出已冇）新 deck
+            // 增益即刻返 1，唔好停喺淡入起點 0 冇聲。
+            if (_fadeGain != null) _fadeGain.Gain = 1;
             // 舊 deck 背景釋放，唔好喺 UI 線程等 WaveOut 收尾
             _ = System.Threading.Tasks.Task.Run(() =>
             {
@@ -2549,15 +3400,21 @@ endlessNewRound = false;
         // 同結尾時間唔變，淡出對齊唔受影響。
         double progress = _fadeDuration <= 0 ? 1
             : (DateTime.Now - _fadeStart).TotalSeconds / _fadeDuration;
-        float userVol = (float)(VolumeSlider.Value / 100.0);
         if (progress >= 1)
         {
             StopFadingDeck();
-            if (_output != null) _output.Volume = userVol;
+            if (_fadeGain != null) _fadeGain.Gain = 1;
             return;
         }
-        _fadingOutput.Volume = userVol * (float)(1 - progress);
-        if (_output != null) _output.Volume = userVol * (float)progress;
+        // 等功率曲線（cos/sin）：兩首唔相關嘅歌重疊嗰陣中段
+        // 唔會跌一截。增益寫每副 deck 自己嘅 FadeGain，唔寫
+        // WaveOut.Volume——嗰個兩副 deck 共用，後寫覆寫先寫，
+        // 舊歌一開始就冇聲，係之前淡入淡出唔 work 嘅根源。
+        double p = Math.Clamp(progress, 0, 1);
+        if (_fadingGain != null)
+            _fadingGain.Gain = (float)Math.Cos(p * Math.PI / 2);
+        if (_fadeGain != null)
+            _fadeGain.Gain = (float)Math.Sin(p * Math.PI / 2);
     }
 
     private void StopFadingDeck()
@@ -2566,6 +3423,7 @@ endlessNewRound = false;
         var reader = _fadingReader;
         _fadingOutput = null;
         _fadingReader = null;
+        _fadingGain = null;
         if (output == null && reader == null) return;
         _ = System.Threading.Tasks.Task.Run(() =>
         {
@@ -2633,15 +3491,18 @@ endlessNewRound = false;
             var label = new TextBlock
             {
                 Text = freq, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-                Foreground = (System.Windows.Media.Brush)FindResource("MutedBrush"),
             };
+            // 資源引用跟主題變色，唔好 FindResource 快照舊色
+            label.SetResourceReference(
+                TextBlock.ForegroundProperty, "MutedBrush");
             var value = new TextBlock
             {
                 Text = $"{gains[i]:+0;-0;0} dB", FontSize = 12,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center,
-                Foreground = (System.Windows.Media.Brush)FindResource("MutedBrush"),
             };
+            value.SetResourceReference(
+                TextBlock.ForegroundProperty, "MutedBrush");
             var slider = new Slider
             {
                 Minimum = -12, Maximum = 12, Value = Math.Round(gains[i]),

@@ -39,6 +39,9 @@ public partial class MainWindow
         // 唔可以再經預填包裝，否則會重播預填嗰段舊樣本。
         public required ISampleProvider Head;
         public required ISampleProvider ChainHead;
+        // 呢副 deck 自己嘅淡入淡出增益（包住 Prefill 外面，
+        // 預填樣本都要經佢先出聲，唔好一換入全音量爆一截）。
+        public required FadeGainSampleProvider FadeGain;
         public required string Route;
     }
 
@@ -79,14 +82,34 @@ public partial class MainWindow
         double cueStart = _current.CueStartSecs ?? 0;
         double end;
         if (_current.CueEndSecs is double cueEnd) end = cueEnd;
-        else if (_current.DurationSecs > 0) end = cueStart + _current.DurationSecs;
+        else if (_current.DurationSecs > 0)
+        {
+            end = cueStart + _current.DurationSecs;
+            // tag 時長長過實際檔案嗰陣，剩餘永遠去唔到淡出觸發
+            // 窗，歌 EOF 硬切、淡入淡出好似唔 work。解碼器總長
+            // 明顯短過 tag 就用解碼器嗰個做有效結尾。
+            double readerTotal = _reader?.TotalTime.TotalSeconds ?? 0;
+            // 解碼器總長淨係信幀/sample 精確嗰啲：FLAC/WAV/
+            // Vorbis/ALAC（快取 WAV）。VBR MP3 同 MF 嘅總長係
+            // 估算，信佢會將有效結尾截短、提早切歌，嗰啲保留
+            // tag 時長。
+            bool readerTotalTrustworthy = _reader is WaveFileReader
+                or NAudio.Vorbis.VorbisWaveReader
+                || _reader?.GetType().Name == "FlacFile";
+            if (readerTotalTrustworthy
+                && readerTotal > cueStart + 1 && end > readerTotal + 0.5)
+                end = readerTotal;
+        }
         else if (_reader != null && _reader.TotalTime.TotalSeconds > 0)
             end = _reader.TotalTime.TotalSeconds;
         else return null;
+        // 靜音尾至少 0.5 秒先用有聲結尾做有效結尾；掃描結果
+        // 唔合理（貼住起點/尾巴太短）唔好令無縫提早換入截歌。
         if (_fxFront is { SkipTrailingSilenceEnabled: true } front
             && double.IsFinite(front.AudibleEndSeconds)
-            && front.AudibleEndSeconds > cueStart)
-            end = Math.Min(end, front.AudibleEndSeconds);
+            && front.AudibleEndSeconds > cueStart + 1
+            && end - front.AudibleEndSeconds >= 0.5)
+            end = front.AudibleEndSeconds;
         return end;
     }
 
@@ -117,9 +140,8 @@ public partial class MainWindow
         // 時長未知都照預載（延遲後砌），淨係結尾窗判定用唔到。
         double? remainingOpt = RemainingSourceSecs(out double speed, out _);
         // PeekNext 同實際自動下一首同一邏輯：手動佇列優先、單首
-        // 循環返自己、隨機+冇循環用抽定嗰首（_pendingRandomNext，
-        // 唔會因為預載而重抽或者改變抽歌行為）、伴奏略過、CUE
-        // 分曲次序全部跟佢。
+        // 循環返自己、開隨機沿固定洗牌佇列行（預載唔會改變
+        // 次序）、伴奏略過、CUE 分曲次序全部跟佢。
         var next = PeekNext(auto: true, out _);
         if (next == null || (next == _current && _repeatMode != 2))
         {
@@ -184,14 +206,11 @@ public partial class MainWindow
                 ScheduleTrailingSilenceScan(key.Next, built.Front);
                 // 預填頭 0.3 秒：解碼器/FX 緩衝暖好，換入嗰陣
                 // WaveOut 拉緩衝只係抄預填樣本，唔使等解碼。
-                var head = new PrefillSampleProvider(built.Head, 0.3);
-                output = new WaveOutEvent
-                {
-                    DesiredLatency = 200,
-                    DeviceNumber = key.Device,
-                };
-                output.Volume = volume;
-                output.Init(head); // 預緩衝讀取喺背景做
+                var fadeGain = new FadeGainSampleProvider(
+                    new PrefillSampleProvider(built.Head, 0.3));
+                var head = fadeGain;
+                // 指定裝置 Init 失敗退回預設重試一次（見 PerfWarmup）
+                output = InitOutputWithFallback(key.Device, volume, head);
                 deck = new PreparedDeck
                 {
                     Key = key,
@@ -203,6 +222,7 @@ public partial class MainWindow
                     Back = built.Back,
                     Head = head,
                     ChainHead = built.Head,
+                    FadeGain = fadeGain,
                     Route = route,
                 };
             }

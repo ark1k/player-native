@@ -44,15 +44,30 @@ public partial class MainWindow
         new(StringComparer.OrdinalIgnoreCase);
     private bool _libraryLoaded; // LoadLibrary 完成先准清空等破壞性動作
     private string _lastSaveError = "";
+    // 原生檔暫時性 IO 讀取失敗：唔可以當冇存過，之後 Save
+    // 會覆寫真檔。記低，Save 之前重試合併，成功先准寫。
+    private bool _nativeLibraryLoadFailed;
+    private bool _nativePlaylistsLoadFailed;
+
+    // 快照次序用 baseline（自訂次序本體），唔用 _all：排序
+    // 方式開住嗰陣 _all 係排序後次序，存入快照重開就洗走
+    // 自訂次序。baseline 未有嘅新歌跟 _all 相對位排尾。
+    private List<Track> OrderedTracksForSnapshot()
+    {
+        if (_sortBaseline == null) return new List<Track>(_all);
+        var inAll = new HashSet<Track>(_all);
+        var result = _sortBaseline.Where(inAll.Contains).ToList();
+        var seen = new HashSet<Track>(result);
+        result.AddRange(_all.Where(t => !seen.Contains(t)));
+        return result;
+    }
 
     private bool WriteJsonAtomic(string path, string json)
     {
         try
         {
             Directory.CreateDirectory(NativeDataDir);
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, json);
-            File.Move(tmp, path, overwrite: true);
+            AtomicFile.WriteAllText(path, json);
             _lastSaveError = "";
             return true;
         }
@@ -77,7 +92,7 @@ public partial class MainWindow
     private string CaptureNativeLibraryJson() =>
         JsonSerializer.Serialize(new
         {
-            tracks = _all.Select(t => new
+            tracks = OrderedTracksForSnapshot().Select(t => new
             {
                 t.Path, t.Title, t.Artist, t.Album, t.DurationSecs,
                 t.CueStartSecs, t.CueEndSecs, t.CoverPath,
@@ -100,6 +115,15 @@ public partial class MainWindow
 
     private bool SaveNativeLibrary()
     {
+        if (_nativeLibraryLoadFailed)
+        {
+            MergeNativeLibrary(); // 重試讀+合併，成功先准寫
+            if (_nativeLibraryLoadFailed)
+            {
+                _lastSaveError = "音樂庫存檔讀取失敗，已暫停存檔以免覆寫";
+                return false;
+            }
+        }
         long seq = System.Threading.Interlocked.Increment(
             ref _nativeSaveSeq);
         string json = CaptureNativeLibraryJson();
@@ -114,6 +138,15 @@ public partial class MainWindow
 
     private bool SaveNativePlaylists()
     {
+        if (_nativePlaylistsLoadFailed)
+        {
+            MergeNativeLibrary();
+            if (_nativePlaylistsLoadFailed)
+            {
+                _lastSaveError = "播放清單存檔讀取失敗，已暫停存檔以免覆寫";
+                return false;
+            }
+        }
         long seq = System.Threading.Interlocked.Increment(
             ref _nativeSaveSeq);
         string json = CaptureNativePlaylistsJson();
@@ -132,6 +165,18 @@ public partial class MainWindow
     private void QueueNativeSaveInBackground(
         Func<object> captureJson, string path, bool isLibrary)
     {
+        if (isLibrary ? _nativeLibraryLoadFailed
+                      : _nativePlaylistsLoadFailed)
+        {
+            MergeNativeLibrary();
+            if (isLibrary ? _nativeLibraryLoadFailed
+                          : _nativePlaylistsLoadFailed)
+            {
+                StatusText.Text =
+                    "存檔讀取失敗，已暫停存檔以免覆寫原檔";
+                return;
+            }
+        }
         long seq = System.Threading.Interlocked.Increment(
             ref _nativeSaveSeq);
         // 定格資料行（唔好背景讀 _all/_playlists，嗰陣可能已變）：
@@ -148,7 +193,15 @@ public partial class MainWindow
                     long written = isLibrary
                         ? _libraryWrittenSeq : _playlistsWrittenSeq;
                     if (seq < written) return; // 已有更新狀態寫咗
-                    ok = WriteJsonAtomic(path, json);
+                    if (isLibrary ? _nativeLibraryLoadFailed
+                                  : _nativePlaylistsLoadFailed)
+                    {
+                        _lastSaveError =
+                            "存檔讀取失敗，已暫停存檔以免覆寫原檔";
+                        ok = false;
+                    }
+                    else
+                        ok = WriteJsonAtomic(path, json);
                     if (ok && isLibrary) _libraryWrittenSeq = seq;
                     if (ok && !isLibrary) _playlistsWrittenSeq = seq;
                 }
@@ -168,7 +221,7 @@ public partial class MainWindow
         QueueNativeSaveInBackground(
             () => new
             {
-                tracks = _all.Select(t => new
+                tracks = OrderedTracksForSnapshot().Select(t => new
                 {
                     t.Path, t.Title, t.Artist, t.Album, t.DurationSecs,
                     t.CueStartSecs, t.CueEndSecs, t.CoverPath,
@@ -195,12 +248,24 @@ public partial class MainWindow
 
     // 閂程式前等背景存檔寫完（同讚好 flush 一樣），唔好刷新完
     // 即閂就唔見指紋/變更。
-    internal void FlushNativeSaves()
+    // 回傳有冇喺限時內寫完；逾時/失敗要出聲（狀態列+記錄），
+    // 舊版靜默吞，用戶唔知今次變更可能冇存到。
+    internal bool FlushNativeSaves()
     {
         System.Threading.Tasks.Task chain;
         lock (_nativeSaveLock) chain = _nativeSaveChain;
-        try { chain.Wait(TimeSpan.FromSeconds(5)); }
-        catch { }
+        try
+        {
+            if (chain.Wait(TimeSpan.FromSeconds(5))) return true;
+            CrashLog.Write("FlushNativeSaves 逾時（5 秒），"
+                + "背景存檔未寫完就關閉", null);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("FlushNativeSaves 失敗", ex);
+            return false;
+        }
     }
 
     // 存檔失敗要出聲：舊版全吞，用戶以為存咗，重開唔見先知。
@@ -293,16 +358,32 @@ public partial class MainWindow
         }
     }
 
+    // 讀原生 JSON：暫時性 IO 失敗重試，仲唔得拋出俾呼叫方
+    // 標記 loadFailed 擋 Save，唔好當損壞備份完就覆寫。
+    private static string ReadNativeJsonWithRetry(string path)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return File.ReadAllText(path); }
+            catch (Exception ex) when ((ex is IOException
+                    or UnauthorizedAccessException) && attempt < 2)
+            {
+                System.Threading.Thread.Sleep(50);
+            }
+        }
+    }
+
     // DB 底 + 原生 overlay 合併。呼叫前 _all/_playlists 要已經係 DB 內容
     // （冇 DB 就空）。舊格式（純陣列）照讀，新格式（物件+tombstone）都讀。
     internal void MergeNativeLibrary()
     {
         try
         {
+            _nativeLibraryLoadFailed = false;
             if (File.Exists(NativeLibraryPath))
             {
                 using var doc = JsonDocument.Parse(
-                    File.ReadAllText(NativeLibraryPath));
+                    ReadNativeJsonWithRetry(NativeLibraryPath));
                 JsonElement root = doc.RootElement;
                 ValidateNativeLibraryJson(root); // 唔啱成份唔合併
                 JsonElement tracksEl = root.ValueKind == JsonValueKind.Array
@@ -392,18 +473,27 @@ public partial class MainWindow
                 }
             }
         }
+        catch (Exception ex) when (ex is IOException
+            or UnauthorizedAccessException)
+        {
+            // 暫時性 IO 失敗唔係損壞：唔備份、唔俾 Save 覆寫，
+            // 等下次 Save 前重試合併成功先解除。
+            _nativeLibraryLoadFailed = true;
+        }
         catch
         {
             // 原生檔壞就用 DB 底，唔好成個音樂庫開唔到；殘檔備份
             // .bak，之後 Save 覆寫原檔都仲救得返。
+            _nativeLibraryLoadFailed = false;
             BackupCorruptJson(NativeLibraryPath);
         }
         try
         {
+            _nativePlaylistsLoadFailed = false;
             if (File.Exists(NativePlaylistsPath))
             {
                 using var doc = JsonDocument.Parse(
-                    File.ReadAllText(NativePlaylistsPath));
+                    ReadNativeJsonWithRetry(NativePlaylistsPath));
                 JsonElement root = doc.RootElement;
                 ValidateNativePlaylistsJson(root); // 唔啱成份唔合併
                 JsonElement listsEl = root.ValueKind == JsonValueKind.Array
@@ -443,9 +533,15 @@ public partial class MainWindow
                         p => _deletedPlaylistIds.Contains(p.Id));
             }
         }
+        catch (Exception ex) when (ex is IOException
+            or UnauthorizedAccessException)
+        {
+            _nativePlaylistsLoadFailed = true;
+        }
         catch
         {
             // 同上：壞檔唔阻開程式，殘檔備份 .bak 先俾 Save 覆寫
+            _nativePlaylistsLoadFailed = false;
             BackupCorruptJson(NativePlaylistsPath);
         }
         _byPath = null;
@@ -543,6 +639,10 @@ public partial class MainWindow
         });
         // 逐首去重：舊版淨係查整檔路徑，庫入面得 #cue: 分曲嗰陣整檔唔喺
         // known，再加同一張碟就成組分曲重複入庫。掃描結果逐路徑對照。
+        // 掃描期間另一批加入（自動掃描+拖放重疊）可能已入咗
+        // 同一首：known 係 await 前定格，插入前要對返目前 _all
+        // 再去重，唔好重複入庫。
+        foreach (var t in _all) known.Add(t.Path);
         var added = new List<Track>();
         foreach (Track t in scannedAll)
         {
@@ -633,6 +733,8 @@ public partial class MainWindow
     }
 
     private bool _refreshingLibrary;
+    private bool _refreshRerun;
+    private int _refreshRerunCount;
 
     private async System.Threading.Tasks.Task RefreshLibraryAsync()
     {
@@ -672,6 +774,33 @@ public partial class MainWindow
                 }).ToList(),
                 LikedPaths = new List<string>(_likedOrder),
             };
+            // 刷新期間用戶編輯偵測：快照定格嗰陣記低庫狀態，
+            // 背景掃完套用之前對返，變咗就唔好用舊快照覆寫
+            // 期間嘅加入/移除/改名/讚好/釘選/重排，改為重跑
+            // 一次用新狀態刷新（最多重跑兩次，仲變就保留編輯
+            // 唔套用，俾用戶再撳重新整理）。
+            var snapPaths = _all.Select(t => t.Path).ToList();
+            var snapPinned = _all
+                .Select(t => t.Path + "\n" + (t.PinnedCover ?? ""))
+                .ToList();
+            var snapPlaylists = _playlists
+                .Select(pl => (pl.Id, pl.Name,
+                    Paths: new List<string>(pl.Paths))).ToList();
+            var snapLiked = new List<string>(_likedOrder);
+            var snapRemoved = new HashSet<string>(_removedPaths,
+                StringComparer.OrdinalIgnoreCase);
+            bool LibraryEditedDuringRefresh() =>
+                !_all.Select(t => t.Path).SequenceEqual(snapPaths)
+                || !_all.Select(t => t.Path + "\n"
+                        + (t.PinnedCover ?? ""))
+                    .SequenceEqual(snapPinned)
+                || !_likedOrder.SequenceEqual(snapLiked)
+                || !_removedPaths.SetEquals(snapRemoved)
+                || _playlists.Count != snapPlaylists.Count
+                || _playlists.Zip(snapPlaylists).Any(pair =>
+                    pair.First.Id != pair.Second.Id
+                    || pair.First.Name != pair.Second.Name
+                    || !pair.First.Paths.SequenceEqual(pair.Second.Paths));
             var removed = new HashSet<string>(_removedPaths,
                 StringComparer.OrdinalIgnoreCase);
             bool cueEnabled = CueEnabledSetting;
@@ -693,6 +822,24 @@ public partial class MainWindow
                 }));
             await System.Windows.Threading.Dispatcher.Yield(
                 System.Windows.Threading.DispatcherPriority.Background);
+            if (LibraryEditedDuringRefresh())
+            {
+                if (_refreshRerunCount < 2)
+                {
+                    _refreshRerunCount++;
+                    _refreshRerun = true;
+                    StatusText.Text =
+                        "重新整理期間音樂庫有變更，正在重新整理…";
+                }
+                else
+                {
+                    _refreshRerunCount = 0;
+                    StatusText.Text =
+                        "重新整理期間音樂庫有變更，已保留變更，請再按重新整理";
+                }
+                return;
+            }
+            _refreshRerunCount = 0;
             // 套返 UI 狀態：資料未變嘅歌重用舊 Track 物件（連封面
             // 縮圖/選取/歷史引用一齊保留），唔好每次刷新成庫換新
             // 物件——舊物件俾歷史/選取/封面分組留住、負快取俾清走
@@ -792,14 +939,43 @@ public partial class MainWindow
                         out var q) ? q : null)
                     .Where(t => t != null).Cast<Track>().ToList();
                 _queue = RemapTracks(_queue);
+                // 固定隨機佇列 remap 要保住位置同輪次邊界：
+                // 刪走嘅歌令位置移位，唔處理下一首會跳/重播。
+                NormalizeShuffleRounds();
+                var shuffleSegOfPos = new List<int>(_shuffleQueue.Count);
+                for (int seg = 0; seg < _shuffleRoundLens.Count; seg++)
+                    for (int i = 0; i < _shuffleRoundLens[seg]; i++)
+                        shuffleSegOfPos.Add(seg);
+                var shuffleNewLens =
+                    _shuffleRoundLens.Select(_ => 0).ToList();
+                int shuffleKeptBeforePos = 0;
+                bool shuffleCurrentKept = false;
+                for (int i = 0; i < _shuffleQueue.Count; i++)
+                {
+                    if (!freshByPath.ContainsKey(_shuffleQueue[i].Path))
+                        continue;
+                    if (i < _shufflePos) shuffleKeptBeforePos++;
+                    if (i == _shufflePos) shuffleCurrentKept = true;
+                    if (i < shuffleSegOfPos.Count)
+                        shuffleNewLens[shuffleSegOfPos[i]]++;
+                }
                 _shuffleQueue = RemapTracks(_shuffleQueue);
+                _shuffleBase = RemapTracks(_shuffleBase);
+                _shuffleRoundLens =
+                    shuffleNewLens.Where(n => n > 0).ToList();
+                _shufflePos = shuffleCurrentKept
+                    ? shuffleKeptBeforePos
+                    : shuffleKeptBeforePos - 1;
+                if (_shufflePos >= _shuffleQueue.Count)
+                    _shufflePos = _shuffleQueue.Count - 1;
+                UpdateShuffleRoundIdxFromPos();
+                var manualShuffle =
+                    RemapTracks(_manualShuffleTracks.ToList());
+                _manualShuffleTracks.Clear();
+                _manualShuffleTracks.UnionWith(manualShuffle);
                 var manual = RemapTracks(_manualQueue);
                 _manualQueue.Clear();
                 _manualQueue.AddRange(manual);
-                _pendingRandomNext = _pendingRandomNext != null
-                    && freshByPath.TryGetValue(
-                        _pendingRandomNext.Path, out var prn)
-                    ? prn : null;
                 int removedBeforePos = 0;
                 for (int i = 0; i < _history.Count; i++)
                 {
@@ -854,7 +1030,15 @@ public partial class MainWindow
         {
             StatusText.Text = $"重新整理失敗：{ex.Message}";
         }
-        finally { _refreshingLibrary = false; }
+        finally
+        {
+            _refreshingLibrary = false;
+            if (_refreshRerun)
+            {
+                _refreshRerun = false;
+                _ = RefreshLibraryAsync();
+            }
+        }
     }
 
     // 清單/讚好引用重映射（CUE 拆/收用）：舊路徑 -> 新路徑清單，
@@ -975,22 +1159,46 @@ public partial class MainWindow
         SaveLikedFiles();
         _all.Clear(); _sortBaseline?.Clear(); _byPath = null;
         _queue = new List<Track>();
+        ClearShuffleQueue();
+        _manualQueue.Clear();
+        SaveCustomOrder(); // 空庫刪走 order.txt，唔好之後復活舊次序
         bool ok = SaveNativeLibrary();
         BuildPlaylistNav(); ApplyFilter();
         ReportSaveResult(ok, "音樂庫已清空");
     }
 
     private void RemoveTrackFromLibrary(Track t)
+        => RemoveTracksFromLibrary(new List<Track> { t });
+
+    // 批次移除：舊版逐首行完整流程——每首存一次音樂庫 JSON、
+    // 重建導覽、重篩清單，移除幾百首即凍結幾百次。而家成批
+    // 清走（包括手動佇列，唔好之後播返已移除嘅歌），存檔/
+    // 重建/重篩各一次。
+    private void RemoveTracksFromLibrary(List<Track> tracks)
     {
-        _all.Remove(t);
-        _sortBaseline?.Remove(t);
-        _queue.Remove(t);
-        _removedPaths.Add(t.Path); // tombstone，重開唔復活
-        RemoveGhostReferences(new[] { t.Path });
+        if (tracks.Count == 0) return;
+        var set = new HashSet<Track>(tracks);
+        _all.RemoveAll(set.Contains);
+        _sortBaseline?.RemoveAll(set.Contains);
+        _queue.RemoveAll(set.Contains);
+        // 移除播緊嗰首保留佇列目前位置嗰個出現，下一首照沿
+        // 原本固定佇列行；其他出現同 base 成員剔走，之後輪次
+        // 唔再播返已移除嗰首。
+        FilterShuffleQueue(
+            (x, pos) => !set.Contains(x) || pos == _shufflePos);
+        _shuffleBase.RemoveAll(set.Contains);
+        foreach (Track t in tracks) _manualShuffleTracks.Remove(t);
+        _manualQueue.RemoveAll(set.Contains);
+        foreach (Track t in tracks)
+            _removedPaths.Add(t.Path); // tombstone，重開唔復活
+        RemoveGhostReferences(tracks.Select(t => t.Path).ToList());
         _byPath = null;
+        SaveCustomOrder(); // order.txt 同步移除，唔留幽靈次序
         bool ok = SaveNativeLibrary();
         BuildPlaylistNav(); ApplyFilter();
-        ReportSaveResult(ok, $"已移除：{t.Title}");
+        ReportSaveResult(ok, tracks.Count == 1
+            ? $"已移除：{tracks[0].Title}"
+            : $"已移除 {tracks.Count} 首歌曲");
     }
 
     // ---------- CUE 庫內變換 ----------
@@ -1280,6 +1488,23 @@ public partial class MainWindow
         ReportSaveResult(ok, $"已刪除播放清單「{name}」");
     }
 
+    private static string SanitizeExportFileName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        string cleaned = new string((name ?? "")
+            .Select(c => invalid.Contains(c) || c < ' ' ? '_' : c)
+            .ToArray()).Trim().TrimEnd('.');
+        if (cleaned.Length == 0) cleaned = "播放清單";
+        if (cleaned.Length > 100) cleaned = cleaned[..100].TrimEnd();
+        // Windows 保留裝置名加底線，免儲存失敗。
+        string stem = cleaned.Split('.')[0].ToUpperInvariant();
+        if (stem is "CON" or "PRN" or "AUX" or "NUL"
+            || (stem.Length == 4 && stem[3] is >= '1' and <= '9'
+                && (stem.StartsWith("COM") || stem.StartsWith("LPT"))))
+            cleaned = "_" + cleaned;
+        return cleaned;
+    }
+
     private void ExportPlaylistPrompt()
     {
         if (_playlists.Count == 0) { StatusText.Text = "沒有播放清單"; return; }
@@ -1296,14 +1521,20 @@ public partial class MainWindow
         var dlg = new SaveFileDialog
         {
             Title = "匯出播放清單", Filter = "M3U 播放清單|*.m3u|JSON|*.json",
-            FileName = pl.Name,
+            // 清單名可以有 / : * ? 等非法檔名字元甚至 ../，
+            // 直接做建議檔名會令對話框出錯/指去第二度。
+            FileName = SanitizeExportFileName(pl.Name),
         };
         if (dlg.ShowDialog() != true) return;
         try
         {
             if (dlg.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-                File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(
-                    new { pl.Name, pl.Paths, Cover = PlaylistCoverPath(pl.Id) }));
+                AtomicFile.WriteAllText(dlg.FileName,
+                    JsonSerializer.Serialize(new
+                    {
+                        pl.Name, pl.Paths,
+                        Cover = PlaylistCoverPath(pl.Id),
+                    }));
             else
             {
                 // CUE 分曲寫 #MPN:CUE 註解（同 LibraryMgmt 格式），
@@ -1335,7 +1566,7 @@ public partial class MainWindow
                     }
                     lines.Add(real);
                 }
-                File.WriteAllLines(dlg.FileName, lines);
+                AtomicFile.WriteAllLines(dlg.FileName, lines);
             }
             StatusText.Text = $"已匯出「{pl.Name}」";
         }
@@ -1775,11 +2006,15 @@ public partial class MainWindow
             var snapshot = settings;
             _ = Task.Run(() =>
             {
-                Appearance.LoadBackgroundImage(snapshot);
+                var bmp = Appearance.LoadBackgroundImage(snapshot);
+                string error = bmp == null ? Appearance.LastError : "";
                 Dispatcher.BeginInvoke(() =>
                 {
                     _bgDecodePending = false;
                     ApplyAppearanceSettings();
+                    // 解碼失敗要出聲（失敗 key 已記低，唔會再
+                    // 無限重試循環，呢度顯示一次就夠）
+                    if (error.Length > 0) StatusText.Text = error;
                 });
             });
         }
@@ -2072,8 +2307,14 @@ public partial class MainWindow
                     ApplyFilter();
                     // 佇列跟返變換後嘅歌：隱藏/收返嘅分曲唔好照播
                     _queue = NavTracks();
-                    _shuffleQueue.Clear();
-                    _pendingRandomNext = null;
+                    if (_shuffle)
+                        BuildShuffleQueue(
+                            _current != null && _queue.Contains(_current)
+                                ? _current : null);
+                    else
+                        ClearShuffleQueue();
+                    InvalidateGaplessPreload();
+                    RefreshQueuePanel();
                 });
                 break;
             case "animatedBgSpeed":
@@ -2121,7 +2362,9 @@ public partial class MainWindow
                     _ = PreloadNextLyricsAsync(PeekNext(auto: true, out _));
                 break;
             case "cueSkipInstrumental":
-                _pendingRandomNext = null; // 下次 PeekNext 用新開關重抽
+                // 自動下一首候選會沿固定佇列跳過伴奏，預載身份
+                // 要跟住換，唔好播返預載好嘅伴奏分曲。
+                InvalidateGaplessPreload();
                 break;
         }
     }

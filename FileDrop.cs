@@ -188,8 +188,7 @@ public partial class MainWindow
                     };
                 if (_navKind == "playlist")
                 {
-                    var pl = _playlists.FirstOrDefault(
-                        p => p.Name == _navTitle);
+                    var pl = CurrentPlaylist();
                     if (pl.Id != null)
                         return new FileDropTarget
                         {
@@ -751,6 +750,19 @@ public partial class MainWindow
         ApplySavedSortMode();
         SaveNativeLibrary();
         SaveCustomOrder();
+        // 拖放加入/重排唔重新洗牌打亂固定佇列（舊版）：新歌
+        // 排入本輪尾，已經排好嘅隨機次序保留。目前歌喺可見
+        // 清單先用可見清單做播放脈絡；搜尋緊嗰陣可見清單係
+        // 子集，唔好用佢縮細隨機佇列成員。
+        bool currentVisible =
+            _current != null && _visible.Contains(_current);
+        if (currentVisible)
+            _queue = new List<Track>(_visible);
+        if (_shuffle)
+            SyncShuffleQueue(syncBaseMembership:
+                currentVisible && SearchBox.Text.Length == 0);
+        InvalidateGaplessPreload();
+        RefreshQueuePanel();
         int newCount = dropped.Count(
             t => !beforePaths.Contains(t.Path));
         ApplyFilter(); // 會覆寫狀態列，下面再寫返

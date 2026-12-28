@@ -25,18 +25,26 @@ public static class AppSettings
     public static int Version => System.Threading.Volatile.Read(ref _version);
     private static System.Threading.Timer? _writeTimer;
     private static bool _dirty;
+    // 暫時性 IO 讀取失敗（檔案鎖住/磁碟忙）：唔可以當空設定，
+    // 之後 Flush 會成份覆寫真設定。讀唔到就記低，Flush 之前
+    // 重讀成功先准寫；期間 Set 嘅值疊加喺重讀結果上面。
+    private static bool _loadFailed;
+    private static DateTime _loadRetryAfter = DateTime.MinValue;
 
     // key 嘅值真係變咗先觸發（同值 Set 唔觸發）。觸發喺 Set 呼叫線程，
     // 訂閱者要自己 marshal 去 UI 線程；事件喺鎖外觸發，處理入面可以
     // 安全 Get/Set 其他 key（唔好無條件 Set 返同一個 key，會遞迴）。
     public static event Action<string>? Changed;
 
-    private static Dictionary<string, string> Load()
+    // 讀設定檔：成功（包括檔案唔存在）回 true；暫時性 IO
+    // 失敗重試幾次都唔得回 false，呼叫方唔好當空設定寫返。
+    private static bool TryReadSettingsFile(
+        out Dictionary<string, string> dict)
     {
-        lock (_lock)
+        dict = new Dictionary<string, string>(
+            StringComparer.OrdinalIgnoreCase);
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            if (_cache != null) return _cache;
-            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 if (File.Exists(SettingsPath))
@@ -44,7 +52,9 @@ public static class AppSettings
                     foreach (string line in File.ReadAllLines(SettingsPath))
                     {
                         int eq = line.IndexOf('=');
-                        if (eq > 0) dict[line[..eq].Trim()] = line[(eq + 1)..].Trim();
+                        if (eq > 0)
+                            dict[DecodeKey(line[..eq].Trim())] =
+                                line[(eq + 1)..].Trim();
                     }
                 }
                 else
@@ -55,8 +65,38 @@ public static class AppSettings
                     if (File.Exists(legacy))
                         dict["theme"] = File.ReadAllText(legacy).Trim();
                 }
+                return true;
             }
-            catch { /* 讀唔到就用預設 */ }
+            catch (Exception ex) when (ex is IOException
+                or UnauthorizedAccessException)
+            {
+                dict.Clear();
+                if (attempt < 2)
+                    System.Threading.Thread.Sleep(50);
+            }
+            catch { return true; } // 其他錯誤當損壞，用預設
+        }
+        return false;
+    }
+
+    private static Dictionary<string, string> Load()
+    {
+        lock (_lock)
+        {
+            if (_cache != null && !_loadFailed) return _cache;
+            if (_cache != null && DateTime.UtcNow < _loadRetryAfter)
+                return _cache; // 失敗後唔好每次 Get 都重讀撞牆
+            bool ok = TryReadSettingsFile(out var dict);
+            if (!ok)
+            {
+                _loadFailed = true;
+                _loadRetryAfter = DateTime.UtcNow.AddSeconds(5);
+                _cache ??= dict;
+                return _cache;
+            }
+            if (_cache != null)
+                foreach (var kv in _cache) dict[kv.Key] = kv.Value;
+            _loadFailed = false;
             _cache = dict;
             return dict;
         }
@@ -152,6 +192,17 @@ public static class AppSettings
     public static void SetDouble(string key, double value)
         => Set(key, value.ToString(CultureInfo.InvariantCulture));
 
+    // key 入面可以有路徑（pinned:<歌曲路徑>），路徑有 '=' 嗰陣
+    // ini 行會喺路徑中間俾第一個 '=' 截斷，讀返變錯 key、釘選
+    // 封面重開唔見。寫檔時 escape key 入面嘅 % 同 =，讀返還原；
+    // 普通 key 冇呢兩個字元，舊檔照讀。
+    private static string EncodeKey(string key)
+        => key.Replace("%", "%25").Replace("=", "%3D");
+
+    private static string DecodeKey(string key)
+        => key.Replace("%3D", "=", StringComparison.OrdinalIgnoreCase)
+              .Replace("%25", "%");
+
     // 將未寫嘅設定寫落檔（背景 timer 同關閉/重開前呼叫）。
     public static void Flush()
     {
@@ -165,17 +216,25 @@ public static class AppSettings
             lock (_lock)
             {
                 if (!_dirty || _cache == null) return;
-                lines = _cache.Select(kv => $"{kv.Key}={kv.Value}").ToArray();
+                if (_loadFailed)
+                {
+                    // 寫之前強制重讀一次：成功先准寫（期間 Set
+                    // 嘅值疊加），仲失敗就保留 dirty 唔覆寫原檔。
+                    _loadRetryAfter = DateTime.MinValue;
+                    Load();
+                    if (_loadFailed) return;
+                }
+                lines = _cache.Select(
+                    kv => $"{EncodeKey(kv.Key)}={kv.Value}").ToArray();
                 version = _version;
             }
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-                // 先寫暫存再換名：寫到一半斷電/被殺都唔會留半截 ini，
-                // 半截檔下次 Load 會讀到殘缺設定（好似存檔俾清走）。
-                string tmp = SettingsPath + ".tmp";
-                File.WriteAllLines(tmp, lines);
-                File.Move(tmp, SettingsPath, overwrite: true);
+                // 唯一 temp + fsync 先換名：寫到一半斷電/被殺都唔會
+                // 留半截 ini，半截檔下次 Load 會讀到殘缺設定
+                // （好似存檔俾清走）；冇 fsync 換名成功內容都可能
+                // 仲喺快取，斷電變空檔。
+                AtomicFile.WriteAllLines(SettingsPath, lines);
                 lock (_lock)
                 {
                     // 寫檔期間有新 Set 就保留 dirty，等 timer 再寫尾；

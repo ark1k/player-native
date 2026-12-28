@@ -235,8 +235,10 @@ public partial class MainWindow
                             System.Text.Encoding.UTF8.GetBytes(track.Path)))[..16] + ".jpg";
                     path = Path.Combine(dir, name);
                     // 永遠覆寫：封面來源換咗內容（釘選/清除）同名檔
-                    // 唔覆寫就會一直顯示舊圖
-                    File.WriteAllBytes(path, jpeg);
+                    // 唔覆寫就會一直顯示舊圖。原子寫免 SMTC 讀到
+                    // 寫一半嘅圖。
+                    AtomicFile.WriteAllBytes(path, jpeg);
+                    PruneSmtcCoverCache(dir, path);
                 }
             }
             catch { path = null; }
@@ -250,6 +252,26 @@ public partial class MainWindow
                     CurrentRelSecs(), CurrentRelDuration(), _smtcCoverPath);
             });
         });
+    }
+
+    // SMTC 封面快取封頂：舊版逐首一個檔永遠唔清，播幾多首
+    // 就留幾多張圖喺 AppData。保留最近 64 張（唔刪目前用緊）。
+    private static void PruneSmtcCoverCache(string dir, string keep)
+    {
+        try
+        {
+            var files = new DirectoryInfo(dir).GetFiles("*.jpg")
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .ToList();
+            foreach (var f in files.Skip(64))
+            {
+                if (string.Equals(f.FullName, keep,
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try { f.Delete(); } catch { }
+            }
+        }
+        catch { /* 清理失敗唔阻播放 */ }
     }
 
     // ---------- 系統匣（跟舊版：左鍵顯示主視窗，右鍵選單） ----------
@@ -451,10 +473,12 @@ public partial class MainWindow
 
     public void SeekToFraction(double fraction)
     {
-        if (_current == null) return;
-        double dur = CurrentRelDuration();
+        var seekTrack = _seekPreparing ? _preparingTrack : _current;
+        if (seekTrack == null) return;
+        double dur = _seekPreparing
+            ? seekTrack.DurationSecs : CurrentRelDuration();
         if (dur <= 0) return;
-        SeekTo(fraction * dur + (_current.CueStartSecs ?? 0));
+        SeekTo(fraction * dur + (seekTrack.CueStartSecs ?? 0));
     }
 
     // ---------- Discord 設定開關 ----------

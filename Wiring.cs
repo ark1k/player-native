@@ -117,37 +117,77 @@ public partial class MainWindow
     // 略過結尾靜音：背景掃最後有聲位置填入前置段；掃描用獨立
     // reader，唔掂播緊嗰個。切歌/換鏈之後舊結果唔好填入新鏈。
     private readonly Dictionary<string, double> _audibleEndCache = new();
+    private readonly HashSet<string> _audibleEndScanning = new();
+
+    // 快取鍵包埋檔案大小+修改時間：同一路徑換咗檔案（重 rip/
+    // 換版本）唔好用返舊掃描結果截錯尾。
+    private static string AudibleEndCacheKey(string path)
+    {
+        try
+        {
+            var fi = new System.IO.FileInfo(path);
+            return $"{path}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}";
+        }
+        catch { return path; }
+    }
+
+    // 掃描結果套用把關：有聲結尾貼住分曲起點、或者播緊嗰條鏈
+    // 已經播過咗嗰點好耐，都唔套用——前者多數係 seek 掃描出錯
+    // 嘅假結尾，套用會即刻截斷成首歌跳走；後者係遲到嘅結果，
+    // 唔好開無縫/結尾靜音嗰下即刻截尾。預載 deck 唔係播緊嗰條
+    // 鏈，唔可以用目前歌位置判斷，淨係查起點。
+    private bool AudibleEndUsable(Track track, AudioFxFrontEnd front,
+        double end)
+    {
+        if (!double.IsFinite(end)) return true; // Infinity = 唔略過
+        if (end <= (track.CueStartSecs ?? 0) + 1) return false;
+        if (ReferenceEquals(_fxFront, front) && _current == track
+            && end <= HeardAbsSecs() + 0.25)
+            return false;
+        return true;
+    }
 
     private void ScheduleTrailingSilenceScan(Track track, AudioFxFrontEnd front)
     {
         if (AppSettings.Get("skipSilence") != "1") return;
         string path = track.RealPath;
+        string cacheKey = AudibleEndCacheKey(path);
         lock (_audibleEndCache)
         {
-            if (_audibleEndCache.TryGetValue(path, out double cached))
+            if (_audibleEndCache.TryGetValue(cacheKey, out double cached))
             {
-                front.AudibleEndSeconds = cached;
+                // 遲到結果之前因為播過咗嗰點俾拒絕、seek 返轉頭
+                // 之後再叫到呢度會重新判定套用，唔會永遠唔略過。
+                front.AudibleEndSeconds = AudibleEndUsable(track, front, cached)
+                    ? cached : double.PositiveInfinity;
                 return;
             }
+            if (!_audibleEndScanning.Add(cacheKey)) return; // 掃緊唔重複掃
         }
         _ = System.Threading.Tasks.Task.Run(() =>
         {
             try
             {
                 var info = TrailingSilenceDetector.FindAudibleEnd(path);
-                // 成首靜音（AudibleEnd=0）唔好即刻切歌，當冇靜音尾。
-                double end = info.AudibleEndSeconds > 0
+                // 成首靜音（AudibleEnd=0）/靜音尾短過 0.5 秒都唔略過，
+                // 照播到自然結尾，唔好為咗少少尾提早截斷觸發跳歌。
+                double end = info.ShouldSkip()
                     ? info.AudibleEndSeconds
                     : double.PositiveInfinity;
                 lock (_audibleEndCache)
                 {
                     if (_audibleEndCache.Count > 2000) _audibleEndCache.Clear();
-                    _audibleEndCache[path] = end;
+                    _audibleEndCache[cacheKey] = end;
                 }
-                if (ReferenceEquals(_fxFront, front) && _current == track)
+                if (ReferenceEquals(_fxFront, front) && _current == track
+                    && AudibleEndUsable(track, front, end))
                     front.AudibleEndSeconds = end;
             }
             catch { /* 掃唔到就照播到尾，唔阻播放 */ }
+            finally
+            {
+                lock (_audibleEndCache) _audibleEndScanning.Remove(cacheKey);
+            }
         });
     }
 
@@ -283,9 +323,11 @@ public partial class MainWindow
         if (_current == null) { StatusText.Text = "未播放歌曲"; return; }
         LyricsExtra.SetLyricsCleared(_current, true);
         _lyricsLoadGen++;
+        CancelLyricsLoad(); // 進行中搜尋即刻取消，唔好寫返快取
+        InvalidateXpLyricCache();
         _currentLyricsRaw = null;
         _currentLyricsRawPath = null;
-        _activeLyricIndex = -1;
+        ClearActiveLyricHighlight();
         _lyricLines = new List<LyricLine>
             { new() { Text = "找不到歌詞" } };
         ApplyLyricsFontSize();
@@ -302,10 +344,18 @@ public partial class MainWindow
     {
         if (_current == null) { StatusText.Text = "未播放歌曲"; return; }
         var track = _current;
+        // 線上歌詞熄咗：唔好刪快取/解除清除記號之後又搜唔到，
+        // 白白唔見咗原本嗰份詞。
+        if (AppSettings.Get("onlineLyrics") == "0")
+        {
+            StatusText.Text = "線上歌詞已關閉，未重新搜尋（快取保留）";
+            return;
+        }
         // 親手重新搜尋即解除清除記號，之後照常自動載入。
         LyricsExtra.SetLyricsCleared(track, false);
         bool hasEdited = LyricsExtra.TryReadEditedLyrics(track) != null;
         LyricsExtra.ClearLyricsCacheForTrack(track);
+        InvalidateXpLyricCache();
         StatusText.Text = hasEdited
             ? "已清線上快取；目前顯示編輯版歌詞（優先）"
             : "重新搜尋歌詞中…";
@@ -470,7 +520,7 @@ public partial class MainWindow
                 anchorPath, anchorAfter);
         bool ok = SaveNativePlaylists();
         BuildPlaylistNav();
-        if (_navKind == "playlist" && _navTitle == _playlists[i].Name)
+        if (_navKind == "playlist" && _navPlaylistId == _playlists[i].Id)
         {
             _navOrder = new List<string>(_playlists[i].Paths);
             ApplyFilter();
@@ -568,7 +618,7 @@ public partial class MainWindow
                 ToggleLiked(t);
             return;
         }
-        var pl = _playlists.FirstOrDefault(p => p.Name == _navTitle);
+        var pl = CurrentPlaylist();
         if (pl.Id == null) return;
         var remove = new HashSet<string>(
             tracks.Select(t => t.Path), StringComparer.OrdinalIgnoreCase);
@@ -577,6 +627,9 @@ public partial class MainWindow
         bool ok = SaveNativePlaylists();
         _navOrder = new List<string>(pl.Paths);
         _queue = NavTracks();
+        if (_shuffle) SyncShuffleQueue(syncBaseMembership: true);
+        InvalidateGaplessPreload();
+        RefreshQueuePanel();
         BuildPlaylistNav();
         ApplyFilter();
         ReportSaveResult(ok, $"已從「{pl.Name}」移除 {n} 首");

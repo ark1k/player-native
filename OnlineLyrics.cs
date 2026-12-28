@@ -46,29 +46,40 @@ public static class OnlineLyrics
 
     /// <summary>最近一次搜尋嘅逐步診斷（並發時以 SearchWithDiagnosticsAsync 回傳為準）。</summary>
     public static string LastDiagnostics { get; private set; } = "未搜尋";
+    private static int _diagnosticsGen;
 
     /// <summary>搜尋線上歌詞，回 LRC（同步）或純文字；搵唔到/全部被把關拒絕回 null。</summary>
     public static async Task<string?> SearchAsync(Track track, CancellationToken cancellationToken = default)
     {
-        var (text, _, _) = await SearchWithDiagnosticsAsync(track, cancellationToken).ConfigureAwait(false);
+        var (text, _, _, _) = await SearchWithDiagnosticsAsync(track, cancellationToken).ConfigureAwait(false);
         return text;
     }
 
     /// <summary>同 SearchAsync，另回來源名（LRCLIB 在線歌詞 / lrc.cx 在線歌詞 /
-    /// lyrics.ovh 在線歌詞（純文字））同逐步診斷文字。</summary>
-    public static async Task<(string? Text, string Source, string Diagnostics)> SearchWithDiagnosticsAsync(
+    /// lyrics.ovh 在線歌詞（純文字））、逐步診斷文字，同 Cacheable：
+    /// 弱證據後備（配對欠佳延後、lrc.cx 無標籤、lyrics.ovh 淨語言
+    /// 把關、CanBeatPlain 唔過嘅延後同步）照顯示但唔可以寫快取，
+    /// 唔係入錯一次就永久毒快取。</summary>
+    public static async Task<(string? Text, string Source, string Diagnostics, bool Cacheable)> SearchWithDiagnosticsAsync(
         Track track, CancellationToken cancellationToken = default)
     {
         var ctx = new SearchContext(track);
+        int diagGen = System.Threading.Interlocked.Increment(
+            ref _diagnosticsGen);
         try
         {
             await RunChainAsync(ctx, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            LastDiagnostics = ctx.DiagnosticsText();
+            // 並發搜尋（目前歌+預載下一首）唔好俾遲返嘅舊搜尋
+            // 覆寫新搜尋診斷：淨係最近開始嗰次先寫 LastDiagnostics。
+            if (diagGen == System.Threading.Volatile.Read(
+                    ref _diagnosticsGen))
+                LastDiagnostics = ctx.DiagnosticsText();
         }
-        return (ctx.AcceptedText, ctx.AcceptedSource, ctx.DiagnosticsText());
+        return (ctx.AcceptedText, ctx.AcceptedSource, ctx.DiagnosticsText(),
+            ctx.AcceptedCacheable);
     }
 
     // ---------- 搜尋鏈 ----------
@@ -258,26 +269,42 @@ public static class OnlineLyrics
         // 之後每一步都係純文字贏，行晒條鏈都冇同步後備可用，
         // 明明搵到動態都出純文字。而家最佳同步/最佳純文字分開延後，
         // 最後由後備次序同證據門檻決定用邊個。
+        // 同步後備贏純文字正確版嘅門檻：歌手啱唔再單獨夠數
+        // （同歌手另一首歌嘅同步詞之前就咁贏咗正確純文字，
+        // 仲寫入快取永久毒化）。一律要歌名比 >=0.85（真長度
+        // 比，見 TitleMatchState）、時長已知且差 <=18 秒
+        // （歌手明確唔啱收緊到 <=5 秒）、覆蓋已知時 >=70%，
+        // 再加下面其中一種身份證據。
         bool CanBeatPlain(LrclibResult s)
-            => s.ArtistState == "match"
-               // feat./專輯證據 + 核心名差唔多（計埋 emoji/feat. 後綴
-               // 包含關係係 85%）+ 時長接近：同曲跨版本，贏純文字。
-               || (s.DurationDiff is <= 5 && s.TitleRatio >= 0.85
+        {
+            if (s.TitleRatio < 0.85) return false;
+            if (s.DurationDiff is not double dd) return false;
+            if (dd > (s.ArtistState == "mismatch" ? 5 : 18)) return false;
+            if (s.Coverage is double cov && cov < 0.7) return false;
+            return s.ArtistState == "match"
+               // feat./專輯證據 + 時長接近：同曲跨版本，贏純文字。
+               || (dd <= 5
                    && (s.FeatEvidence || s.AlbumState is "match" or "partial"))
                || (s.ArtistState == "partial" && s.TitleRatio >= 0.999
-                   && s.DurationDiff is <= 5)
+                   && dd <= 5)
                || (s.ArtistState == "unknown" && s.TitleRatio >= 0.999
-                   && s.DurationDiff is <= 2);
+                   && dd <= 2);
+        }
         void DeferSyncedCandidate(LrclibResult? s)
         {
             if (s == null || s.SyncedLyrics.Length == 0) return;
+            bool canBeat = CanBeatPlain(s);
+            // 配對欠佳延後 / CanBeatPlain 唔過嘅延後同步：顯示
+            // 做最後後備可以，唔寫快取當已驗證。
             ctx.DeferSynced(s.SyncedLyrics, "LRCLIB 在線歌詞",
-                s.DurationDiff, s.Score, CanBeatPlain(s));
+                s.DurationDiff, s.Score, canBeat,
+                cacheable: canBeat && !s.PoorMatch);
         }
         void DeferPlainCandidate(LrclibResult? p)
         {
             if (p == null || p.PlainLyrics.Length == 0) return;
-            ctx.DeferPlain(p.PlainLyrics, "LRCLIB 在線歌詞", p.Score);
+            ctx.DeferPlain(p.PlainLyrics, "LRCLIB 在線歌詞", p.Score,
+                cacheable: !p.PoorMatch);
         }
         void LogRunnerUp()
         {
@@ -308,7 +335,8 @@ public static class OnlineLyrics
         {
             if (best.FullRomaji)
             {
-                ctx.DeferRomaji(best.SyncedLyrics, "LRCLIB 在線歌詞", best.Score);
+                ctx.DeferRomaji(best.SyncedLyrics, "LRCLIB 在線歌詞", best.Score,
+                    cacheable: !best.PoorMatch);
                 DeferSyncedCandidate(bestSynced);
                 DeferPlainCandidate(bestPlain);
                 LogRunnerUp();
@@ -363,7 +391,8 @@ public static class OnlineLyrics
         }
         // 純文字結果開頭 [!text] 係來源標記，唔係歌詞。
         text = Regex.Replace(text, @"^\s*\[!text\]\s*\r?\n?", "", RegexOptions.IgnoreCase);
-        if (!LrcCxAcceptable(ctx, text, qTitle, qArtist))
+        if (!LrcCxAcceptable(ctx, text, qTitle, qArtist,
+                out bool hasMatchingTag))
         {
             ctx.Log($"lrc.cx「{qTitle}」/「{qArtist}」：結果未通過審核（長度／標籤／語言／覆蓋），改用 lyrics.ovh");
             return false;
@@ -371,17 +400,22 @@ public static class OnlineLyrics
         bool synced = ParseLrcTimes(text).Count >= 2;
         if (synced && IsFullRomajiLyrics(ctx, text))
         {
-            ctx.DeferRomaji(text, "lrc.cx 在線歌詞", 10);
+            ctx.DeferRomaji(text, "lrc.cx 在線歌詞", 10,
+                cacheable: hasMatchingTag);
             ctx.Log("lrc.cx：完整拼音版，延後作為最後後備，改用 lyrics.ovh");
             return false;
         }
         if (synced)
         {
             ctx.Log("lrc.cx：同步歌詞過把關");
-            return ctx.Accept(text, "lrc.cx 在線歌詞");
+            // 無 [ti:]/[ar:] 標籤對得上：身份淨靠查詢+覆蓋/
+            // 語言，照顯示唔寫快取。
+            return ctx.Accept(text, "lrc.cx 在線歌詞",
+                cacheable: hasMatchingTag);
         }
         // 純文字延後：繼續行完條鏈，最後冇同步版先用返。
-        ctx.DeferPlain(text, "lrc.cx 在線歌詞", 10);
+        ctx.DeferPlain(text, "lrc.cx 在線歌詞", 10,
+            cacheable: hasMatchingTag);
         ctx.Log("lrc.cx：純文字，延後做後備，去 lyrics.ovh");
         return false;
     }
@@ -405,7 +439,10 @@ public static class OnlineLyrics
                 ? GetJsonString(doc.RootElement, "lyrics") : "";
             if (lyrics.Length > 0 && !LyricLanguageMismatch(ctx, lyrics))
             {
-                ctx.DeferPlain(lyrics, "lyrics.ovh 在線歌詞（純文字）", 0);
+                // lyrics.ovh 冇時長/標籤證據，淨語言把關：
+                // 照顯示做最後後備，唔寫快取。
+                ctx.DeferPlain(lyrics, "lyrics.ovh 在線歌詞（純文字）", 0,
+                    cacheable: false);
                 ctx.Log($"lyrics.ovh「{qTitle}」/「{qArtist}」：純文字入後備池");
             }
             else
@@ -480,12 +517,13 @@ public static class OnlineLyrics
         public bool AmbiguousTitle { get; set; }
         public string? AcceptedText { get; private set; }
         public string AcceptedSource { get; private set; } = "";
+        public bool AcceptedCacheable { get; private set; }
 
         // 延後後備按質素（候選分數）升級，唔係先到先得：早期步
         // 嘅配對欠佳/錯版本後備，唔好擋住之後步搵到嘅精確版。
-        private (string Text, string Source, double? Dd, double Quality, bool CanBeatPlain)? _deferredSynced;
-        private (string Text, string Source, double Quality)? _deferredPlain;
-        private (string Text, string Source, double Quality)? _deferredRomaji;
+        private (string Text, string Source, double? Dd, double Quality, bool CanBeatPlain, bool Cacheable)? _deferredSynced;
+        private (string Text, string Source, double Quality, bool Cacheable)? _deferredPlain;
+        private (string Text, string Source, double Quality, bool Cacheable)? _deferredRomaji;
         private readonly List<string> _log = new();
 
         public void Log(string line) => _log.Add(line);
@@ -493,7 +531,7 @@ public static class OnlineLyrics
 
         // 套用前最後把關（舊版 applyOnlineLyrics）：成首拼音/成首英文入錯
         // CJK 歌、外文錯配，一律唔用，去下一個來源/後備。
-        public bool Accept(string text, string source)
+        public bool Accept(string text, string source, bool cacheable = true)
         {
             if (string.IsNullOrWhiteSpace(text)) return false;
             if (IsRomajiLyrics(this, text))
@@ -503,17 +541,20 @@ public static class OnlineLyrics
             }
             AcceptedText = text;
             AcceptedSource = source;
+            AcceptedCacheable = cacheable;
             Log($"採用：{source}");
             return true;
         }
 
-        public void DeferPlain(string text, string source, double quality = 0)
+        public void DeferPlain(string text, string source, double quality = 0,
+            bool cacheable = true)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             // 純文字完整拼音版同同步拼音版一樣排最後。
-            if (IsFullRomajiLyrics(this, text)) { DeferRomaji(text, source, quality); return; }
+            if (IsFullRomajiLyrics(this, text))
+            { DeferRomaji(text, source, quality, cacheable); return; }
             if (_deferredPlain == null || quality > _deferredPlain.Value.Quality)
-                _deferredPlain = (text, source, quality);
+                _deferredPlain = (text, source, quality, cacheable);
         }
 
         // canBeatPlain：歌手唔啱嘅同步後備要有證據（核心名 100% +
@@ -521,7 +562,8 @@ public static class OnlineLyrics
         // 自己歌手嘅純文字後備；冇證據就純文字正確版優先，免同名
         // 唔同歌嘅同步詞蓋過啱嗰份。升級比較先睇證據、再睇分數。
         public void DeferSynced(string text, string source, double? dd,
-            double quality = 0, bool canBeatPlain = true)
+            double quality = 0, bool canBeatPlain = true,
+            bool cacheable = true)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             if (_deferredSynced == null
@@ -532,24 +574,30 @@ public static class OnlineLyrics
                             && dd != null
                             && (_deferredSynced.Value.Dd == null
                                 || dd < _deferredSynced.Value.Dd)))))
-                _deferredSynced = (text, source, dd, quality, canBeatPlain);
+                _deferredSynced = (text, source, dd, quality, canBeatPlain,
+                    cacheable);
         }
 
-        public void DeferRomaji(string text, string source, double quality = 0)
+        public void DeferRomaji(string text, string source, double quality = 0,
+            bool cacheable = true)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             if (_deferredRomaji == null || quality > _deferredRomaji.Value.Quality)
-                _deferredRomaji = (text, source, quality);
+                _deferredRomaji = (text, source, quality, cacheable);
         }
 
         public void FinishWithDeferred()
         {
             // 有證據嘅同步後備照舊贏純文字；冇證據（歌手唔啱又冇
             // feat./專輯/時長支持）就純文字正確版行先，同步做之後。
-            if (_deferredSynced is { CanBeatPlain: true } s0 && Accept(s0.Text, s0.Source)) return;
-            if (_deferredPlain is { } p && Accept(p.Text, p.Source)) return;
-            if (_deferredSynced is { } s && Accept(s.Text, s.Source)) return;
-            if (_deferredRomaji is { } r && Accept(r.Text, r.Source)) return;
+            if (_deferredSynced is { CanBeatPlain: true } s0
+                && Accept(s0.Text, s0.Source, s0.Cacheable)) return;
+            if (_deferredPlain is { } p
+                && Accept(p.Text, p.Source, p.Cacheable)) return;
+            if (_deferredSynced is { } s
+                && Accept(s.Text, s.Source, s.Cacheable)) return;
+            if (_deferredRomaji is { } r
+                && Accept(r.Text, r.Source, r.Cacheable)) return;
             Log("找不到歌詞（全部來源均沒有結果或未通過審核）");
         }
     }
@@ -915,7 +963,11 @@ public static class OnlineLyrics
             // 包含關係亦唔算數，要核心全等先算 match，唔全等即 mismatch。
             else if (Math.Min(w.Length, g.Length) <= 4) r = 0;
             else if (w.Length >= 3 && g.Length >= 3 && (w.Contains(g) || g.Contains(w)))
-                r = 0.85;
+                // 真長度比，唔再一律 0.85：短名黐住長名入面
+                // （例如核心 6 字、候選 16 字）實際得 0.375，
+                // 之前當 85% 令唔同歌過到 CanBeatPlain 門檻。
+                r = (double)Math.Min(w.Length, g.Length)
+                    / Math.Max(w.Length, g.Length);
             else r = EditDistanceRatio(w, g);
             best = Math.Max(best, r);
         }
@@ -1380,8 +1432,10 @@ return Regex.IsMatch(result, "[a-zA-Z]")? result: "";
 // 語言唔符唔接受；最後一句長過本曲 20 秒以上、或短過本曲六成唔接受；
 // 同名歧義而又冇標籤證明係本曲，同步覆蓋要 ≥92%（純文字精確查詢兼
 // ≥6 行例外接受）。冇時間戳嘅純文字夠長（≥4 行）當純文字歌詞。
-private static bool LrcCxAcceptable(SearchContext ctx, string? text, string queryTitle, string queryArtist)
+private static bool LrcCxAcceptable(SearchContext ctx, string? text, string queryTitle, string queryArtist,
+out bool hasMatchingTag)
 {
+hasMatchingTag = false;
 string s = (text?? "").Trim();
 if (s.Length < 50) return false;
 if (s[0] is '<' or '{') return false;
@@ -1403,6 +1457,8 @@ bool hasTi = ti.Success && ti.Groups[1].Value.Trim().Length > 0;
 bool hasAr = ar.Success && ar.Groups[1].Value.Trim().Length > 0;
 if (hasTi &&!TagMatches(ti.Groups[1].Value, ctx.Title, queryTitle)) return false;
 if (hasAr &&!TagMatches(ar.Groups[1].Value, ctx.Artist, queryArtist)) return false;
+// 至少一個標籤存在兼對得上先算有身份證據（唔對嗰啲上面已拒絕）
+hasMatchingTag = hasTi || hasAr;
 if (LyricLanguageMismatch(ctx, s)) return false;
 
 var times = ParseLrcTimes(s);

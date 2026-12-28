@@ -48,14 +48,29 @@ public partial class MainWindow
         string root = EnsureFontsFolder();
         var files = new List<string>();
         var stack = new Stack<string>();
+        // 唔跟 reparse point（junction/symlink）：舊版照跟，
+        // junction 指返上層就無限循環掃到爆。visited 再兜底，
+        // 檔案數封頂免異常資料夾拖死掃描。
+        var visited = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
         stack.Push(root);
-        while (stack.Count > 0)
+        while (stack.Count > 0 && files.Count < 4000)
         {
             string dir = stack.Pop();
+            if (!visited.Add(Path.GetFullPath(dir))) continue;
             try
             {
                 foreach (string sub in Directory.EnumerateDirectories(dir))
+                {
+                    try
+                    {
+                        if ((File.GetAttributes(sub)
+                                & FileAttributes.ReparsePoint) != 0)
+                            continue;
+                    }
+                    catch { continue; }
                     stack.Push(sub);
+                }
                 foreach (string file in Directory.EnumerateFiles(dir))
                     if (IsFontFile(file)) files.Add(file);
             }
@@ -222,6 +237,11 @@ public partial class MainWindow
     private ComboBox? _fontBox;
     private TextBlock? _fontStatusText;
     private bool _fontBoxRebuilding;
+    // 字體掃描快取+世代：掃描逐檔 GlyphTypeface 讀家族名，
+    // 舊版喺 UI 線程同步行，字體多就凍結設定頁。而家背景掃、
+    // 結果快取，「重新整理」先強制重掃。
+    private List<FolderFont>? _folderFontsCache;
+    private int _fontScanGeneration;
 
     private StackPanel FontSettingPanel()
     {
@@ -271,7 +291,7 @@ public partial class MainWindow
         var row = new WrapPanel();
         row.Children.Add(SettingButton("重新整理字體清單", () =>
         {
-            RebuildFontBox();
+            RebuildFontBox(force: true);
             ApplyFontFamily();
         }));
         panel.Children.Add(row);
@@ -300,14 +320,38 @@ public partial class MainWindow
         return panel;
     }
 
-    private void RebuildFontBox()
+    private void RebuildFontBox(bool force = false)
+    {
+        if (_fontBox == null) return;
+        if (!force && _folderFontsCache != null)
+        {
+            PopulateFontBox(_folderFontsCache);
+            return;
+        }
+        if (_fontStatusText != null)
+            _fontStatusText.Text = "正在掃描字體資料夾…";
+        int generation = ++_fontScanGeneration;
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            List<FolderFont> fonts;
+            try { fonts = ScanFolderFonts(); }
+            catch { fonts = new List<FolderFont>(); }
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (generation != _fontScanGeneration) return;
+                _folderFontsCache = fonts;
+                PopulateFontBox(fonts);
+            });
+        });
+    }
+
+    private void PopulateFontBox(List<FolderFont> fonts)
     {
         if (_fontBox == null) return;
         _fontBoxRebuilding = true;
         try
         {
             string current = (AppSettings.Get("uiFont") ?? "").Trim();
-            var fonts = ScanFolderFonts();
             _fontBox.Items.Clear();
             _fontBox.Items.Add(new ComboBoxItem
             {

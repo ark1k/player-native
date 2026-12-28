@@ -414,6 +414,16 @@ public partial class MainWindow
             {
                 if (sender is ScrollBar bar) SyncScrollBarThumb(bar);
             }));
+        // 全部 ScrollViewer（包括 overlay 面板 picker/editor
+        // 之後先砌嗰啲）Loaded 即掛 motion：唔掛嗰啲捲軸
+        // Opacity 停喺 0，永遠睇唔到。Tag 守衛免重複掛。
+        EventManager.RegisterClassHandler(typeof(ScrollViewer),
+            FrameworkElement.LoadedEvent,
+            new RoutedEventHandler((sender, _) =>
+            {
+                if (sender is ScrollViewer viewer)
+                    HookScrollViewerMotion(viewer);
+            }));
         foreach (var list in new FrameworkElement[]
                  { TrackList, AlbumList, QueueList, FsQueueList })
         {

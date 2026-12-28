@@ -205,7 +205,8 @@ public partial class MainWindow
                 Remove();
                 return;
             }
-            overlay.IsHitTestVisible = false;
+            // 淡出期間保留 hit-test：舊版即刻熄，點擊穿透去
+            // 下面清單/掣，關彈窗嗰下順手撳中其他嘢。
             Motion.AnimateDouble(overlay, OpacityProperty, null, 0, 180,
                 completed: Remove);
         }
@@ -318,15 +319,21 @@ public partial class MainWindow
             {
                 _navOrder = new List<string>(_likedOrder);
                 _queue = NavTracks();
+                if (_shuffle) SyncShuffleQueue(syncBaseMembership: true);
+                InvalidateGaplessPreload();
+                RefreshQueuePanel();
                 ApplyFilter();
             }
             else if (playlistId != null && _navKind == "playlist")
             {
                 var pl = _playlists.FirstOrDefault(p => p.Id == playlistId);
-                if (pl.Id != null && _navTitle == pl.Name)
+                if (pl.Id != null && _navPlaylistId == pl.Id)
                 {
                     _navOrder = new List<string>(pl.Paths);
                     _queue = NavTracks();
+                    if (_shuffle) SyncShuffleQueue(syncBaseMembership: true);
+                    InvalidateGaplessPreload();
+                    RefreshQueuePanel();
                     ApplyFilter();
                 }
             }
@@ -583,6 +590,8 @@ public partial class MainWindow
         {
             StatusText.Text =
                 $"已選取 {TrackList.SelectedItems.Count} 首歌曲";
+            _pendingBlankClear = false;
+            AlbumList.Focus();
             e.Handled = true;
             return;
         }
@@ -596,16 +605,15 @@ public partial class MainWindow
         }
         else
         {
-            if (!ctrl) TrackList.SelectedItems.Clear();
-            foreach (var t in block.Tracks)
-                if (!TrackList.SelectedItems.Contains(t))
-                    TrackList.SelectedItems.Add(t);
+            BatchSelectTracks(block.Tracks, clearFirst: !ctrl);
             // 成張專輯做錨點段，之後 Shift 撳其他歌/專輯
             // 連埋成張專輯一齊範圍選。
             SetSelectionAnchor(block.Tracks.FirstOrDefault(),
                 block.Tracks.LastOrDefault());
         }
         SyncMultiSelectedVisual();
+        _pendingBlankClear = false;
+        AlbumList.Focus(); // 鍵盤跟返清單，唔好打字入咗搜尋框
         StatusText.Text = ctrl && allSelected
             ? $"已取消選取專輯「{block.Album}」"
             : $"已選取專輯「{block.Album}」共 {block.Tracks.Count} 首歌曲";

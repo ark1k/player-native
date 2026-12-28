@@ -77,8 +77,11 @@ public static class AudioReaders
     }
 
     // 原地 seek：唔重建管線，直接改 reader 位置。
-    // 回傳路線同耗時俾診斷顯示。
-    public static string SeekInPlace(WaveStream reader, double targetSecs)
+    // 回傳路線同耗時俾診斷顯示；actualSecs 係 seek 後 reader
+    // 實際位置，MF 有啲檔案靜默 seek 唔生效，呼叫方要驗證，
+    // 差太遠就重建管線（Create 嗰邊有解碼丟棄保底）。
+    public static string SeekInPlace(WaveStream reader, double targetSecs,
+        out double actualSecs)
     {
         var sw = Stopwatch.StartNew();
         string route = reader switch
@@ -92,6 +95,7 @@ public static class AudioReaders
             _ => reader.GetType().Name,
         };
         reader.CurrentTime = TimeSpan.FromSeconds(targetSecs);
+        actualSecs = reader.CurrentTime.TotalSeconds;
         return $"{route}（{sw.ElapsedMilliseconds}ms）";
     }
 }

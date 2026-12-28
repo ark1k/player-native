@@ -16,8 +16,15 @@ public static class AudioSettings
     private static int _outputDevice;
     private static double[] _eqGains = new double[EqFreqs.Length];
 
+    private static readonly object _freshLock = new();
+
     private static void EnsureFresh()
     {
+        // UI/背景預載/計時器都會讀：冇鎖嗰陣兩個線程同時刷新，
+        // 讀者可能見到半新半舊（EQ 增益新、裝置舊）。
+        if (AppSettings.Version == Volatile.Read(ref _cachedVersion)) return;
+        lock (_freshLock)
+        {
         int v = AppSettings.Version;
         if (v == _cachedVersion) return;
         _eqEnabled = AppSettings.Get("eqEnabled") == "1";
@@ -29,7 +36,8 @@ public static class AudioSettings
         for (int i = 0; i < gains.Length; i++)
             gains[i] = Math.Clamp(AppSettings.GetDouble($"eq{i}", 0), -12, 12);
         _eqGains = gains;
-        _cachedVersion = v; // 填完先標記，免背景讀到半新值
+        Volatile.Write(ref _cachedVersion, v); // 填完先標記，免背景讀到半新值
+        }
     }
 
     public static bool EqEnabled { get { EnsureFresh(); return _eqEnabled; } }
@@ -40,13 +48,64 @@ public static class AudioSettings
     public static double[] EqGains() { EnsureFresh(); return _eqGains; }
 }
 
+// 每副 deck 自己嘅淡入淡出增益（sample 級）：唔好用
+// WaveOutEvent.Volume 做 crossfade——嗰個係 waveOutSetVolume，
+// 同一程序兩副 WaveOut 共用同一個 Windows 音訊工作階段音量，
+// UpdateFade 先寫舊 deck 再寫新 deck，後寫嗰個覆寫晒，兩首歌
+// 一齊跟新歌條 ramp 行，舊歌尾巴一開始就俾壓到近乎冇聲，
+// 聽落就係淡入淡出唔 work（淨係音量跌一跌再升返）。
+// 用戶音量照舊行裝置音量（兩副 deck 共用啱啱好），呢度淨係
+// 乘淡入淡出比例。Gain 由 UI 線程寫、播放線程讀，volatile。
+public sealed class FadeGainSampleProvider : ISampleProvider
+{
+    private ISampleProvider _source;
+    private float _gain = 1f;
+
+    public FadeGainSampleProvider(ISampleProvider source) => _source = source;
+
+    // seek 重 Init 嗰陣換返做音訊鏈頭（預載 deck 原本包住
+    // Prefill，seek 唔可以再經預填舊樣本）。
+    public ISampleProvider Source
+    {
+        get => _source;
+        set => _source = value;
+    }
+
+    public float Gain
+    {
+        get => Volatile.Read(ref _gain);
+        set => Volatile.Write(ref _gain, Math.Clamp(value, 0f, 1f));
+    }
+
+    public WaveFormat WaveFormat => _source.WaveFormat;
+
+    public int Read(float[] buffer, int offset, int count)
+    {
+        int read = _source.Read(buffer, offset, count);
+        float gain = Gain;
+        if (read <= 0 || gain >= 0.999f) return read;
+        if (gain <= 0.0001f)
+        {
+            Array.Clear(buffer, offset, read);
+            return read;
+        }
+        for (int i = 0; i < read; i++) buffer[offset + i] *= gain;
+        return read;
+    }
+}
+
 // 十段 EQ：每段每聲道一個 peaking biquad，增益可即時更新。
 public sealed class EqSampleProvider : ISampleProvider
 {
     private readonly ISampleProvider _source;
     private readonly BiQuadFilter[,] _filters;
     private readonly int _channels;
-    private bool _enabled;
+    // 係數快照：UI 線程 Update 只換 volatile 引用，真正
+    // SetPeakingEq 喺播放線程 Read 入面做，唔同 Transform
+    // 跨線程同時掂同一個 filter 嘅係數+狀態。
+    private sealed record EqSnapshot(double[] Gains, bool Enabled);
+    private EqSnapshot _pending;
+    private EqSnapshot _applied;
 
     public EqSampleProvider(ISampleProvider source, double[] gains, bool enabled)
     {
@@ -58,25 +117,30 @@ public sealed class EqSampleProvider : ISampleProvider
                 _filters[b, c] = BiQuadFilter.PeakingEQ(
                     source.WaveFormat.SampleRate, AudioSettings.EqFreqs[b], 1.0f,
                     (float)gains[b]);
-        _enabled = enabled;
+        _pending = _applied = new EqSnapshot(
+            (double[])gains.Clone(), enabled);
     }
 
     public WaveFormat WaveFormat => _source.WaveFormat;
 
     public void Update(double[] gains, bool enabled)
-    {
-        _enabled = enabled;
-        for (int b = 0; b < AudioSettings.EqFreqs.Length; b++)
-            for (int c = 0; c < _channels; c++)
-                _filters[b, c].SetPeakingEq(
-                    WaveFormat.SampleRate, AudioSettings.EqFreqs[b], 1.0f,
-                    (float)gains[b]);
-    }
+        => Volatile.Write(ref _pending,
+            new EqSnapshot((double[])gains.Clone(), enabled));
 
     public int Read(float[] buffer, int offset, int count)
     {
+        var pending = Volatile.Read(ref _pending);
+        if (!ReferenceEquals(pending, _applied))
+        {
+            _applied = pending;
+            for (int b = 0; b < AudioSettings.EqFreqs.Length; b++)
+                for (int c = 0; c < _channels; c++)
+                    _filters[b, c].SetPeakingEq(
+                        WaveFormat.SampleRate, AudioSettings.EqFreqs[b], 1.0f,
+                        (float)pending.Gains[b]);
+        }
         int read = _source.Read(buffer, offset, count);
-        if (!_enabled) return read;
+        if (!_applied.Enabled) return read;
         for (int i = 0; i < read; i++)
         {
             int ch = i % _channels;

@@ -81,10 +81,18 @@ public sealed class DiscordDetailsSettings
         HideDetails = AppSettings.Get("discordHideDetails") == "1",
         ShowTime = AppSettings.Get("discordShowTime") != "0",
         ClientId = AppSettings.Get("discordClientId") ?? "",
-        AssetKey = AppSettings.Get("discordAssetKey") ?? "",
+        AssetKey = SanitizeAssetKey(
+            AppSettings.Get("discordAssetKey") ?? ""),
         Badge = AppSettings.Get("discordBadge") ?? "none",
         ShowCover = AppSettings.Get("discordShowCover") != "0",
     };
+
+    // 舊版 placeholder 文字曾經當真值存入：讀到就當留空。
+    internal static string SanitizeAssetKey(string value)
+    {
+        string v = value.Trim();
+        return v == "留空用預設圖，填 none 不顯示" ? "" : v;
+    }
 
     public void Save()
     {
@@ -480,6 +488,10 @@ public static class Appearance
     // 清除背景時會即時釋放。原檔被移動或刪除後，背景會失效。
     private static string _bgCacheKey = "";
     private static BitmapImage? _bgCache;
+    // 解碼失敗 key（路徑+mtime+解碼寬）：唔記低嘅話套用流程
+    // 解完失敗再套用、再解、無限重試循環。同一 key 唔再試，
+    // 檔案換咗（mtime 變）或者清除快取先再試。
+    private static string _bgFailedKey = "";
     private static readonly object _bgCacheLock = new();
 
     // 解碼寬按模糊度分桶：模糊越大越唔使高解像（預設模糊 24
@@ -501,7 +513,9 @@ public static class Appearance
         try
         {
             string key = BackgroundCacheKey(settings, path);
-            lock (_bgCacheLock) return _bgCache != null && _bgCacheKey == key;
+            lock (_bgCacheLock)
+                return (_bgCache != null && _bgCacheKey == key)
+                    || _bgFailedKey == key;
         }
         catch { return true; }
     }
@@ -517,12 +531,14 @@ public static class Appearance
             if (path.Length > 0) LastError = $"背景圖片不存在：{path}";
             return null;
         }
+        string key = "";
         try
         {
-            string key = BackgroundCacheKey(settings, path);
+            key = BackgroundCacheKey(settings, path);
             lock (_bgCacheLock)
             {
                 if (_bgCache != null && _bgCacheKey == key) return _bgCache;
+                if (_bgFailedKey == key) return null;
             }
             // UI 線程唔同步解大圖（啟動/改外觀 lag 來源）：回 null，
             // 呼叫方背景解完再套用。背景線程先真解碼入快取。
@@ -554,12 +570,15 @@ public static class Appearance
             {
                 _bgCache = bmp;
                 _bgCacheKey = key;
+                if (_bgFailedKey == key) _bgFailedKey = "";
             }
             LastError = "";
             return bmp;
         }
         catch (Exception ex)
         {
+            if (key.Length > 0)
+                lock (_bgCacheLock) _bgFailedKey = key;
             LastError = $"背景圖片載入失敗：{ex.Message}";
             return null;
         }
@@ -571,6 +590,7 @@ public static class Appearance
         {
             _bgCache = null;
             _bgCacheKey = "";
+            _bgFailedKey = "";
             _bgBlurCache = null;
             _bgBlurCacheKey = "";
         }

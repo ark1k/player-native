@@ -59,12 +59,18 @@ public partial class MainWindow
         }
         if (_navKind is "liked" or "playlist")
         {
+            // 認 DataContext 入面嘅 Id（"liked" 或清單 Id），
+            // 唔認名：同名清單指示塊之前永遠停喺第一個。
+            string? wantId = _navKind == "liked" ? "liked" : _navPlaylistId;
             foreach (var child in PlaylistPanel.Children)
             {
-                if (child is Button btn && btn.Tag is string name
-                    && name == _navTitle)
+                if (child is Button btn
+                    && btn.DataContext is string rowId
+                    && (wantId != null
+                        ? rowId == wantId
+                        : btn.Tag is string name && name == _navTitle))
                 {
-                    key = _navKind + "\n" + name;
+                    key = _navKind + "\n" + rowId;
                     return btn;
                 }
             }

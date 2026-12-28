@@ -726,8 +726,11 @@ public sealed class LimiterSampleProvider : ISampleProvider
         int framesWanted = count / _channels;
         int read = _source.Read(buffer, offset, framesWanted * _channels);
         int frames = read / _channels;
-        if (frames < framesWanted && _delayFrames > 0)
+        if (frames == 0 && _delayFrames > 0)
         {
+            // 真 EOF（讀到 0）先補零推出延遲線尾巴。短讀（來源
+            // 一次俾少啲）唔係 EOF，舊版照補零即喺音樂中間插入
+            // 一段靜音，之後仲有聲嗰陣 flush 計數又亂。
             // EOF：補零將延遲線尾巴推出嚟
             if (_flushRemaining < 0) _flushRemaining = _delayFrames;
             int pad = (int)Math.Min(framesWanted - frames, _flushRemaining);
@@ -853,6 +856,11 @@ public static class TrailingSilenceDetector
                 double blockStart = Math.Max(0, blockEnd - blockSecs);
                 reader.CurrentTime = TimeSpan.FromSeconds(blockStart);
                 double actualStart = reader.CurrentTime.TotalSeconds;
+                // seek 靜默唔生效（有啲 MF 檔案）嗰陣讀到嘅係開頭
+                // 嘅聲，計出嚟嘅「最後有聲位置」會貼住起點，套用
+                // 就即刻截斷成首歌。落點差太遠當掃唔到，唔略過。
+                if (Math.Abs(actualStart - blockStart) > 1.0)
+                    return new TrailingSilenceInfo(duration, 0);
                 int framesToRead = (int)Math.Ceiling(
                     (blockEnd - actualStart) * sampleRate);
                 if (framesToRead <= 0) continue;
@@ -865,6 +873,10 @@ public static class TrailingSilenceDetector
                     read += n;
                 }
                 int frames = read / channels;
+                // 唔近檔案尾又讀唔夠一半：解碼/seek 出錯，結果唔可信。
+                if (blockEnd < duration - 0.01
+                    && frames < framesToRead / 2)
+                    return new TrailingSilenceInfo(duration, 0);
                 int win = Math.Max(1, sampleRate / 100); // 10ms
                 for (int endFrame = frames; endFrame > 0; endFrame -= win)
                 {
