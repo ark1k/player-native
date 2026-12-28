@@ -11,15 +11,28 @@ namespace MusicPlayerNative;
 // 界面動畫（Motion.Enabled），熄界面動畫背景就跟住唔郁，用戶
 // 開住動畫背景都睇唔到郁，唔知個開關係咩意思。
 //
-// 逐幀由 CompositionTarget.Rendering 直接寫 transform，唔用
+// 由 CompositionTarget.Rendering 直接寫 transform，唔用
 // Storyboard：之前兩邊（自訂背景圖片／漸變光暈層）都靠
 // Storyboard.Begin 驅動，實機靜止唔郁（同播緊條柱圖示之前
-// 一樣病）；逐幀寫值冇 clock／namescope 問題，保證真郁。
+// 一樣病）；直接寫值冇 clock／namescope 問題，保證真郁。
 // 相位累積而唔係用絕對時間：拉「背景速度」滑桿即時改變
 // 相位推進率，唔跳返起點、唔使重砌背景層；重砌背景層
 // （改暗度／模糊／換圖）新層接返目前相位，唔會跳。
 // 視窗最小化／收埋系統匣嗰陣 Rendering 唔再觸發，相位自然
 // 暫停；dt 上限 0.1 秒，遲到幀唔會令背景瞬移。
+//
+// GPU：背景層係全窗大小（仲要 inset -30 同 scale 到 1.13），
+// 上面壓住半透明磨砂面板，逐幀寫 transform 即係每幀成個
+// 窗口重新合成——用戶截圖 GPU 10.6% 常駐主要就係呢度。
+// 但漂移本身極慢：100% 速度 translate 最快約 0.85px/秒、
+// scale 令窗邊最快約 3.9px/秒（1600px 窗計），60fps 每幀
+// 郁 0.014／0.065px，遠低過一個像素。所以寫入節流到約
+// 20fps（速度 150% 以上約 30fps）：每步 translate ≤0.13px、
+// 窗邊 ≤0.39px，柔和漸變／模糊背景肉眼分唔出，合成次數
+// 減到三份一。相位照用真實 dt 累積，總速度唔變。
+// 熄咗動畫背景就完全退訂，唔再每幀醒嚟寫同一姿勢；
+// 收起嘅層（ui_V2／自訂背景時嘅漸變層）唔寫 transform，
+// 相位照行，返嚟顯示嗰陣 Register 即刻對齊姿勢唔跳。
 public static class BackgroundDrift
 {
     private sealed class Target
@@ -33,8 +46,11 @@ public static class BackgroundDrift
     private static readonly List<Target> Targets = new();
     private static bool _subscribed;
     private static double _phase; // 1 = 100% 速度下行完一程（26 秒）
-    private static bool _wasEnabled;
     private static TimeSpan? _lastTime;
+    private static double _pendingDt; // 節流期間累積、未套用嘅秒數
+    private static double _appliedScale = double.NaN;
+    private static double _appliedX = double.NaN;
+    private static double _appliedY = double.NaN;
     // 欄寬動畫期間暫停相位（UiV19 BeginMainListLayoutThrottle）：
     // 全窗背景層逐幀 transform 重合成，同主清單逐幀重排疊埋
     // 就係收起左右欄 lag 嘅其中一截。暫停 320ms 肉眼唔覺，
@@ -61,8 +77,20 @@ public static class BackgroundDrift
             Scale = scale,
             Move = move,
         });
-        EnsureSubscribed();
-        ApplyPose();
+        if (Enabled)
+        {
+            EnsureSubscribed();
+            ApplyPose(force: true);
+        }
+        else
+        {
+            // 熄咗唔訂閱：姿勢返未放大，相位歸零（重開由起點
+            // 行，照舊版移除動畫類別），唔好每幀醒嚟寫同一值。
+            _phase = 0;
+            _pendingDt = 0;
+            ApplyPose(force: true);
+            Unsubscribe();
+        }
     }
 
     public static void Unregister(FrameworkElement? element)
@@ -74,12 +102,22 @@ public static class BackgroundDrift
         if (Targets.Count == 0) Unsubscribe();
     }
 
-    // 開關／速度改完即時對齊：速度逐幀讀設定，呢度只需確保
-    // 訂閱緊同即刻寫返目前姿勢（熄咗即返未放大姿勢）。
+    // 開關／速度改完即時對齊：開住確保訂閱緊同即刻寫返目前
+    // 姿勢；熄咗寫返未放大姿勢兼退訂，唔留常駐逐幀回調。
     public static void Refresh()
     {
-        if (Targets.Count > 0) EnsureSubscribed();
-        ApplyPose();
+        if (Enabled)
+        {
+            if (Targets.Count > 0) EnsureSubscribed();
+            ApplyPose(force: true);
+        }
+        else
+        {
+            _phase = 0;
+            _pendingDt = 0;
+            ApplyPose(force: true);
+            Unsubscribe();
+        }
     }
 
     private static void EnsureSubscribed()
@@ -87,6 +125,7 @@ public static class BackgroundDrift
         if (_subscribed) return;
         _subscribed = true;
         _lastTime = null;
+        _pendingDt = 0;
         CompositionTarget.Rendering += OnRendering;
     }
 
@@ -95,6 +134,7 @@ public static class BackgroundDrift
         if (!_subscribed) return;
         _subscribed = false;
         _lastTime = null;
+        _pendingDt = 0;
         CompositionTarget.Rendering -= OnRendering;
     }
 
@@ -108,17 +148,33 @@ public static class BackgroundDrift
         if (_holdCount > 0) return; // 相位停喺原地，唔寫 transform
         if (dt < 0) dt = 0;
         if (dt > 0.1) dt = 0.1;
+        _pendingDt += dt;
+        // 節流：未夠一格唔寫 transform（唔觸發全窗重合成），
+        // 相位用累積 dt 一次過推進，漂移總速度同曲線不變。
+        // 60Hz 螢幕下 0.045 秒門檻即每 3 幀寫一次（約 20fps），
+        // 速度 150% 以上門檻 0.028 即每 2 幀（約 30fps）。
+        double speed = Motion.AnimatedBackgroundSpeed;
+        double interval = speed > 1.5 ? 0.028 : 0.045;
+        if (_pendingDt < interval) return;
+        double step = _pendingDt;
+        _pendingDt = 0;
+        if (!Enabled)
+        {
+            // 設定喺冇經 Register/Refresh 嘅路徑改咗：對齊一次
+            // 就退訂，唔好繼續逐幀回調。
+            _phase = 0;
+            ApplyPose(force: true);
+            Unsubscribe();
+            return;
+        }
         // 背景速度照舊版：100% = 26 秒一程，300% ≈ 8.7 秒，
         // 25% = 104 秒；同界面動畫速度分開，唔相乘。
-        if (Enabled)
-            _phase += dt * Motion.AnimatedBackgroundSpeed / 26.0;
-        else if (_wasEnabled)
-            _phase = 0; // 熄咗重開由起點行，照舊版移除動畫類別
-        _wasEnabled = Enabled;
-        ApplyPose();
+        _phase += step * speed / 26.0;
+        ApplyPose(force: false);
         // 背景層重砌後舊層已拆走（曾載入、而家 IsLoaded=false），
         // 清走唔好繼續寫已拆走嘅元素。啟動嗰陣背景層喺視窗
-        // 載入前已註冊，未曾載入嘅唔清，唔好誤殺。
+        // 載入前已註冊，未曾載入嘅唔清，唔好誤殺。清理跟節流
+        // 後嘅寫入幀做，唔使每幀 RemoveAll。
         Targets.RemoveAll(t =>
         {
             if (!t.Element.TryGetTarget(out var el)) return true;
@@ -128,29 +184,46 @@ public static class BackgroundDrift
         if (Targets.Count == 0) Unsubscribe();
     }
 
-    private static void ApplyPose()
+    private static void ApplyPose(bool force)
     {
+        double scale, x, y;
         if (!Enabled)
         {
             // 熄咗照舊版冇動畫類別：唔放大、唔平移。
-            foreach (var t in Targets)
-            {
-                t.Scale.ScaleX = 1;
-                t.Scale.ScaleY = 1;
-                t.Move.X = 0;
-                t.Move.Y = 0;
-            }
-            return;
+            scale = 1;
+            x = 0;
+            y = 0;
         }
-        double cycle = _phase % 2.0;
-        double p = cycle <= 1.0 ? cycle : 2.0 - cycle;
-        // SineEase EaseInOut 等價曲線。
-        double eased = 0.5 - 0.5 * Math.Cos(Math.PI * p);
-        double scale = 1.05 + 0.08 * eased;
-        double x = -14.0 * eased;
-        double y = 10.0 * eased;
+        else
+        {
+            double cycle = _phase % 2.0;
+            double p = cycle <= 1.0 ? cycle : 2.0 - cycle;
+            // SineEase EaseInOut 等價曲線。
+            double eased = 0.5 - 0.5 * Math.Cos(Math.PI * p);
+            scale = 1.05 + 0.08 * eased;
+            x = -14.0 * eased;
+            y = 10.0 * eased;
+        }
+        // 姿勢冇實際變化（來回兩端附近、熄咗重複對齊）唔寫，
+        // 免無謂觸發重合成。force（註冊/開關對齊）照寫，
+        // 新層未有姿勢唔可以俾呢度擋住。
+        if (!force
+            && Math.Abs(scale - _appliedScale) < 0.00001
+            && Math.Abs(x - _appliedX) < 0.01
+            && Math.Abs(y - _appliedY) < 0.01)
+            return;
+        _appliedScale = scale;
+        _appliedX = x;
+        _appliedY = y;
         foreach (var t in Targets)
         {
+            // 收起嘅層唔寫：寫 Collapsed 元素嘅 transform 唔會
+            // 顯示，但照樣令佢嘅渲染資料失效。force 嗰陣照寫，
+            // 保證層一顯示就係啱姿勢、唔閃一幀舊位。
+            if (!force
+                && t.Element.TryGetTarget(out var el)
+                && !el.IsVisible)
+                continue;
             t.Scale.ScaleX = scale;
             t.Scale.ScaleY = scale;
             t.Move.X = x;

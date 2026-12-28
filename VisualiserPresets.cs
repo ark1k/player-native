@@ -94,8 +94,11 @@ public partial class MainWindow
 
     private const int VisW = 512;
     private const int VisH = 288;
-    private byte[] _visFront = new byte[VisW * VisH * 4];
-    private byte[] _visBack = new byte[VisW * VisH * 4];
+    // 緩衝 lazy 分配：兩塊 512×288×4 共約 1.1MB，之前
+    // MainWindow 一建構就分配，ui_V1 永遠用唔到都食住。
+    // 首次畫先分配，效果頁收起即釋放（ReleaseVisualiserBuffers）。
+    private byte[]? _visFront;
+    private byte[]? _visBack;
     private WriteableBitmap? _visBitmap;
     private Image? _visImage;
     // 目前生效參數逐幀向目標 preset 滑過去，轉 preset 唔跳變
@@ -103,6 +106,18 @@ public partial class MainWindow
     private double _visPulse;
     private double _visBassAvg;
     private DateTime _visLastBeat = DateTime.MinValue;
+
+    // 效果頁收起/切返 ui_V1：釋放緩衝同 bitmap（約 1.7MB），
+    // 唔好成個 session 留住。開返嗰陣 Draw 會重新分配，
+    // 畫面由黑開始同首次開一樣。
+    private void ReleaseVisualiserBuffers()
+    {
+        _visFront = null;
+        _visBack = null;
+        _visBitmap = null;
+        _visImage = null;
+        VisualiserCanvas.Children.Clear();
+    }
 
     private void DrawVisualiserFrame()
     {
@@ -124,8 +139,8 @@ public partial class MainWindow
                 BitmapScalingMode.Linear);
             VisualiserCanvas.Children.Clear();
             VisualiserCanvas.Children.Add(_visImage);
-            Array.Clear(_visFront);
-            Array.Clear(_visBack);
+            _visFront = new byte[VisW * VisH * 4];
+            _visBack = new byte[VisW * VisH * 4];
         }
         _visImage.Width = w;
         _visImage.Height = h;
@@ -169,8 +184,8 @@ public partial class MainWindow
         double phase = _visualPhase;
         double pulse = _visPulse;
 
-        byte[] src = _visFront;
-        byte[] dst = _visBack;
+        byte[] src = _visFront!;
+        byte[] dst = _visBack!;
         Parallel.For(0, VisH, y =>
         {
             double py0 = (y - VisH / 2.0) / (VisH / 2.0);
@@ -284,7 +299,7 @@ public partial class MainWindow
             DrawVisShape(target, bass, bright);
 
         _visBitmap!.WritePixels(
-            new Int32Rect(0, 0, VisW, VisH), _visFront, VisW * 4, 0);
+            new Int32Rect(0, 0, VisW, VisH), _visFront!, VisW * 4, 0);
     }
 
     private double BandAt(float[] bands, double t)
@@ -551,12 +566,12 @@ public partial class MainWindow
                         : 0.38 / (Math.Abs(dx) + Math.Abs(dy));
                     int i = (y * VisW + x) * 4;
                     double core = dx == 0 && dy == 0 ? 70 * bright : 0;
-                    _visFront[i] = (byte)Math.Min(255,
-                        _visFront[i] + b * fall * gain + core);
-                    _visFront[i + 1] = (byte)Math.Min(255,
-                        _visFront[i + 1] + g * fall * gain + core);
-                    _visFront[i + 2] = (byte)Math.Min(255,
-                        _visFront[i + 2] + r * fall * gain + core);
+                    _visFront![i] = (byte)Math.Min(255,
+                        _visFront![i] + b * fall * gain + core);
+                    _visFront![i + 1] = (byte)Math.Min(255,
+                        _visFront![i + 1] + g * fall * gain + core);
+                    _visFront![i + 2] = (byte)Math.Min(255,
+                        _visFront![i + 2] + r * fall * gain + core);
                 }
             }
         }
@@ -580,11 +595,11 @@ public partial class MainWindow
                 if (fall <= 0) continue;
                 int i = (yy * VisW + xx) * 4;
                 double gain = 0.42 * bright * fall;
-                _visFront[i] = (byte)Math.Min(255, _visFront[i] + b * gain);
-                _visFront[i + 1] = (byte)Math.Min(255,
-                    _visFront[i + 1] + g * gain);
-                _visFront[i + 2] = (byte)Math.Min(255,
-                    _visFront[i + 2] + r * gain);
+                _visFront![i] = (byte)Math.Min(255, _visFront![i] + b * gain);
+                _visFront![i + 1] = (byte)Math.Min(255,
+                    _visFront![i + 1] + g * gain);
+                _visFront![i + 2] = (byte)Math.Min(255,
+                    _visFront![i + 2] + r * gain);
             }
         }
     }

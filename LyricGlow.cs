@@ -155,6 +155,12 @@ public partial class MainWindow
             EasingFunction = ease,
             FillBehavior = FillBehavior.Stop,
         };
+        // 光暈淡出限 30fps：alpha 變化慢，30fps 每幀步距約
+        // 0.035 睇唔出；唔限嘅話跟螢幕 refresh rate（144Hz
+        // 即 144fps）逐幀重合成嗰行字加兩層 blur，唱緊歌
+        // 每行都嚟一次。淨限呢條淡出動畫，唔影響其他 motion。
+        System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(
+            fade, 30);
         // 只動畫 Opacity、BlurRadius 固定：舊版連半徑一齊動畫，
         // 連續約 2 秒逐幀重新 blur 光柵化，每唱一行 burst 一次。
         // 視覺幾乎一樣（光暈淡出），唔再逐幀重 blur。

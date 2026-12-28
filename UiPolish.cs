@@ -56,6 +56,7 @@ public partial class MainWindow
                  {
                      NowCoverImage, PanelCoverImage, FsCoverImage,
                      FsLyricsCoverImage, FsQueueCoverImage,
+                     FsTransitionCoverImage,
                  })
             RoundedCoverClip.Refresh(img);
     }

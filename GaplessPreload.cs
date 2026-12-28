@@ -76,18 +76,34 @@ public partial class MainWindow
     // 計來源幀，速度唔影響佢；但結尾判定以前唔理 audible end，
     // 靜音尾長過 crossfade 嗰陣歌會喺淡出觸發之前就 EOF 切走，
     // 而家一齊計。時長未知回傳 null（唔亂估）。
-    private double? EffectiveEndAbsSecs()
+    private double? EffectiveEndAbsSecs() => EffectiveEndAbsSecs(out _);
+
+    // source 俾診斷用：今次有效結尾係跟邊個數（CUE/tag/解碼器/
+    // 結尾靜音），淡入淡出切尾嗰陣截圖對得到係邊個數出事。
+    private double? EffectiveEndAbsSecs(out string source)
     {
+        source = "未知";
         if (_current == null) return null;
         double cueStart = _current.CueStartSecs ?? 0;
         double end;
-        if (_current.CueEndSecs is double cueEnd) end = cueEnd;
+        if (_current.CueEndSecs is double cueEnd)
+        {
+            end = cueEnd;
+            source = "CUE結尾";
+        }
         else if (_current.DurationSecs > 0)
         {
             end = cueStart + _current.DurationSecs;
+            source = "tag時長";
             // tag 時長長過實際檔案嗰陣，剩餘永遠去唔到淡出觸發
             // 窗，歌 EOF 硬切、淡入淡出好似唔 work。解碼器總長
-            // 明顯短過 tag 就用解碼器嗰個做有效結尾。
+            // 短過 tag 就用解碼器嗰個做有效結尾——但只限差少少
+            // （tag 取整/尾幀嗰種）：差幾秒嗰種唔可以照信，
+            // FLAC prescan 係 sync 掃 frame header 估總樣本，
+            // 漏掃 frame 嗰陣總長會短幾秒，信佢即係提早幾秒
+            // 觸發淡出、淡完停舊 deck，尾巴俾 cut 走幾秒。
+            // 差太多就信 tag：最壞係 EOF 先硬切下一首（尾巴
+            // 完整播完），好過提早 cut 尾。
             double readerTotal = _reader?.TotalTime.TotalSeconds ?? 0;
             // 解碼器總長淨係信幀/sample 精確嗰啲：FLAC/WAV/
             // Vorbis/ALAC（快取 WAV）。VBR MP3 同 MF 嘅總長係
@@ -97,11 +113,19 @@ public partial class MainWindow
                 or NAudio.Vorbis.VorbisWaveReader
                 || _reader?.GetType().Name == "FlacFile";
             if (readerTotalTrustworthy
-                && readerTotal > cueStart + 1 && end > readerTotal + 0.5)
+                && readerTotal > cueStart + 1
+                && end > readerTotal + 0.5
+                && end - readerTotal <= 2.0)
+            {
                 end = readerTotal;
+                source = "解碼器總長";
+            }
         }
         else if (_reader != null && _reader.TotalTime.TotalSeconds > 0)
+        {
             end = _reader.TotalTime.TotalSeconds;
+            source = "解碼器總長";
+        }
         else return null;
         // 靜音尾至少 0.5 秒先用有聲結尾做有效結尾；掃描結果
         // 唔合理（貼住起點/尾巴太短）唔好令無縫提早換入截歌。
@@ -109,7 +133,10 @@ public partial class MainWindow
             && double.IsFinite(front.AudibleEndSeconds)
             && front.AudibleEndSeconds > cueStart + 1
             && end - front.AudibleEndSeconds >= 0.5)
+        {
             end = front.AudibleEndSeconds;
+            source = "結尾靜音";
+        }
         return end;
     }
 
@@ -140,8 +167,8 @@ public partial class MainWindow
         // 時長未知都照預載（延遲後砌），淨係結尾窗判定用唔到。
         double? remainingOpt = RemainingSourceSecs(out double speed, out _);
         // PeekNext 同實際自動下一首同一邏輯：手動佇列優先、單首
-        // 循環返自己、開隨機沿固定洗牌佇列行（預載唔會改變
-        // 次序）、伴奏略過、CUE 分曲次序全部跟佢。
+        // 循環返自己、即時隨機用抽定嗰首（預載對照唔會重抽）、
+        // 全部循環+隨機沿已洗好 playlist 行、伴奏略過全部跟佢。
         var next = PeekNext(auto: true, out _);
         if (next == null || (next == _current && _repeatMode != 2))
         {

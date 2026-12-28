@@ -939,8 +939,8 @@ public partial class MainWindow
                         out var q) ? q : null)
                     .Where(t => t != null).Cast<Track>().ToList();
                 _queue = RemapTracks(_queue);
-                // 固定隨機佇列 remap 要保住位置同輪次邊界：
-                // 刪走嘅歌令位置移位，唔處理下一首會跳/重播。
+                // 已洗好 playlist remap 要保住位置同輪次邊界：
+                // 刪走嘅歌令位置移位，全部循環下一首會跳/重播。
                 NormalizeShuffleRounds();
                 var shuffleSegOfPos = new List<int>(_shuffleQueue.Count);
                 for (int seg = 0; seg < _shuffleRoundLens.Count; seg++)
@@ -976,6 +976,26 @@ public partial class MainWindow
                 var manual = RemapTracks(_manualQueue);
                 _manualQueue.Clear();
                 _manualQueue.AddRange(manual);
+                // 抽定嘅即時下一首 remap 去新物件，唔好 refresh
+                // 一次就無端端重抽另一首；嗰首唔見咗就作廢重抽。
+                if (_instantNext != null)
+                {
+                    Track? remappedNext = freshByPath.TryGetValue(
+                        _instantNext.Path, out var rn) ? rn : null;
+                    Track? remappedFor = _instantNextFor == null
+                        ? null
+                        : freshByPath.TryGetValue(
+                            _instantNextFor.Path, out var rf)
+                            ? rf : null;
+                    if (remappedNext != null
+                        && (_instantNextFor == null
+                            || remappedFor != null))
+                    {
+                        _instantNext = remappedNext;
+                        _instantNextFor = remappedFor;
+                    }
+                    else ClearInstantNext();
+                }
                 int removedBeforePos = 0;
                 for (int i = 0; i < _history.Count; i++)
                 {
@@ -1157,13 +1177,27 @@ public partial class MainWindow
         _likedOrder.Clear();
         _likedAdded.Clear();
         SaveLikedFiles();
+        var cleared = new HashSet<Track>(_all);
         _all.Clear(); _sortBaseline?.Clear(); _byPath = null;
         _queue = new List<Track>();
         ClearShuffleQueue();
         _manualQueue.Clear();
+        // 同移除單首一樣清 stale 引用，唔好清空後上一首/
+        // 右鍵/Shift 仲對住已清走嘅歌。
+        _history.Clear(); _historyPos = -1;
+        _navOrder?.Clear();
+        _contextTrack = null;
+        _contextAlbumTracks = null;
+        SetSelectionAnchor(null);
+        _deferredTrackCovers.Clear();
+        PruneSplitAlbumScan(cleared);
+        InvalidateGaplessPreload();
         SaveCustomOrder(); // 空庫刪走 order.txt，唔好之後復活舊次序
         bool ok = SaveNativeLibrary();
-        BuildPlaylistNav(); ApplyFilter();
+        BuildPlaylistNav();
+        BuildSidebarAlbums();
+        ApplyFilter();
+        RefreshQueuePanel();
         ReportSaveResult(ok, "音樂庫已清空");
     }
 
@@ -1177,25 +1211,70 @@ public partial class MainWindow
     private void RemoveTracksFromLibrary(List<Track> tracks)
     {
         if (tracks.Count == 0) return;
+        // 目標去重（同一首經選取+右鍵目標重複入嚟唔好計兩次）；
+        // 認物件本身唔認歌名：兩首同名唔同檔係兩首唔同歌，
+        // 刪其中一首唔可以掂另一首任何引用。
+        tracks = tracks.Distinct().ToList();
         var set = new HashSet<Track>(tracks);
+        var pathSet = new HashSet<string>(
+            tracks.Select(t => t.Path),
+            StringComparer.OrdinalIgnoreCase);
         _all.RemoveAll(set.Contains);
         _sortBaseline?.RemoveAll(set.Contains);
         _queue.RemoveAll(set.Contains);
-        // 移除播緊嗰首保留佇列目前位置嗰個出現，下一首照沿
-        // 原本固定佇列行；其他出現同 base 成員剔走，之後輪次
-        // 唔再播返已移除嗰首。
+        // 移除播緊嗰首保留 playlist 目前位置嗰個出現，全部
+        // 循環下一首照沿原本 playlist 行；其他出現同 base
+        // 成員剔走，即時隨機之後唔再抽到已移除嗰首。
         FilterShuffleQueue(
             (x, pos) => !set.Contains(x) || pos == _shufflePos);
         _shuffleBase.RemoveAll(set.Contains);
         foreach (Track t in tracks) _manualShuffleTracks.Remove(t);
         _manualQueue.RemoveAll(set.Contains);
+        // 抽定嘅即時下一首俾人刪走就作廢，下次 PeekNext 重抽，
+        // 唔好留 stale 引用播返已移除嗰首。
+        if (_instantNext != null && set.Contains(_instantNext))
+            ClearInstantNext();
+        // 播放歷史、導覽次序、右鍵目標、選取錨點、延遲封面、
+        // 拆單曲掃描入面嘅已移除引用一齊清：留低 stale 引用，
+        // 之後上一首/Shift 選取/右鍵選單/背景掃描會對住已刪
+        // 嗰首操作，同名另一首仲喺度嗰陣最易認錯同出事。
+        int removedBeforeHistoryPos = 0;
+        for (int i = 0; i < _history.Count; i++)
+            if (set.Contains(_history[i]) && i < _historyPos)
+                removedBeforeHistoryPos++;
+        _history.RemoveAll(set.Contains);
+        _historyPos = _history.Count == 0 || _historyPos < 0
+            ? -1
+            : Math.Clamp(_historyPos - removedBeforeHistoryPos,
+                0, _history.Count - 1);
+        _navOrder?.RemoveAll(pathSet.Contains);
+        if (_contextTrack != null && set.Contains(_contextTrack))
+            _contextTrack = null;
+        _contextAlbumTracks?.RemoveAll(set.Contains);
+        if (_contextAlbumTracks is { Count: 0 })
+            _contextAlbumTracks = null;
+        if (_selectionAnchor != null
+            && set.Contains(_selectionAnchor))
+            SetSelectionAnchor(null);
+        else if (_selectionAnchorEnd != null
+            && set.Contains(_selectionAnchorEnd))
+            _selectionAnchorEnd = _selectionAnchor;
+        _deferredTrackCovers.RemoveWhere(set.Contains);
+        PruneSplitAlbumScan(set);
         foreach (Track t in tracks)
             _removedPaths.Add(t.Path); // tombstone，重開唔復活
         RemoveGhostReferences(tracks.Select(t => t.Path).ToList());
         _byPath = null;
+        // 下一首可能就係已移除嗰首：預載 deck 失效，唔好播返。
+        InvalidateGaplessPreload();
         SaveCustomOrder(); // order.txt 同步移除，唔留幽靈次序
         bool ok = SaveNativeLibrary();
-        BuildPlaylistNav(); ApplyFilter();
+        BuildPlaylistNav();
+        // 側欄專輯區塊之前唔跟住重建，刪咗嗰首仲留喺側欄
+        // 區塊入面，撳落去/封面載入都對住 stale 區塊。
+        BuildSidebarAlbums();
+        ApplyFilter();
+        RefreshQueuePanel();
         ReportSaveResult(ok, tracks.Count == 1
             ? $"已移除：{tracks[0].Title}"
             : $"已移除 {tracks.Count} 首歌曲");
@@ -2362,8 +2441,8 @@ public partial class MainWindow
                     _ = PreloadNextLyricsAsync(PeekNext(auto: true, out _));
                 break;
             case "cueSkipInstrumental":
-                // 自動下一首候選會沿固定佇列跳過伴奏，預載身份
-                // 要跟住換，唔好播返預載好嘅伴奏分曲。
+                // 自動下一首候選會跳過伴奏（即時隨機抽嗰陣都
+                // 避開），預載身份要跟住換，唔好播返伴奏分曲。
                 InvalidateGaplessPreload();
                 break;
         }

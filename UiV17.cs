@@ -611,30 +611,31 @@ public partial class MainWindow
         if (album) RebuildAlbumBlocks();
     }
 
-    private int _albumBlocksSignature;
-    private bool _albumBlocksSignatureValid;
+    private List<Track>? _albumBlocksVisibleSnapshot;
+    private bool _albumBlocksArtistView;
+    private int _albumBlocksDecisionVersion = -1;
 
     private void RebuildAlbumBlocks()
     {
         // 可見集合+分組方式冇變就重用現有區塊，唔換
         // ItemsSource（換親捲動位置重置、封面重載）。
-        int signature = (_artistView ? 17 : 3) * 31
-            + _splitAlbumDecisionVersion;
-        foreach (var t in _visible)
-            signature = signature * 31
-                + System.Runtime.CompilerServices.RuntimeHelpers
-                    .GetHashCode(t);
-        signature = signature * 31 + _visible.Count;
-        if (_albumBlocksSignatureValid
-            && signature == _albumBlocksSignature
-            && _albumBlocks.Count > 0)
+        // 用實際曲目序列比對唔用 int 雜湊簽名：刪歌後雜湊
+        // 撞中會早退重用含已刪歌嘅舊區塊，之後封面/選取/
+        // 右鍵全部對住 stale 區塊。
+        if (_albumBlocksVisibleSnapshot != null
+            && _albumBlocksArtistView == _artistView
+            && _albumBlocksDecisionVersion
+                == _splitAlbumDecisionVersion
+            && _albumBlocksVisibleSnapshot.SequenceEqual(_visible)
+            && (_albumBlocks.Count > 0 || _visible.Count == 0))
         {
             if (!ReferenceEquals(AlbumList.ItemsSource, _albumBlocks))
                 AlbumList.ItemsSource = _albumBlocks;
             return;
         }
-        _albumBlocksSignature = signature;
-        _albumBlocksSignatureValid = true;
+        _albumBlocksVisibleSnapshot = _visible.ToList();
+        _albumBlocksArtistView = _artistView;
+        _albumBlocksDecisionVersion = _splitAlbumDecisionVersion;
         var oldByKey = new Dictionary<string, AlbumBlock>();
         foreach (var old in _albumBlocks) oldByKey.TryAdd(old.Key, old);
         var blocks = BuildAlbumBlocks(_visible, _artistView,
@@ -678,8 +679,15 @@ public partial class MainWindow
         var rawGroups = new List<(string Key, string Album,
             List<Track> Tracks)>();
         var rawByKey = new Dictionary<string, int>();
+        // 同一 Path 重複入嚟只留一首：拆單曲區塊鍵包 Path，
+        // 重複會出兩個同 Key 區塊，重用邏輯仲可能將同一個
+        // 舊區塊物件塞入清單兩次，虛擬化清單 duplicate item
+        // 易 crash。同名唔同檔 Path 唔同，照兩首入組。
+        var seenPaths = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
         foreach (var t in source)
         {
+            if (!seenPaths.Add(t.Path)) continue;
             if (skipUnknownAlbum && string.IsNullOrWhiteSpace(t.Album))
                 continue;
             string album = artistView
@@ -816,6 +824,10 @@ public partial class MainWindow
                 // 寫返入嚟，亦唔好刪走新一輪排隊標記。
                 if (item.Gen != _splitAlbumScanGen) continue;
                 _splitAlbumQueued.Remove(item.Key);
+                // 判定 key 跟可見子集走，session 內只加唔減；
+                // 封頂清走，重掃係背景做唔阻介面。
+                if (_splitAlbumDecisions.Count > 2000)
+                    _splitAlbumDecisions.Clear();
                 _splitAlbumDecisions[item.Key] = split;
                 if (!split) continue;
                 _splitAlbumDecisionVersion++;
@@ -870,6 +882,50 @@ public partial class MainWindow
         RebuildAlbumBlocksPreservingAnchor();
         if (AlbumNavList.Visibility == Visibility.Visible)
             BuildSidebarAlbums();
+    }
+
+    // 移除歌曲後，排緊隊嘅拆單曲掃描入面可能有已移除嗰首：
+    // 掃完寫判定+重排區塊嗰陣會對住 stale 曲目集。清走含
+    // 已移除歌嘅排隊掃描同佢嘅封面簽名，判定版本升一格令
+    // 專輯區塊重建唔沿用舊 signature 早退。
+    internal void PruneSplitAlbumScan(HashSet<Track> removed)
+    {
+        if (removed.Count == 0) return;
+        lock (_ownCoverSignatures)
+            foreach (var t in removed)
+                _ownCoverSignatures.Remove(t.Path);
+        if (_splitAlbumQueue.Count > 0)
+        {
+            var kept = _splitAlbumQueue
+                .Where(item => !item.Tracks.Any(removed.Contains))
+                .ToList();
+            if (kept.Count != _splitAlbumQueue.Count)
+            {
+                _splitAlbumQueue.Clear();
+                _splitAlbumQueued.Clear();
+                foreach (var item in kept)
+                {
+                    _splitAlbumQueue.Enqueue(item);
+                    _splitAlbumQueued.Add(item.Key);
+                }
+            }
+        }
+        _splitAlbumDecisionVersion++;
+        // 受影響專輯嘅大封面快取失效：快取鍵係專輯名，
+        // 刪走嗰首如果正係封面來源，留低會令同名專輯/
+        // 同名歌繼續顯示已刪嗰首嘅封面。
+        var affectedKeys = _albumBlocks.Concat(_sidebarAlbums)
+            .Where(b => b.Tracks.Any(removed.Contains))
+            .Select(b => b.Key)
+            .Distinct()
+            .ToList();
+        if (affectedKeys.Count > 0)
+            lock (_albumCoverCache)
+                foreach (string key in affectedKeys)
+                {
+                    _albumCoverCache.Remove(key);
+                    _albumCoverMissing.Remove(key);
+                }
     }
 
     // 釘選/清除釘選封面後，拆分判定可能即刻唔成立或者新成立：
@@ -1004,7 +1060,7 @@ public partial class MainWindow
         DependencyPropertyChangedEventArgs e)
     {
         // 容器回收換咗專輯：舊區塊嘅 320px 大封面即刻放手
-        // （快取保留最近 48 張俾捲返轉頭），唔好成個 _albumBlocks
+        // （快取保留最近 32 張俾捲返轉頭），唔好成個 _albumBlocks
         // 清單每個去過嘅專輯都留住一張大圖（100 張約 40MB）。
         if (e.OldValue is AlbumBlock old && old != e.NewValue)
             old.CoverLarge = null;
@@ -1020,7 +1076,13 @@ public partial class MainWindow
         {
             if (_albumCoverCache.TryGetValue(block.Key, out var hit)
                 && AlbumCoverGen(block.Key) == coverGen)
+            {
                 block.CoverLarge = hit;
+                // 真 LRU：命中搬去尾，捲返去嘅專輯唔好照俾逐出，
+                // 上限 32 張先做到同之前 48 張差唔多命中率。
+                _albumCoverCache.Remove(block.Key);
+                _albumCoverCache[block.Key] = hit;
+            }
             needYear = block.YearText.Length == 0
                 && !_albumYearAttempted.Contains(block.Key);
             needCover = block.CoverLarge == null
@@ -1102,12 +1164,13 @@ public partial class MainWindow
                 }
                 if (bmp != null)
                 {
-                    // 上限 48 張（320px 約 0.4MB/張，合共約 19MB）；
-                    // 之前 200 張上限約 99MB，Clear 又因區塊仲引用
-                    // 住實際冇釋放。逐出最舊，唔成個清晒集體重解。
+                    // 上限 32 張（320px 約 0.4MB/張，合共約 13MB；
+                    // 可見區塊加虛擬化快取頁最多十零張，32 張夠
+                    // 捲返轉頭唔重解，再多就係白留 RAM）。逐出
+                    // 最舊，唔成個清晒集體重解。
                     _albumCoverCache.Remove(block.Key);
                     _albumCoverCache[block.Key] = bmp;
-                    while (_albumCoverCache.Count > 48)
+                    while (_albumCoverCache.Count > 32)
                         _albumCoverCache.Remove(
                             _albumCoverCache.Keys.First());
                 }
@@ -1260,30 +1323,407 @@ public partial class MainWindow
     // 共用），唔寫入設定檔；重開程式還原預設封面頁。
     private string _fsPane = "cover";
 
+    // 全螢幕分頁 transition（跟 preview）：封面唔係兩頁各自
+    // 一張圖交叉淡化，而係同一張共用封面由中間 430 縮去左邊
+    // 320（歌詞/接下來播放），或者由左邊放大返中間；歌詞同
+    // 接下來播放之間封面位置同 size 完全唔郁，淨係右邊內容
+    // 跟分頁方向滑入滑出。快速連撳分頁嗰陣由封面當刻位置同
+    // 內容當刻透明度接住行，唔跳返起點。
+    private int _fsPaneTransitionGen;
+    private EventHandler? _fsPaneTransitionHandler;
+    private bool _fsPaneTransitioning;
+    private Rect _fsTransitionCoverRect;
+    private readonly ScaleTransform _fsTransitionCoverScale = new(1, 1);
+    private readonly TranslateTransform _fsTransitionCoverShift = new();
+
+    private readonly record struct FsElementState(
+        double Opacity, double X, double Y);
+
     private void FsTabCover_Click(object sender, RoutedEventArgs e) => SetFsPane("cover");
     private void FsTabLyrics_Click(object sender, RoutedEventArgs e) => SetFsPane("lyrics");
     private void FsTabQueue_Click(object sender, RoutedEventArgs e) => SetFsPane("queue");
+
+    private FrameworkElement FsPaneElement(string pane) => pane switch
+    {
+        "lyrics" => FsLyricsPane,
+        "queue" => FsQueuePane,
+        _ => FsCoverPane,
+    };
+
+    private FrameworkElement FsCoverBorderElement(string pane) => pane switch
+    {
+        "lyrics" => FsLyricsCoverBorder,
+        "queue" => FsQueueCoverBorder,
+        _ => FsCoverBorder,
+    };
+
+    private FrameworkElement FsMetaElement(string pane) => pane switch
+    {
+        "lyrics" => FsLyricsMeta,
+        "queue" => FsQueueMeta,
+        _ => FsCoverMeta,
+    };
+
+    private FrameworkElement? FsSideElement(string pane) => pane switch
+    {
+        "lyrics" => FsLyricsList,
+        "queue" => FsQueueList,
+        _ => null,
+    };
+
+    private Image FsCoverImageElement(string pane) => pane switch
+    {
+        "lyrics" => FsLyricsCoverImage,
+        "queue" => FsQueueCoverImage,
+        _ => FsCoverImage,
+    };
+
+    private static TranslateTransform EnsureFsTranslate(FrameworkElement el)
+    {
+        if (el.RenderTransform is TranslateTransform tt) return tt;
+        tt = new TranslateTransform();
+        el.RenderTransform = tt;
+        return tt;
+    }
+
+    private static FsElementState CaptureFsState(FrameworkElement? el)
+    {
+        if (el == null) return new FsElementState(1, 0, 0);
+        return el.RenderTransform is TranslateTransform tt
+            ? new FsElementState(el.Opacity, tt.X, tt.Y)
+            : new FsElementState(el.Opacity, 0, 0);
+    }
+
+    private static void ApplyFsState(FrameworkElement? el,
+        FsElementState state)
+    {
+        if (el == null) return;
+        el.BeginAnimation(UIElement.OpacityProperty, null);
+        el.Opacity = Math.Clamp(state.Opacity, 0, 1);
+        var tt = EnsureFsTranslate(el);
+        tt.BeginAnimation(TranslateTransform.XProperty, null);
+        tt.BeginAnimation(TranslateTransform.YProperty, null);
+        tt.X = state.X;
+        tt.Y = state.Y;
+    }
+
+    private static void ResetFsElement(FrameworkElement? el)
+    {
+        if (el == null) return;
+        ApplyFsState(el, new FsElementState(1, 0, 0));
+        el.IsHitTestVisible = true;
+    }
+
+    private void FinishFsPaneTransition(string pane)
+    {
+        _fsPaneTransitionGen++;
+        if (_fsPaneTransitionHandler != null)
+        {
+            CompositionTarget.Rendering -= _fsPaneTransitionHandler;
+            _fsPaneTransitionHandler = null;
+        }
+        _fsPaneTransitioning = false;
+        FsTransitionCover.Visibility = Visibility.Collapsed;
+        FsTransitionCover.SetResourceReference(
+            Border.CornerRadiusProperty, "CoverCornerRadius");
+        FsTransitionCoverImage.RenderTransform = null;
+        foreach (string name in new[] { "cover", "lyrics", "queue" })
+        {
+            var el = FsPaneElement(name);
+            el.Visibility = name == pane
+                ? Visibility.Visible : Visibility.Collapsed;
+            ResetFsElement(el);
+            ResetFsElement(FsCoverBorderElement(name));
+            ResetFsElement(FsMetaElement(name));
+            ResetFsElement(FsSideElement(name));
+        }
+    }
+
+    private Rect FsCoverRect(string pane)
+    {
+        var border = FsCoverBorderElement(pane);
+        if (border.ActualWidth <= 0 || border.ActualHeight <= 0)
+            return Rect.Empty;
+        return border.TransformToAncestor(FsPaneHost)
+            .TransformBounds(new Rect(0, 0,
+                border.ActualWidth, border.ActualHeight));
+    }
+
+    private static double FsSmootherStep(double t)
+    {
+        t = Math.Clamp(t, 0, 1);
+        return t * t * t * (t * (t * 6 - 15) + 10);
+    }
+
+    private static FsElementState LerpFsState(FsElementState from,
+        FsElementState to, double t) => new(
+            from.Opacity + (to.Opacity - from.Opacity) * t,
+            from.X + (to.X - from.X) * t,
+            from.Y + (to.Y - from.Y) * t);
+
+    private bool StartFsPaneTransition(string prevPane, string pane)
+    {
+        if (!Motion.Enabled || FsPaneHost.ActualWidth <= 0
+            || FsPaneHost.ActualHeight <= 0)
+            return false;
+
+        int Order(string x) => x == "cover" ? 0 : x == "lyrics" ? 1 : 2;
+        double dir = Order(pane) > Order(prevPane) ? 1 : -1;
+        var outgoingPane = FsPaneElement(prevPane);
+        var incomingPane = FsPaneElement(pane);
+        var outgoingMeta = FsMetaElement(prevPane);
+        var incomingMeta = FsMetaElement(pane);
+        var outgoingSide = FsSideElement(prevPane);
+        var incomingSide = FsSideElement(pane);
+        bool wasTransitioning = _fsPaneTransitioning;
+        bool incomingWasVisible =
+            incomingPane.Visibility == Visibility.Visible;
+        Rect fromRect = wasTransitioning
+            ? _fsTransitionCoverRect : Rect.Empty;
+
+        // 中途改去另一頁：內容由當刻透明度/位置接住，唔好
+        // 先 reset 再由頭淡入，嗰下會閃。未顯示過嗰頁先用
+        // preview 嘅入場起點（右邊內容由分頁方向滑入）。
+        var outgoingMetaFrom = CaptureFsState(outgoingMeta);
+        var outgoingSideFrom = CaptureFsState(outgoingSide);
+        var incomingMetaFrom = incomingWasVisible
+            ? CaptureFsState(incomingMeta)
+            : new FsElementState(0,
+                pane == "cover" ? -120
+                : prevPane == "cover" ? 120 : dir * 18,
+                8);
+        var incomingSideFrom = incomingWasVisible
+            ? CaptureFsState(incomingSide)
+            : new FsElementState(0, dir * 46, 0);
+        var outgoingMetaTo = new FsElementState(0,
+            prevPane == "cover" ? -120
+            : pane == "cover" ? 120 : -dir * 18,
+            6);
+        var outgoingSideTo = new FsElementState(0, -dir * 46, 0);
+        var incomingTo = new FsElementState(1, 0, 0);
+
+        int gen = ++_fsPaneTransitionGen;
+        if (_fsPaneTransitionHandler != null)
+        {
+            CompositionTarget.Rendering -= _fsPaneTransitionHandler;
+            _fsPaneTransitionHandler = null;
+        }
+
+        foreach (string name in new[] { "cover", "lyrics", "queue" })
+        {
+            var el = FsPaneElement(name);
+            el.Visibility = name == prevPane || name == pane
+                ? Visibility.Visible : Visibility.Collapsed;
+            ResetFsElement(el);
+            ResetFsElement(FsMetaElement(name));
+            ResetFsElement(FsSideElement(name));
+            var cover = FsCoverBorderElement(name);
+            ResetFsElement(cover);
+            if (name == prevPane || name == pane)
+                cover.Opacity = 0;
+        }
+        outgoingPane.IsHitTestVisible = false;
+        // 入場內容未淡到一半之前唔接點擊，免撳中睇唔到嘅
+        // 歌詞工具/接下來播放「＋」；分頁掣唔喺呢度，照撳得。
+        incomingMeta.IsHitTestVisible = false;
+        if (incomingSide != null) incomingSide.IsHitTestVisible = false;
+        ApplyFsState(outgoingMeta, outgoingMetaFrom);
+        ApplyFsState(outgoingSide, outgoingSideFrom);
+        ApplyFsState(incomingMeta, incomingMetaFrom);
+        ApplyFsState(incomingSide, incomingSideFrom);
+
+        FsPaneHost.UpdateLayout();
+        Rect toRect = FsCoverRect(pane);
+        if (!wasTransitioning) fromRect = FsCoverRect(prevPane);
+        if (fromRect.IsEmpty || toRect.IsEmpty
+            || fromRect.Width <= 0 || fromRect.Height <= 0
+            || toRect.Width <= 0 || toRect.Height <= 0)
+            return false;
+
+        double baseMs = prevPane == "cover" || pane == "cover"
+            ? 560 : 460;
+        double durationMs = Math.Max(1, Motion.DurationMs(baseMs));
+
+        // 共用封面以起點 rect 做版面，逐幀淨改 transform
+        // scale/translate，唔逐幀改 Width/Height 觸發排版。
+        FsTransitionCover.Width = fromRect.Width;
+        FsTransitionCover.Height = fromRect.Height;
+        FsTransitionCover.Margin =
+            new Thickness(fromRect.X, fromRect.Y, 0, 0);
+        FsTransitionCover.RenderTransformOrigin = new Point(0, 0);
+        var coverGroup = new TransformGroup();
+        coverGroup.Children.Add(_fsTransitionCoverScale);
+        coverGroup.Children.Add(_fsTransitionCoverShift);
+        FsTransitionCover.RenderTransform = coverGroup;
+        FsTransitionCoverImage.Source =
+            FsCoverImageElement(pane).Source
+            ?? FsCoverImageElement(prevPane).Source;
+        double placeholder = Math.Max(24, fromRect.Width * 0.28);
+        FsTransitionPlaceholder.Width = placeholder;
+        FsTransitionPlaceholder.Height = placeholder;
+        FsTransitionCover.Visibility = Visibility.Visible;
+        _fsTransitionCoverRect = fromRect;
+        _fsPaneTransitioning = true;
+
+        // 封面旋轉開住嗰陣，中間封面本身係轉緊兼縮到 0.92：
+        // 去左邊嗰陣順住轉返正兼放大返 1，返中間嗰陣轉去
+        // 到達嗰刻真封面嘅角度，唔好交接嗰下跳一截。
+        double imageScaleFrom = 1, imageScaleTo = 1;
+        double imageAngleFrom = 0, imageAngleTo = 0;
+        bool useImageTransform = false;
+        if (FsCoverImage.RenderTransform is TransformGroup group)
+        {
+            var scale = group.Children.OfType<ScaleTransform>()
+                .FirstOrDefault();
+            var rotate = group.Children.OfType<RotateTransform>()
+                .FirstOrDefault();
+            if (scale != null && rotate != null
+                && (prevPane == "cover" || pane == "cover"))
+            {
+                useImageTransform = true;
+                if (prevPane == "cover")
+                {
+                    imageScaleFrom = scale.ScaleX;
+                    imageAngleFrom = rotate.Angle;
+                    imageScaleTo = 1;
+                    imageAngleTo =
+                        Math.Round(rotate.Angle / 360) * 360;
+                }
+                else
+                {
+                    imageScaleFrom = 1;
+                    imageAngleFrom = 0;
+                    imageScaleTo = scale.ScaleX;
+                    double expected = rotate.Angle + 0.015 * baseMs;
+                    imageAngleTo = expected
+                        - Math.Round(expected / 360) * 360;
+                }
+            }
+        }
+        ScaleTransform? imageScale = null;
+        RotateTransform? imageRotate = null;
+        if (useImageTransform)
+        {
+            imageScale = new ScaleTransform(
+                imageScaleFrom, imageScaleFrom);
+            imageRotate = new RotateTransform(imageAngleFrom);
+            var imageGroup = new TransformGroup();
+            imageGroup.Children.Add(imageScale);
+            imageGroup.Children.Add(imageRotate);
+            FsTransitionCoverImage.RenderTransformOrigin =
+                new Point(0.5, 0.5);
+            FsTransitionCoverImage.RenderTransform = imageGroup;
+        }
+        else
+        {
+            FsTransitionCoverImage.RenderTransform = null;
+        }
+
+        void ApplyFrame(double t)
+        {
+            double coverEase = FsSmootherStep(t);
+            Rect liveTo = FsCoverRect(pane);
+            if (liveTo.IsEmpty) liveTo = toRect;
+            var rect = new Rect(
+                fromRect.X + (liveTo.X - fromRect.X) * coverEase,
+                fromRect.Y + (liveTo.Y - fromRect.Y) * coverEase,
+                fromRect.Width
+                    + (liveTo.Width - fromRect.Width) * coverEase,
+                fromRect.Height
+                    + (liveTo.Height - fromRect.Height) * coverEase);
+            _fsTransitionCoverRect = rect;
+            _fsTransitionCoverScale.ScaleX = rect.Width / fromRect.Width;
+            _fsTransitionCoverScale.ScaleY =
+                rect.Height / fromRect.Height;
+            _fsTransitionCoverShift.X = rect.X - fromRect.X;
+            _fsTransitionCoverShift.Y = rect.Y - fromRect.Y;
+            // transform scale 會連圓角一齊縮放：本地半徑除返
+            // scale，視覺半徑全程跟右欄一樣，交接唔跳。
+            double desiredRadius = FsCoverBorder.CornerRadius.TopLeft;
+            if (desiredRadius > 0)
+            {
+                FsTransitionCover.CornerRadius = new CornerRadius(
+                    desiredRadius / Math.Max(0.01,
+                        _fsTransitionCoverScale.ScaleX));
+                RoundedCoverClip.Refresh(FsTransitionCoverImage);
+            }
+            if (imageScale != null && imageRotate != null)
+            {
+                double s = imageScaleFrom
+                    + (imageScaleTo - imageScaleFrom) * coverEase;
+                imageScale.ScaleX = s;
+                imageScale.ScaleY = s;
+                imageRotate.Angle = imageAngleFrom
+                    + (imageAngleTo - imageAngleFrom) * coverEase;
+            }
+
+            double outgoingEase = FsSmootherStep(t / 0.48);
+            ApplyFsState(outgoingMeta, LerpFsState(
+                outgoingMetaFrom, outgoingMetaTo, outgoingEase));
+            ApplyFsState(outgoingSide, LerpFsState(
+                outgoingSideFrom, outgoingSideTo, outgoingEase));
+            // 右邊內容早少少入，左邊歌名/工具等封面行到
+            // 一半先跟住入，照 preview 嗰種先後。
+            double sideEase = FsSmootherStep(
+                (t - (incomingWasVisible ? 0 : 0.12)) / 0.88);
+            double metaEase = FsSmootherStep(
+                (t - (incomingWasVisible ? 0 : 0.25)) / 0.75);
+            ApplyFsState(incomingSide, LerpFsState(
+                incomingSideFrom, incomingTo, sideEase));
+            ApplyFsState(incomingMeta, LerpFsState(
+                incomingMetaFrom, incomingTo, metaEase));
+            if (t >= 0.6)
+            {
+                incomingMeta.IsHitTestVisible = true;
+                if (incomingSide != null)
+                    incomingSide.IsHitTestVisible = true;
+            }
+        }
+
+        ApplyFrame(0);
+        double elapsed = 0;
+        TimeSpan? lastFrame = null;
+        EventHandler? handler = null;
+        handler = (_, args) =>
+        {
+            if (gen != _fsPaneTransitionGen)
+            {
+                CompositionTarget.Rendering -= handler;
+                return;
+            }
+            var now = ((RenderingEventArgs)args).RenderingTime;
+            if (lastFrame.HasValue)
+                elapsed += Math.Min(
+                    (now - lastFrame.Value).TotalMilliseconds, 33);
+            lastFrame = now;
+            double t = elapsed / durationMs;
+            if (t >= 1 || !Motion.Enabled)
+            {
+                CompositionTarget.Rendering -= handler;
+                if (_fsPaneTransitionHandler == handler)
+                    _fsPaneTransitionHandler = null;
+                FinishFsPaneTransition(pane);
+                return;
+            }
+            ApplyFrame(t);
+        };
+        _fsPaneTransitionHandler = handler;
+        CompositionTarget.Rendering += handler;
+        return true;
+    }
 
     private void SetFsPane(string pane)
     {
         NavBeforeChange();
         string prevPane = _fsPane;
         _fsPane = pane;
-        FsCoverPane.Visibility = pane == "cover" ? Visibility.Visible : Visibility.Collapsed;
-        FsLyricsPane.Visibility = pane == "lyrics" ? Visibility.Visible : Visibility.Collapsed;
-        FsQueuePane.Visibility = pane == "queue" ? Visibility.Visible : Visibility.Collapsed;
-        // 全螢幕分頁切換：入嗰頁跟分頁次序方向輕滑淡入，
-        // 唔再硬跳。開全螢幕嗰下（_fullscreen 未 true）唔行，
-        // 入場動畫已經包咗，唔疊兩層。
-        if (_fullscreen && prevPane != pane)
-        {
-            int Order(string x) => x == "cover" ? 0 : x == "lyrics" ? 1 : 2;
-            double dir = Order(pane) > Order(prevPane) ? 1 : -1;
-            FrameworkElement incoming = pane == "cover" ? FsCoverPane
-                : pane == "lyrics" ? FsLyricsPane : FsQueuePane;
-            FadeSlideIn(incoming, fromY: 8, fromX: dir * 16,
-                ms: 240, fromOpacity: 0.2);
-        }
+        // 開全螢幕嗰下（_fullscreen 未 true）唔行分頁
+        // transition，入場動畫已經包咗，唔疊兩層；熄界面
+        // 動畫即時去終點。撳返目前頁唔打斷行緊嘅 transition。
+        bool started = prevPane == pane && _fsPaneTransitioning
+            || _fullscreen && prevPane != pane
+                && StartFsPaneTransition(prevPane, pane);
+        if (!started) FinishFsPaneTransition(pane);
         RefreshStaticCoverClips();
         void Mark(Button b, bool on)
         {

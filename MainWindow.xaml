@@ -182,7 +182,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.44" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.45" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -1243,7 +1243,33 @@
                         </Button>
                         <Button x:Name="NextButton" Width="32" Height="32" Click="NextButton_Click" ToolTip="下一首"><Path Data="M5 4l10 8-10 8Z M16.6 5H19v14h-2.4Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Width="20" Height="20" Stretch="Uniform"/></Button>
                         <Button x:Name="RepeatButton" Width="32" Height="32"
-                                Click="RepeatButton_Click" ToolTip="循環：關"><Grid><Path Data="M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="20" Height="20" Stretch="Uniform"/><TextBlock x:Name="RepeatOneBadge" Text="1" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" Margin="0,-1,0,0" Visibility="Collapsed" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/></Grid></Button>
+                                Click="RepeatButton_Click" ToolTip="循環：關">
+                            <!-- 循環圖示拆上下兩支箭嘴（Motion.AnimateRepeatIcon，
+                                 跟 preview v4）：撳一下兩支順時針太極咁上下
+                                 掉轉（有少少先後，唔係成個圖示一齊轉，亦冇
+                                 外圈）入全部循環；再撳「1」喺右上角彈出
+                                 （冇圓形，同箭嘴留空位唔貼住）入單曲循環；
+                                 再撳兩支再順時針轉返正位、「1」縮走閂返。
+                                 兩支箭嘴各自繞 24×24 畫布中心轉，形狀不變。 -->
+                            <Grid Width="22" Height="22">
+                                <Viewbox Width="22" Height="22"><Canvas Width="24" Height="24">
+                                    <Path x:Name="RepeatTopArrow" Data="M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent">
+                                        <Path.RenderTransform><RotateTransform x:Name="RepeatTopRotate" CenterX="12" CenterY="12"/></Path.RenderTransform>
+                                    </Path>
+                                    <Path x:Name="RepeatBottomArrow" Data="M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent">
+                                        <Path.RenderTransform><RotateTransform x:Name="RepeatBottomRotate" CenterX="12" CenterY="12"/></Path.RenderTransform>
+                                    </Path>
+                                </Canvas></Viewbox>
+                                <TextBlock x:Name="RepeatOneBadge" Text="1" FontSize="10" FontWeight="Bold"
+                                           Width="7" TextAlignment="Center"
+                                           HorizontalAlignment="Right" VerticalAlignment="Top"
+                                           Margin="0,-5,-4,0" Visibility="Collapsed" Opacity="0"
+                                           RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}">
+                                    <TextBlock.RenderTransform><ScaleTransform x:Name="RepeatOneBadgeScale" ScaleX="0.35" ScaleY="0.35"/></TextBlock.RenderTransform>
+                                </TextBlock>
+                            </Grid>
+                        </Button>
                     </StackPanel>
                     <Grid Margin="0,2,0,0">
                         <Grid.ColumnDefinitions>
@@ -1361,17 +1387,18 @@
                     <Button Width="42" Height="42" HorizontalAlignment="Left"
                             Click="FullscreenButton_Click" shell:WindowChrome.IsHitTestVisibleInChrome="True"><Path Data="M6 9l6 6 6-6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="20" Height="20" Stretch="Uniform"/></Button>
                 </Grid>
-                <Grid Margin="0,16,0,0">
+                <Grid x:Name="FsPaneHost" Margin="0,16,0,0">
                     <!-- 封面頁 -->
                     <StackPanel x:Name="FsCoverPane" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <!-- 大封面圓角跟右欄少少圓（CoverCornerRadius）；
                              Grid 入面 placeholder＋封面圖由 RoundedCoverClip
                              同半徑一齊剪。模糊背景 FsBgImage 唔剪。 -->
-                        <Border Width="430" Height="430" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Center"
+                        <Border x:Name="FsCoverBorder" Width="430" Height="430" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Center"
                                 Background="{DynamicResource SelectedBrush}">
                             <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="120" Height="120" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsCoverImage" Stretch="UniformToFill"
                                    RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
                         </Border>
+                        <StackPanel x:Name="FsCoverMeta" HorizontalAlignment="Center">
                         <Border Background="{DynamicResource SelectedBrush}" CornerRadius="14" Padding="14,0" Height="28"
                                 HorizontalAlignment="Center" Margin="0,18,0,0" Opacity="0.9" SnapsToDevicePixels="True">
                             <TextBlock x:Name="FsFormatText" Text="—" FontSize="12" VerticalAlignment="Center"
@@ -1383,6 +1410,7 @@
                         <TextBlock x:Name="FsArtistText" Text="" FontSize="15" HorizontalAlignment="Center"
                                    TextAlignment="Center" Margin="0,6,0,0"
                                    Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
                     </StackPanel>
                     <!-- 歌詞頁：封面左、歌詞右（舊版排版） -->
                     <Grid x:Name="FsLyricsPane" Visibility="Collapsed">
@@ -1390,11 +1418,12 @@
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,40,0">
-                            <Border Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left"
+                            <Border x:Name="FsLyricsCoverBorder" Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left"
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsLyricsCoverImage" Stretch="UniformToFill"
                                        RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
                             </Border>
+                            <StackPanel x:Name="FsLyricsMeta">
                             <TextBlock x:Name="FsLyricsTitleText" Text="未播放" FontSize="24" FontWeight="SemiBold"
                                        Margin="0,20,0,0" Foreground="{DynamicResource TextBrush}"
                                        TextTrimming="CharacterEllipsis"/>
@@ -1452,6 +1481,7 @@
                                             Style="{StaticResource PillTabButton}" Click="LyricsClearButton_Click"/>
                                 </StackPanel>
                             </Border>
+                            </StackPanel>
                         </StackPanel>
                         <ListBox x:Name="FsLyricsList" Grid.Column="1" Background="Transparent" BorderThickness="0"
                                  MouseLeftButtonUp="LyricsList_MouseLeftButtonUp"
@@ -1504,16 +1534,18 @@
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,40,0">
-                            <Border Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left"
+                            <Border x:Name="FsQueueCoverBorder" Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left"
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsQueueCoverImage" Stretch="UniformToFill"
                                        RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
                             </Border>
+                            <StackPanel x:Name="FsQueueMeta">
                             <TextBlock x:Name="FsQueueTitleText" Text="未播放" FontSize="24" FontWeight="SemiBold"
                                        Margin="0,20,0,0" Foreground="{DynamicResource TextBrush}"
                                        TextTrimming="CharacterEllipsis"/>
                             <TextBlock x:Name="FsQueueModeText" Text="" FontSize="13" Margin="0,5,0,0"
                                        Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
                         </StackPanel>
                         <ListBox x:Name="FsQueueList" Grid.Column="1" Background="Transparent" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Visible"
                                  Foreground="{DynamicResource TextBrush}"
@@ -1574,6 +1606,17 @@
                             </ListBox.ItemTemplate>
                         </ListBox>
                     </Grid>
+                    <!-- 分頁 transition 共用封面：封面頁中間 430 同
+                         歌詞/接下來播放左邊 320 之間真移動縮放，
+                         唔係兩張圖交叉淡化。平時收起，唔接點擊。 -->
+                    <Border x:Name="FsTransitionCover" Visibility="Collapsed"
+                            HorizontalAlignment="Left" VerticalAlignment="Top"
+                            CornerRadius="{DynamicResource CoverCornerRadius}"
+                            Background="{DynamicResource SelectedBrush}"
+                            IsHitTestVisible="False">
+                        <Grid><Path x:Name="FsTransitionPlaceholder" Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsTransitionCoverImage" Stretch="UniformToFill"
+                               RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
+                    </Border>
                 </Grid>
             </DockPanel>
             </Grid>

@@ -375,7 +375,17 @@ _position = _scan.Frames[i].SampleOffset * WaveFormat.BlockAlign;
                 if (_disposed)
                     return 0;
                 if (CanSeek)
-                    return _scan.TotalSamples * WaveFormat.BlockAlign;
+                {
+                    // STREAMINFO 嘅 total samples 係編碼器寫死嘅
+                    // 精確總長（0 = 未知先退回 prescan）。prescan
+                    // 係掃 sync pattern 搵 frame header 加總，
+                    // 漏掃 frame 嗰陣總長會短幾秒，攞嚟計結尾
+                    // 觸發淡入淡出即係提早幾秒 cut 走尾巴。
+                    long totalSamples = _streamInfo.TotalSamples > 0
+                        ? _streamInfo.TotalSamples
+                        : _scan.TotalSamples;
+                    return totalSamples * WaveFormat.BlockAlign;
+                }
                 return -1;
             }
         }

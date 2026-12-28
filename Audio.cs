@@ -56,10 +56,27 @@ public static class AudioSettings
 // 聽落就係淡入淡出唔 work（淨係音量跌一跌再升返）。
 // 用戶音量照舊行裝置音量（兩副 deck 共用啱啱好），呢度淨係
 // 乘淡入淡出比例。Gain 由 UI 線程寫、播放線程讀，volatile。
+//
+// ramp 本身行 sample 級（播放線程 Read 入面逐幀推進），唔靠
+// UI 計時器逐 tick 寫增益：舊版 UpdateFade 用牆鐘計進度，
+// 換入嗰下 UI 線程做封面/歌詞/佇列等工作塞一塞，增益就停喺
+// 起點（舊歌全音量、新歌冇聲照行），塞完進度即刻跳到尾，
+// StopFadingDeck 硬停舊 deck、新歌增益跳返 1——聽落就係
+// 「唔係 fade in/fade out，就咁 cut 咗幾秒跳下一首」。
+// sample 級 ramp 跟實際生成嘅樣本行，UI 塞幾耐都唔影響
+// 淡入淡出形狀，舊 deck 停嗰陣增益已經係 0，唔會硬切尾巴。
 public sealed class FadeGainSampleProvider : ISampleProvider
 {
     private ISampleProvider _source;
     private float _gain = 1f;
+    // ramp 狀態：UI 線程 StartFade 設定、播放線程 Read 推進。
+    // _fadeActive 最後先寫（volatile），播放線程見到 active
+    // 嗰陣其他欄位已經定好。
+    private volatile bool _fadeActive;
+    private volatile int _fadeGen;
+    private bool _fadeIn;
+    private long _fadeTotalFrames;
+    private long _fadeDoneFrames;
 
     public FadeGainSampleProvider(ISampleProvider source) => _source = source;
 
@@ -71,10 +88,35 @@ public sealed class FadeGainSampleProvider : ISampleProvider
         set => _source = value;
     }
 
+    // 直接定增益（暫停/seek/手動切歌還原全音量嗰啲路）：
+    // 同時取消進行中嘅 ramp，唔好之後俾 ramp 覆寫返。
     public float Gain
     {
         get => Volatile.Read(ref _gain);
-        set => Volatile.Write(ref _gain, Math.Clamp(value, 0f, 1f));
+        set
+        {
+            _fadeGen++;
+            _fadeActive = false;
+            Volatile.Write(ref _gain, Math.Clamp(value, 0f, 1f));
+        }
+    }
+
+    // ramp 行完未（舊 deck 可以安全停未）：冇 ramp 行緊都算完。
+    public bool FadeComplete => !_fadeActive;
+
+    // 開始等功率 ramp：fadeIn 由 0 上去 1（sin），fadeOut 由
+    // 1 落去 0（cos），時長係輸出秒數（牆鐘，變速已由呼叫方
+    // 除速度換算）。逐幀喺 Read 入面推進，唔經 UI 線程。
+    public void StartFade(bool fadeIn, double durationSecs)
+    {
+        int sampleRate = Math.Max(1, _source.WaveFormat.SampleRate);
+        _fadeGen++;
+        _fadeIn = fadeIn;
+        _fadeTotalFrames = Math.Max(1,
+            (long)Math.Round(Math.Max(0.01, durationSecs) * sampleRate));
+        _fadeDoneFrames = 0;
+        Volatile.Write(ref _gain, fadeIn ? 0f : 1f);
+        _fadeActive = true;
     }
 
     public WaveFormat WaveFormat => _source.WaveFormat;
@@ -82,14 +124,70 @@ public sealed class FadeGainSampleProvider : ISampleProvider
     public int Read(float[] buffer, int offset, int count)
     {
         int read = _source.Read(buffer, offset, count);
-        float gain = Gain;
-        if (read <= 0 || gain >= 0.999f) return read;
-        if (gain <= 0.0001f)
+        if (read <= 0) return read;
+        if (!_fadeActive)
         {
-            Array.Clear(buffer, offset, read);
+            float gain = Gain;
+            if (gain >= 0.999f) return read;
+            if (gain <= 0.0001f)
+            {
+                Array.Clear(buffer, offset, read);
+                return read;
+            }
+            for (int i = 0; i < read; i++) buffer[offset + i] *= gain;
             return read;
         }
-        for (int i = 0; i < read; i++) buffer[offset + i] *= gain;
+        int channels = Math.Max(1, WaveFormat.Channels);
+        int frames = read / channels;
+        long total = Math.Max(1, _fadeTotalFrames);
+        int gen = _fadeGen;
+        for (int f = 0; f < frames; f++)
+        {
+            // ramp 中途俾 UI 取消/重起（暫停/seek/手動切歌）：
+            // 剩低幀跟返而家嘅 Gain，唔好用舊 ramp 覆寫終點。
+            if (_fadeGen != gen)
+            {
+                float g = Gain;
+                if (g < 0.999f)
+                    for (int i = offset + f * channels;
+                         i < offset + read; i++)
+                        buffer[i] *= g;
+                return read;
+            }
+            double p = Math.Clamp(
+                (double)_fadeDoneFrames / total, 0, 1);
+            float gain = _fadeIn
+                ? (float)Math.Sin(p * Math.PI / 2)
+                : (float)Math.Cos(p * Math.PI / 2);
+            int idx = offset + f * channels;
+            for (int c = 0; c < channels; c++)
+                buffer[idx + c] *= gain;
+            _fadeDoneFrames++;
+            if (_fadeDoneFrames >= total)
+            {
+                // ramp 完：定死終點增益，之後行返直通/靜音快路。
+                // buffer 尾段仲有幀嘅話用終點增益乘埋，唔好漏。
+                float endGain = _fadeIn ? 1f : 0f;
+                Volatile.Write(ref _gain, endGain);
+                _fadeActive = false;
+                if (endGain < 0.999f)
+                    for (int i = idx + channels; i < offset + read; i++)
+                        buffer[i] *= endGain;
+                break;
+            }
+        }
+        // read 唔係整幀倍數嗰陣尾段散樣本用目前 ramp 增益乘埋，
+        // 唔好漏咗全音量出街。
+        int leftover = offset + frames * channels;
+        if (_fadeActive && leftover < offset + read)
+        {
+            double p = Math.Clamp((double)_fadeDoneFrames / total, 0, 1);
+            float gain = _fadeIn
+                ? (float)Math.Sin(p * Math.PI / 2)
+                : (float)Math.Cos(p * Math.PI / 2);
+            for (int i = leftover; i < offset + read; i++)
+                buffer[i] *= gain;
+        }
         return read;
     }
 }

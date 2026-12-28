@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -462,6 +463,236 @@ public static class Motion
             }
             SetMuteMorph(icon, whole, state, progress,
                 1 + 0.05 * bump);
+        };
+        state.Handler = handler;
+        CompositionTarget.Rendering += handler;
+    }
+
+    // ---------- 循環圖示 motion（跟 preview v4） ----------
+    // 上下兩支箭嘴分開郁，唔係成個圖示一齊轉，亦冇外圈：
+    // 關→全部，兩支各自繞畫布中心順時針轉半圈太極咁上下
+    // 掉轉（上面嗰支行先少少，下面遲少少跟住，睇得出係
+    // 分開郁）；全部→單首，箭嘴唔郁，「1」喺右上角彈出
+    // （冇圓形）；單首→關，兩支再順時針轉半圈返正位，
+    // 「1」同時縮走。快速連撳唔跳返起點：旋轉同「1」係
+    // 兩條獨立 segment，各自記住目前值同目標，新一撳只係
+    // 更新要變嗰條——例如轉緊嗰陣撳去單首，旋轉照行完，
+    // 「1」同時彈出；再撳去關，目標角度再加半圈接住行。
+    // 角度目標累積（180→360→540…），停低先歸一化返
+    // 0–360，免快速連撳嗰陣角度倒退。熄界面動畫即時去
+    // 終值；速度跟 animSpeed。
+    private sealed class RepeatIconState
+    {
+        public bool Initialized;
+        public int Mode;
+        public double TopAngle;
+        public double BottomAngle;
+        public double RotTarget;
+        public double RotFromTop;
+        public double RotFromBottom;
+        public TimeSpan? RotStart;
+        public double RotDurationMs;
+        public bool Rotating;
+        public double Badge; // 0 = 收埋，1 = 彈出定格
+        public double BadgeFrom;
+        public double BadgeTarget;
+        public TimeSpan? BadgeStart;
+        public double BadgeDurationMs;
+        public bool BadgeAnimating;
+        public EventHandler? Handler;
+    }
+
+    private static readonly ConditionalWeakTable<RotateTransform,
+        RepeatIconState> _repeatIcon = new();
+
+    private static RepeatIconState EnsureRepeatIcon(RotateTransform top)
+    {
+        if (_repeatIcon.TryGetValue(top, out var state)) return state;
+        state = new RepeatIconState();
+        _repeatIcon.Add(top, state);
+        return state;
+    }
+
+    private static double SmootherStep(double t)
+    {
+        t = Math.Clamp(t, 0, 1);
+        return t * t * t * (t * (t * 6 - 15) + 10);
+    }
+
+    private static void SetRepeatVisual(RotateTransform top,
+        RotateTransform bottom, TextBlock badge,
+        ScaleTransform badgeScale, RepeatIconState state)
+    {
+        top.Angle = state.TopAngle;
+        bottom.Angle = state.BottomAngle;
+        double p = Math.Clamp(state.Badge, 0, 1);
+        badge.Visibility = p > 0.001
+            ? Visibility.Visible : Visibility.Collapsed;
+        badge.Opacity = Math.Clamp(p * 1.8, 0, 1);
+        // easeOutBack：彈出嗰陣輕輕過衝再收穩，縮走就沿
+        // 同一條曲線倒行，唔會彈出同縮走兩種手感。
+        double q = p - 1;
+        double back = 1 + 2.70158 * q * q * q + 1.70158 * q * q;
+        double scale = 0.35 + 0.65 * back;
+        badgeScale.ScaleX = scale;
+        badgeScale.ScaleY = scale;
+    }
+
+    private static void StopRepeatHandler(RepeatIconState state)
+    {
+        if (state.Handler != null)
+        {
+            CompositionTarget.Rendering -= state.Handler;
+            state.Handler = null;
+        }
+    }
+
+    // 啟動還原模式嗰陣定格：全部/單首係掉轉咗嘅姿勢
+    // （180°，同正位睇落一樣，但之後撳去關要再轉半圈
+    // 返正位，唔可以當 0° 咁轉錯方向），單首「1」出定。
+    public static void SyncRepeatIcon(RotateTransform top,
+        RotateTransform bottom, TextBlock badge,
+        ScaleTransform badgeScale, int mode)
+    {
+        var state = EnsureRepeatIcon(top);
+        StopRepeatHandler(state);
+        state.Initialized = true;
+        state.Mode = mode;
+        state.RotTarget = mode == 0 ? 0 : 180;
+        state.TopAngle = state.RotTarget;
+        state.BottomAngle = state.RotTarget;
+        state.Rotating = false;
+        state.BadgeTarget = mode == 2 ? 1 : 0;
+        state.Badge = state.BadgeTarget;
+        state.BadgeFrom = state.Badge;
+        state.BadgeAnimating = false;
+        SetRepeatVisual(top, bottom, badge, badgeScale, state);
+    }
+
+    public static void AnimateRepeatIcon(RotateTransform top,
+        RotateTransform bottom, TextBlock badge,
+        ScaleTransform badgeScale, int fromMode, int toMode)
+    {
+        var state = EnsureRepeatIcon(top);
+        if (!state.Initialized)
+        {
+            SyncRepeatIcon(top, bottom, badge, badgeScale, toMode);
+            return;
+        }
+        // 以 state 記住嘅模式為準（快速連撳嗰陣 fromMode
+        // 同 state 一致；萬一有其他路改過模式都唔會轉錯）。
+        int from = state.Mode;
+        state.Mode = toMode;
+        bool rotates = (from == 0 && toMode == 1)
+            || (from == 2 && toMode == 0);
+        bool badgeChanges = (toMode == 2) != (from == 2);
+        if (!Enabled)
+        {
+            StopRepeatHandler(state);
+            if (rotates) state.RotTarget += 180;
+            state.TopAngle = state.RotTarget;
+            state.BottomAngle = state.RotTarget;
+            state.Rotating = false;
+            state.BadgeTarget = toMode == 2 ? 1 : 0;
+            state.Badge = state.BadgeTarget;
+            state.BadgeFrom = state.Badge;
+            state.BadgeAnimating = false;
+            state.RotTarget %= 360;
+            state.TopAngle = state.RotTarget;
+            state.BottomAngle = state.RotTarget;
+            SetRepeatVisual(top, bottom, badge, badgeScale, state);
+            return;
+        }
+        if (rotates)
+        {
+            state.RotTarget += 180;
+            state.RotFromTop = state.TopAngle;
+            state.RotFromBottom = state.BottomAngle;
+            double remaining = Math.Max(
+                Math.Abs(state.RotTarget - state.TopAngle),
+                Math.Abs(state.RotTarget - state.BottomAngle));
+            // 行得遠唔使等比例耐：快速連撳累積兩三個半圈
+            // 嗰陣用 sqrt 收短，唔好轉到停唔到咁。
+            state.RotDurationMs = Math.Clamp(
+                DurationMs(500) * Math.Sqrt(remaining / 180),
+                120, 850);
+            state.RotStart = null;
+            state.Rotating = true;
+        }
+        if (badgeChanges)
+        {
+            state.BadgeFrom = state.Badge;
+            state.BadgeTarget = toMode == 2 ? 1 : 0;
+            state.BadgeDurationMs = Math.Clamp(
+                DurationMs(260)
+                    * Math.Abs(state.BadgeTarget - state.BadgeFrom),
+                90, 400);
+            state.BadgeStart = null;
+            state.BadgeAnimating = true;
+        }
+        if (!state.Rotating && !state.BadgeAnimating)
+        {
+            SetRepeatVisual(top, bottom, badge, badgeScale, state);
+            return;
+        }
+        if (state.Handler != null) return; // 逐幀回呼行緊，佢會接新 segment
+        EventHandler? handler = null;
+        handler = (_, e) =>
+        {
+            if (state.Handler != handler) return;
+            var now = ((RenderingEventArgs)e).RenderingTime;
+            bool active = false;
+            if (state.Rotating)
+            {
+                state.RotStart ??= now;
+                double t = Math.Clamp(
+                    (now - state.RotStart.Value).TotalMilliseconds
+                        / state.RotDurationMs, 0, 1);
+                // 上面嗰支行先、下面遲約 5% 先跟，兩支分開郁
+                // 但唔拉到散晒；smootherstep 入出都慢，順住
+                // 圓形轉落去，中段兩支相差約 18°。
+                double topEase = SmootherStep(t * 1.06);
+                double bottomEase = SmootherStep((t - 0.05) / 0.95);
+                state.TopAngle = state.RotFromTop
+                    + (state.RotTarget - state.RotFromTop) * topEase;
+                state.BottomAngle = state.RotFromBottom
+                    + (state.RotTarget - state.RotFromBottom)
+                        * bottomEase;
+                if (t >= 1)
+                {
+                    state.TopAngle = state.RotTarget;
+                    state.BottomAngle = state.RotTarget;
+                    state.Rotating = false;
+                }
+                else active = true;
+            }
+            if (state.BadgeAnimating)
+            {
+                state.BadgeStart ??= now;
+                double t = Math.Clamp(
+                    (now - state.BadgeStart.Value).TotalMilliseconds
+                        / state.BadgeDurationMs, 0, 1);
+                double ease = SmootherStep(t);
+                state.Badge = state.BadgeFrom
+                    + (state.BadgeTarget - state.BadgeFrom) * ease;
+                if (t >= 1)
+                {
+                    state.Badge = state.BadgeTarget;
+                    state.BadgeAnimating = false;
+                }
+                else active = true;
+            }
+            SetRepeatVisual(top, bottom, badge, badgeScale, state);
+            if (!active)
+            {
+                CompositionTarget.Rendering -= handler;
+                state.Handler = null;
+                // 停低歸一化，角度唔好無限累積落去。
+                state.RotTarget %= 360;
+                state.TopAngle = state.RotTarget;
+                state.BottomAngle = state.RotTarget;
+                SetRepeatVisual(top, bottom, badge, badgeScale, state);
+            }
         };
         state.Handler = handler;
         CompositionTarget.Rendering += handler;

@@ -750,8 +750,9 @@ public partial class MainWindow
         ApplySavedSortMode();
         SaveNativeLibrary();
         SaveCustomOrder();
-        // 拖放加入/重排唔重新洗牌打亂固定佇列（舊版）：新歌
-        // 排入本輪尾，已經排好嘅隨機次序保留。目前歌喺可見
+        // 拖放加入/重排唔重新洗牌打亂已洗好 playlist：新歌
+        // 排入尾，已經排好嘅隨機次序保留（全部循環先跟），
+        // 即時隨機就多咗候選可以抽。目前歌喺可見
         // 清單先用可見清單做播放脈絡；搜尋緊嗰陣可見清單係
         // 子集，唔好用佢縮細隨機佇列成員。
         bool currentVisible =

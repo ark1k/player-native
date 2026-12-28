@@ -328,6 +328,7 @@ public partial class MainWindow
         FsCoverImage.Source = null;
         FsLyricsCoverImage.Source = null;
         FsQueueCoverImage.Source = null;
+        FsTransitionCoverImage.Source = null;
         XpNowCoverImage.Source = _current?.CoverThumb;
     }
 
@@ -394,6 +395,9 @@ public partial class MainWindow
         FsCoverImage.Source = bmp;
         FsLyricsCoverImage.Source = bmp;
         FsQueueCoverImage.Source = bmp;
+        // 分頁 transition 行緊嗰陣切歌，共用封面跟住換，
+        // 唔好郁到尾先突然跳去新封面。
+        FsTransitionCoverImage.Source = bmp;
         FadeSlideIn(PanelCoverImage, fromY: 0, ms: 240);
         RefreshPlayerAccent();
         if (_fullscreen) FadeSlideIn(FsCoverImage, fromY: 0, ms: 240);

@@ -695,8 +695,13 @@ public partial class MainWindow
             if (clearFirst) TrackList.SelectedItems.Clear();
             var already = new HashSet<Track>(
                 TrackList.SelectedItems.Cast<Track>());
+            // 淨加目前可見清單入面嘅歌：stale 區塊/已移除歌
+            // 唔喺 ItemsSource 入面，硬加 SelectedItems 會出事，
+            // 同名另一首仲喺度嗰陣唔可以靠名認返。
+            var visible = new HashSet<Track>(_visible);
             foreach (var t in tracks)
-                if (already.Add(t)) TrackList.SelectedItems.Add(t);
+                if (visible.Contains(t) && already.Add(t))
+                    TrackList.SelectedItems.Add(t);
         }
         finally { _suppressSelectionSync = false; }
         SyncMultiSelectedVisual();
@@ -1201,6 +1206,7 @@ public partial class MainWindow
         else
         {
             _visualTimer?.Stop();
+            ReleaseVisualiserBuffers();
         }
     }
 

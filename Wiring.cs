@@ -612,6 +612,9 @@ public partial class MainWindow
     // 從目前播放清單移除（唔刪音樂庫）；讚好頁就取消讚好。
     internal void RemoveTracksFromCurrentPlaylist(List<Track> tracks)
     {
+        // 去重認物件唔認名：同名唔同檔刪一首唔掂另一首。
+        tracks = tracks.Distinct().ToList();
+        if (tracks.Count == 0) return;
         if (_navKind == "liked")
         {
             foreach (var t in tracks.Where(t => t.IsLiked))
@@ -742,6 +745,10 @@ public partial class MainWindow
     // 頻譜：32 頻帶柱，AudioTap 供應；面板收起/暫停唔畫。
     private System.Windows.Threading.DispatcherTimer? _spectrumTimer;
     private readonly List<System.Windows.Shapes.Rectangle> _spectrumBars = new();
+    private readonly List<System.Windows.Media.ScaleTransform>
+        _spectrumScales = new();
+    private double _spectrumLayoutW = double.NaN;
+    private double _spectrumLayoutH = double.NaN;
 
     // 頻譜或視覺效果顯示緊先開音訊抽頭；收起/暫停/視窗隱藏即直通
     private void UpdateAudioTapEnabled()
@@ -784,24 +791,49 @@ public partial class MainWindow
         {
             SpectrumCanvas.Children.Clear();
             _spectrumBars.Clear();
+            _spectrumScales.Clear();
+            _spectrumLayoutW = double.NaN;
             for (int i = 0; i < bars; i++)
             {
+                var scale = new System.Windows.Media.ScaleTransform(1, 0);
                 var r = new System.Windows.Shapes.Rectangle
-                    { Fill = brush, Opacity = 0.85 };
+                {
+                    Fill = brush,
+                    Opacity = 0.85,
+                    RenderTransformOrigin = new System.Windows.Point(0.5, 1),
+                    RenderTransform = scale,
+                };
                 _spectrumBars.Add(r);
+                _spectrumScales.Add(scale);
                 SpectrumCanvas.Children.Add(r);
+            }
+        }
+        // 柱高用 RenderTransform ScaleY（底邊做原點向上縮），
+        // 唔再每 50ms 改 32 條柱嘅 Width/Height/Left/Top 觸發
+        // Canvas 重新排版；尺寸淨係畫布大細變咗先重排一次。
+        // 視覺同舊版一樣：柱闊 barW-2、最低 2px、貼底。
+        if (w != _spectrumLayoutW || h != _spectrumLayoutH)
+        {
+            _spectrumLayoutW = w;
+            _spectrumLayoutH = h;
+            for (int i = 0; i < bars; i++)
+            {
+                var rect = _spectrumBars[i];
+                rect.Width = Math.Max(2, barW - 2);
+                rect.Height = h;
+                Canvas.SetLeft(rect, i * barW + 1);
+                Canvas.SetTop(rect, 0);
             }
         }
         for (int i = 0; i < bars; i++)
         {
             double band = Math.Clamp(AudioTap.Bands[i] * 2.4, 0, 1);
-            double barH = Math.Max(2, band * h);
+            double scaleY = Math.Max(2, band * h) / h;
             var rect = _spectrumBars[i];
-            rect.Fill = brush;
-            rect.Width = Math.Max(2, barW - 2);
-            rect.Height = barH;
-            Canvas.SetLeft(rect, i * barW + 1);
-            Canvas.SetTop(rect, h - barH);
+            if (!ReferenceEquals(rect.Fill, brush)) rect.Fill = brush;
+            var scale = _spectrumScales[i];
+            if (Math.Abs(scale.ScaleY - scaleY) > 0.001)
+                scale.ScaleY = scaleY;
         }
     }
 

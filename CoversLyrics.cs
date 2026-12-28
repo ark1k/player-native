@@ -386,8 +386,11 @@ public partial class MainWindow
         "Music Player Native", "thumbs-v2");
 
     // CoverThumb LRU：顯示過嘅歌逐首留住縮圖，捲一萬首就
-    // 一萬張（約 185MB）。封頂 400，逐出最耐冇顯示嗰啲
-    // （目前歌唔逐出），捲返去行回收會重新載入。
+    // 一萬張（約 185MB）。封頂 256，逐出最耐冇顯示嗰啲
+    // （目前歌唔逐出），捲返去行回收會由 thumbs-v2 嘅
+    // 68px jpg 重解，唔係開原檔。逐出時同步清 _coverCache
+    // 同一張：兩邊各存一份引用、各自逐出互唔通知嗰陣，
+    // union 可以疊到兩邊上限之和，白留幾 MB。
     private readonly LinkedList<Track> _coverThumbLru = new();
     private readonly Dictionary<Track, LinkedListNode<Track>>
         _coverThumbLruNodes = new();
@@ -402,7 +405,7 @@ public partial class MainWindow
             return;
         }
         _coverThumbLruNodes[track] = _coverThumbLru.AddLast(track);
-        while (_coverThumbLru.Count > 400)
+        while (_coverThumbLru.Count > 256)
         {
             var oldest = _coverThumbLru.First;
             if (oldest == null) break;
@@ -416,7 +419,16 @@ public partial class MainWindow
             }
             _coverThumbLru.Remove(oldest);
             _coverThumbLruNodes.Remove(oldest.Value);
+            var evicted = oldest.Value.CoverThumb;
             oldest.Value.CoverThumb = null;
+            if (evicted != null)
+                lock (_coverCache)
+                {
+                    if (_coverCache.TryGetValue(oldest.Value.Path,
+                            out var cached)
+                        && ReferenceEquals(cached, evicted))
+                        _coverCache.Remove(oldest.Value.Path);
+                }
         }
     }
 
@@ -540,6 +552,10 @@ public partial class MainWindow
             if (_coverCache.TryGetValue(track.Path, out var hit))
             {
                 if (CoverGen(track.Path) != coverGen) return;
+                // 真 LRU：命中搬去尾，唔好捲返去睇過嘅歌照樣
+                // 俾新載入逐出（之前係 FIFO，上限縮細會傷命中率）。
+                _coverCache.Remove(track.Path);
+                _coverCache[track.Path] = hit;
                 track.CoverThumb = hit;
                 TouchCoverThumb(track);
                 SyncNowCoverThumb(track, hit, coverGen);
@@ -616,7 +632,12 @@ public partial class MainWindow
         string? groupKey = CoverGroupKey(track);
         lock (_coverCache)
         {
-            if (_coverCache.TryGetValue(key, out var cached)) return cached;
+            if (_coverCache.TryGetValue(key, out var cached))
+            {
+                _coverCache.Remove(key);
+                _coverCache[key] = cached; // 命中搬尾，真 LRU
+                return cached;
+            }
         }
         var notes = new List<string>();
         BitmapImage? result = null;
@@ -711,7 +732,7 @@ public partial class MainWindow
             {
                 _coverCache.Remove(key);
                 _coverCache[key] = result;
-                while (_coverCache.Count > 300)
+                while (_coverCache.Count > 256)
                     _coverCache.Remove(_coverCache.Keys.First());
                 _coverMissing.Remove(key);
             }
@@ -1013,10 +1034,14 @@ public partial class MainWindow
                         if (result != null
                             && CoverGen(track.Path) == coverGen)
                         {
-                            // 逐出最舊一部分，唔好成個快取清晒集體重解
-                            if (_cover512Cache.Count > 32)
+                            // 逐出最舊一部分，唔好成個快取清晒集體重解。
+                            // 上限 8 張：512 JPEG 每張約 40–90KB，
+                            // Discord URL 快取已有 128 條避免重上載，
+                            // bytes 只係 URL 過期/未上載先需要，
+                            // 留最近 8 首就夠。
+                            if (_cover512Cache.Count > 8)
                                 foreach (string k in _cover512Cache.Keys
-                                    .Take(8).ToList())
+                                    .Take(2).ToList())
                                     _cover512Cache.Remove(k);
                             _cover512Cache[track.Path] = result;
                         }

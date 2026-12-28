@@ -30,6 +30,8 @@ public partial class PlayingBars : UserControl
     private bool _running;
     private TimeSpan _startTime;
     private bool _hasStartTime;
+    private TimeSpan _lastWriteTime;
+    private bool _hasWriteTime;
 
     public PlayingBars()
     {
@@ -49,6 +51,7 @@ public partial class PlayingBars : UserControl
         if (_running) return;
         _running = true;
         _hasStartTime = false;
+        _hasWriteTime = false;
         CompositionTarget.Rendering += OnRendering;
     }
 
@@ -77,6 +80,15 @@ public partial class PlayingBars : UserControl
             return;
         }
         var args = (RenderingEventArgs)e;
+        // 節流到約 30fps：四條柱週期 0.78–1.16 秒，30fps
+        // 每步相位行約 4% 週期，睇落一樣順；逐幀 60fps 寫
+        // ScaleY 令清單嗰行每幀重合成，多份圖示（清單/專輯/
+        // 佇列/全螢幕）疊埋係常駐 GPU 開支之一。
+        if (_hasWriteTime
+            && (args.RenderingTime - _lastWriteTime).TotalSeconds < 0.028)
+            return;
+        _lastWriteTime = args.RenderingTime;
+        _hasWriteTime = true;
         if (!_hasStartTime)
         {
             _startTime = args.RenderingTime;

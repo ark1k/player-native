@@ -224,9 +224,9 @@ public partial class MainWindow
             return $"記憶體：工作集 {ws:0} MB，私人 {priv:0} MB，"
                 + $"GC heap {heap:0} MB\n"
                 + $"專輯大封面：區塊持有 {albumHeld} 張"
-                + $"（約 {albumMb:0.0} MB），快取 {albumCached}/48；"
+                + $"（約 {albumMb:0.0} MB），快取 {albumCached}/32；"
                 + $"細封面 {thumbDistinct} 張（約 {thumbMb:0.0} MB）；"
-                + $"512 快取 {cover512}/32";
+                + $"512 快取 {cover512}/8";
         }
         catch { return "記憶體：無法讀取"; }
     }
