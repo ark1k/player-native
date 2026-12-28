@@ -37,6 +37,13 @@ public partial class App : Application
     // 參數係第二次啟動嘅命令列參數。
     public static event Action<string[]>? SecondInstanceActivated;
 
+    // 程式真係退出緊（系統匣結束／更新重開／主視窗關閉／
+    // Windows 登出）：迷你視窗 Closing 見到呢個標記就唔好
+    // 取消關閉還原主視窗，唔係 Shutdown 會俾佢擋住，程序
+    // 留喺迷你狀態死唔去，重開捷徑又只係通知舊程序，
+    // 主畫面永遠返唔到出嚟。
+    public static bool IsShuttingDown { get; set; }
+
     // UI 線程未捕捉例外計數：偶發一次記錄低照行（唔好成個程式死），
     // 短時間連續爆就係死循環，記錄後結束並話俾用戶知睇邊度。
     private int _uiExceptionCount;
@@ -81,8 +88,10 @@ public partial class App : Application
                 "\n請將此檔案截圖或傳送給開發者跟進。",
                 "Music Player Native", MessageBoxButton.OK,
                 MessageBoxImage.Error);
+            IsShuttingDown = true;
             Shutdown();
         };
+        SessionEnding += (_, _) => IsShuttingDown = true;
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
             CrashLog.Write("AppDomain.UnhandledException",
                 args.ExceptionObject as Exception);
@@ -147,6 +156,7 @@ public partial class App : Application
             "bgOpacity", "bgFit", "windowMaterial", "uiScale",
             "appIcon", "customIcon", "iconPath", "accentColor",
             "winWidth", "winHeight", "winLeft", "winTop", "winState",
+            "miniLeft", "miniTop",
             "uiVersionV16", "uiVersion", "animations", "animSpeed",
             "frostedGlass", "animatedBg", "animatedBgSpeed", "theme", "uiFont",
             "searchCentered", "sidebarCollapsed", "rightPanel",

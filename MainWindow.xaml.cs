@@ -378,12 +378,21 @@ public partial class MainWindow : Window
         };
         Closing += (_, _) =>
         {
+            // 先真關迷你窗：佢平時 Hide 唔 Close，主窗關咗
+            // 隱藏迷你窗仲吊住程序，重開捷徑只通知舊程序
+            // Show 已關閉主窗，主畫面返唔到出嚟。
+            OnMainWindowClosing();
             SaveWindowBounds();
             FlushLikedFiles(); // 讚好背景寫檔閂程式前同步等佢寫完
             FlushNativeSaves(); // 刷新背景存檔同樣等寫完先閂
             AppSettings.Flush();
         };
-        Closed += (_, _) => { StopPlayback(manual: true); DisposeIntegrations(); };
+        Closed += (_, _) =>
+        {
+            OnMainWindowClosed();
+            StopPlayback(manual: true);
+            DisposeIntegrations();
+        };
     }
 
 
@@ -2273,7 +2282,10 @@ endlessNewRound = false;
             // beta1.8 之後先完全靜默。
             mgr.WaitExitThenApplyUpdates(update, silent: true, restart: true);
             StopPlayback(manual: true);
-            Application.Current.Shutdown();
+            // 經 ExitApplication 標記退出真關迷你窗，唔好
+            // Shutdown 俾迷你窗 Closing 取消還原擋住，
+            // 更新套用等極都等唔到程序退出。
+            ExitApplication();
         }
         catch (Exception ex)
         {

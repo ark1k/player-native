@@ -12,6 +12,55 @@ public partial class MainWindow
     private readonly SmtcControls _smtc = new();
     private Hardcodet.Wpf.TaskbarNotification.TaskbarIcon? _trayIcon;
     private MiniWindow? _mini;
+    // 主視窗關閉／程式退出標記：迷你窗平時 Hide 唔 Close
+    // （還原主窗再開唔使重砌），但主窗一關，隱藏嘅迷你窗
+    // 仲喺 Application.Windows 入面，預設 OnLastWindowClose
+    // 唔會退出程序，系統匣又已 dispose，變成冇窗嘅殭屍
+    // 程序；再撳捷徑只會經單一實例通知呢個舊程序 Show
+    // 已關閉嘅主窗（拋例外俾人食咗），主畫面返唔到出嚟。
+    // 所以主窗 Closing 就真關迷你窗，App 亦改
+    // OnMainWindowClose，兩邊一齊保證關得甩。
+    private bool _appExiting;
+    private bool _mainClosed;
+
+    public bool IsAppExiting => _appExiting || App.IsShuttingDown;
+
+    // 主視窗 Closing（用戶撳 X／Shutdown 關到主窗）：
+    // 標記退出並真關迷你窗，唔好留隱藏窗吊住程序。
+    internal void OnMainWindowClosing()
+    {
+        _appExiting = true;
+        App.IsShuttingDown = true;
+        CloseMiniForExit();
+    }
+
+    internal void OnMainWindowClosed() => _mainClosed = true;
+
+    // 系統匣結束／更新重開：先標記退出再 Shutdown，迷你窗
+    // Closing 先唔會取消關閉還原主窗擋住退出。
+    internal void ExitApplication()
+    {
+        _appExiting = true;
+        App.IsShuttingDown = true;
+        CloseMiniForExit();
+        Application.Current.Shutdown();
+    }
+
+    private void CloseMiniForExit()
+    {
+        MiniWindow? mini = _mini;
+        _mini = null;
+        _miniLyricsWanted = false;
+        mini?.SavePosition(); // 退出前存埋迷你窗位置
+        try { mini?.Close(); } catch { /* 退出途中唔好再拋 */ }
+    }
+
+    // 迷你窗真關閉咗（退出時）：清走 reference，下次開
+    // 迷你窗重新砌，唔好 Show 一個已關閉視窗拋例外。
+    public void OnMiniClosed(MiniWindow mini)
+    {
+        if (ReferenceEquals(_mini, mini)) _mini = null;
+    }
     private int _smtcTick;
     private DateTime _lastMediaKeyAt = DateTime.MinValue;
     private string _lastMediaKeyAction = "";
@@ -222,7 +271,7 @@ public partial class MainWindow
             AddItem("播放／暫停", TogglePlayPause);
             AddItem("下一首", () => PlayRelative(1));
             menu.Items.Add(new System.Windows.Controls.Separator());
-            AddItem("結束", () => Application.Current.Shutdown());
+            AddItem("結束", ExitApplication);
             _trayIcon = new Hardcodet.Wpf.TaskbarNotification.TaskbarIcon
             {
                 ToolTipText = "Music Player Native",
@@ -261,11 +310,22 @@ public partial class MainWindow
 
     private void ShowMainWindow()
     {
+        // 主窗已關閉但程序未死（舊版殭屍狀態／退出途中收到
+        // 第二次啟動通知）：唔好 Show 已關閉視窗拋例外俾
+        // 單一實例處理食咗，交俾 RestoreFromMini 重砌主窗。
+        if (_mainClosed)
+        {
+            RestoreFromMini();
+            return;
+        }
+        _miniLyricsWanted = false;
+        _mini?.SavePosition(); // 還原主窗前存埋迷你窗位置
         _mini?.Hide();
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
         Activate();
+        Focus();
     }
 
     private void DisposeIntegrations()
@@ -324,24 +384,58 @@ public partial class MainWindow
 
     private void OpenMini()
     {
+        if (_appExiting || _mainClosed) return;
         if (_mini == null)
         {
             _mini = new MiniWindow(this);
-            _mini.Loaded += (_, _) => HookAppCommand(_mini);
+            MiniWindow mini = _mini;
+            mini.Loaded += (_, _) => HookAppCommand(mini);
         }
         SetMiniLyricsWanted(_mini.LyricsOpen);
         _mini.SyncFromMain();
-        _mini.Show();
+        // 記住嘅位置如果已經喺螢幕外（拔走螢幕／改解像度），
+        // 開之前夾返入嚟，唔好開咗都搵唔到個窗。
+        _mini.ClampToScreen();
+        try
+        {
+            _mini.Show();
+        }
+        catch (InvalidOperationException)
+        {
+            // 迷你窗唔知幾時真關閉咗但 reference 未清：
+            // 重砌一個再開，唔好拋例外之後主窗又收埋唔到、
+            // 迷你窗又出唔到，卡喺中間。
+            _mini = new MiniWindow(this);
+            MiniWindow mini = _mini;
+            mini.Loaded += (_, _) => HookAppCommand(mini);
+            SetMiniLyricsWanted(mini.LyricsOpen);
+            mini.SyncFromMain();
+            mini.Show();
+        }
         _mini.Activate();
         Hide();
     }
 
     public void RestoreFromMini()
     {
-        _miniLyricsWanted = false;
-        _mini?.Hide();
-        Show();
-        Activate();
+        if (_mainClosed)
+        {
+            // 主窗已關閉但迷你窗仲喺度／程序未死：已關閉
+            // 視窗 Show 唔返，唯一出路係重砌一個新主窗，
+            // 唔好俾用戶鎖死喺迷你窗連主畫面都返唔到。
+            // 正常路徑主窗 Closing 會真關迷你窗退出程序，
+            // 呢度只係殭屍狀態嘅逃生門。
+            App.IsShuttingDown = false;
+            CloseMiniForExit();
+            var window = new MainWindow();
+            Application.Current.MainWindow = window;
+            window.Show();
+            window.Activate();
+            return;
+        }
+        // 同 ShowMainWindow 共用：還原最小化都包埋，唔好
+        // 主窗 Show 完仲係最小化，用戶以為返唔到主畫面。
+        ShowMainWindow();
     }
 
     // ---------- 俾迷你視窗用嘅公開入口 ----------

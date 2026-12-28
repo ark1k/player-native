@@ -44,6 +44,10 @@ public static class ShortcutIcon
     private static readonly object WorkGate = new();
     // 最近一次捷徑更新結果（診斷用，唔再靜默失敗唔知衰乜）。
     public static string LastResult { get; private set; } = "";
+    // 最近一次 .ico 生成失敗原因（例外類型＋訊息，單行）。
+    // 之前 EnsureIconFile 全部例外靜默食晒，診斷淨係得
+    // generate=FAIL，完全唔知衰邊度。
+    private static string LastGenerateError = "";
 
     // 套用喺寫捷徑之前失敗（圖檔載入唔到嗰類）都要更新診斷，
     // 唔好留住上次預設結果誤導用戶以為冇揀自訂。
@@ -106,7 +110,9 @@ public static class ShortcutIcon
                 iconFile = EnsureIconFile(path!, forceUnique: onDone != null);
                 if (iconFile == null)
                 {
-                    NoteFailure($"source={path} generate=FAIL");
+                    NoteFailure($"source={path} generate=FAIL"
+                        + (LastGenerateError.Length > 0
+                            ? $" {LastGenerateError}" : ""));
                     lock (Gate)
                     {
                         if (_seq == seq) _inFlightKey = null;
@@ -221,6 +227,7 @@ public static class ShortcutIcon
     private static string? EnsureIconFile(string sourcePath,
         bool forceUnique = false)
     {
+        LastGenerateError = "";
         try
         {
             byte[] sourceBytes = File.ReadAllBytes(sourcePath);
@@ -256,8 +263,36 @@ public static class ShortcutIcon
                 // 一律重新生成標準 .ico（細尺寸 BMP/DIB、256 先 PNG）。
                 // 舊版全部尺寸 PNG 壓縮，Explorer 細圖示抽唔到就出
                 // generic 藍格；用戶原 .ico 亦可能係嗰種格式。
-                byte[] icoBytes = BuildIco(sourcePath);
-                if (icoBytes.Length == 0) return null;
+                byte[] icoBytes;
+                try
+                {
+                    icoBytes = BuildIco(sourcePath);
+                    if (icoBytes.Length == 0)
+                        throw new InvalidOperationException(
+                            "BuildIco returned empty");
+                }
+                catch (Exception dibEx)
+                {
+                    // DIB 版生成出事唔好成個放棄：改全 PNG 版再試，
+                    // 桌面至少有圖轉。兩版都唔得先回報失敗，
+                    // 連兩邊例外一齊入診斷，唔再淨係 generate=FAIL。
+                    try
+                    {
+                        icoBytes = BuildIco(sourcePath, pngOnly: true);
+                        if (icoBytes.Length == 0)
+                            throw new InvalidOperationException(
+                                "BuildIco(pngOnly) returned empty");
+                        LastGenerateError =
+                            $"dib={DescribeError(dibEx)} fallback=png";
+                    }
+                    catch (Exception pngEx)
+                    {
+                        LastGenerateError =
+                            $"dib={DescribeError(dibEx)} " +
+                            $"png={DescribeError(pngEx)}";
+                        return null;
+                    }
+                }
                 // 生成完即用 shell 抽圖驗證：DIB 版抽唔到就改全
                 // PNG 版再試。但抽圖驗證只係參考，唔可以做閘門：
                 // 之前兩版都抽唔到就成個唔寫捷徑，桌面永遠唔轉、
@@ -269,14 +304,23 @@ public static class ShortcutIcon
                 try { File.Delete(probe); } catch { }
                 if (!extractable)
                 {
-                    byte[] pngIco = BuildIco(sourcePath, pngOnly: true);
-                    if (pngIco.Length > 0)
+                    // 後備 PNG 版生成失敗唔可以連已生成好嘅 DIB 版
+                    // 一齊拖死：抽唔到照寫 DIB 版，extract 診斷
+                    // 會如實顯示 FAIL。
+                    try
                     {
-                        File.WriteAllBytes(probe, pngIco);
-                        bool pngExtractable = CanExtractIcon(probe);
-                        try { File.Delete(probe); } catch { }
-                        if (pngExtractable) icoBytes = pngIco;
+                        byte[] pngIco =
+                            BuildIco(sourcePath, pngOnly: true);
+                        if (pngIco.Length > 0)
+                        {
+                            File.WriteAllBytes(probe, pngIco);
+                            bool pngExtractable =
+                                CanExtractIcon(probe);
+                            try { File.Delete(probe); } catch { }
+                            if (pngExtractable) icoBytes = pngIco;
+                        }
                     }
+                    catch { try { File.Delete(probe); } catch { } }
                 }
                 // 先寫暫存再改名，唔好俾 Explorer 讀到寫一半嘅檔。
                 string tmp = iconFile + ".tmp";
@@ -285,10 +329,21 @@ public static class ShortcutIcon
             }
             return iconFile;
         }
-        catch
+        catch (Exception ex)
         {
+            // 讀原檔/建目錄/寫檔出事都要入診斷，唔再靜默。
+            if (LastGenerateError.Length == 0)
+                LastGenerateError = DescribeError(ex);
             return null;
         }
+    }
+
+    // 例外壓成單行俾診斷行顯示（類型＋訊息，截長免撐爆版面）。
+    private static string DescribeError(Exception ex)
+    {
+        string text = $"{ex.GetType().Name}: {ex.Message}"
+            .Replace('\r', ' ').Replace('\n', ' ');
+        return text.Length > 160 ? text[..160] : text;
     }
 
     // .ico 檔頭驗證：reserved=0、type=1、圖數>0，而且檔案長度
@@ -398,12 +453,36 @@ public static class ShortcutIcon
                 (size - w) / 2, (size - h) / 2, w, h));
             dc.Pop();
         }
+        // RenderTargetBitmap 只接受 Pbgra32（Default 亦即係佢），
+        // 傳 Bgra32 會即刻拋 ArgumentException。之前呢度用
+        // Bgra32，生成第一個細尺寸 DIB 就死，例外俾
+        // EnsureIconFile 食晒，診斷永遠 generate=FAIL、桌面
+        // 永遠唔轉——呢個就係根源，唔係 Explorer 快取。
         var rtb = new RenderTargetBitmap(size, size, 96, 96,
-            PixelFormats.Bgra32);
+            PixelFormats.Pbgra32);
         rtb.Render(visual);
         int stride = size * 4;
         byte[] pixels = new byte[stride * size];
         rtb.CopyPixels(pixels, stride, 0);
+        // Pbgra32 顏色已乘 alpha；ICO DIB 要直 BGRA，半透明
+        // 邊緣唔還原會變暗出黑邊。逐像素除返 alpha。
+        for (int i = 0; i + 3 < pixels.Length; i += 4)
+        {
+            int a = pixels[i + 3];
+            if (a == 0)
+            {
+                pixels[i] = pixels[i + 1] = pixels[i + 2] = 0;
+            }
+            else if (a < 255)
+            {
+                pixels[i] = (byte)Math.Min(255,
+                    (pixels[i] * 255 + a / 2) / a);
+                pixels[i + 1] = (byte)Math.Min(255,
+                    (pixels[i + 1] * 255 + a / 2) / a);
+                pixels[i + 2] = (byte)Math.Min(255,
+                    (pixels[i + 2] * 255 + a / 2) / a);
+            }
+        }
         int andRow = ((size + 31) / 32) * 4;
         using var ms = new MemoryStream();
         using var writer = new BinaryWriter(ms);

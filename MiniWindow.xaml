@@ -2,8 +2,8 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="Music Player Native" Icon="app.ico" Width="440" Height="104"
-        MinWidth="380" MinHeight="104"
+        Title="Music Player Native" Icon="app.ico" Width="440" Height="112"
+        MinWidth="380" MinHeight="112"
         WindowStyle="None" ResizeMode="CanResize"
         Background="{DynamicResource BaseBrush}"
         FontFamily="Segoe UI Variable Text, Microsoft JhengHei UI, Segoe UI"
@@ -29,7 +29,7 @@
                 IsHitTestVisible="False"/>
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="104"/>
+                <RowDefinition Height="112"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
             <!-- 橫條本體：封面、歌名歌手、進度時間、工具 -->
@@ -67,9 +67,11 @@
                                    Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
                     </Grid>
                 </StackPanel>
-                <!-- 右欄工具總高要入 84px（104 橫條減上下 margin 10）：
-                     24 頂行 + 2 + 34 播放行 + 20 音量 = 80，唔好加返高，
-                     之前 96px 上下各裁 6px，頂行圖示俾裁走 -->
+                <!-- 右欄工具總高 80px（24 頂行 + 2 + 34 播放行
+                     + 20 音量）入 112 橫條減上下 margin 10 = 92px，
+                     上下各留 6px，頂行圖示同底音量條都唔貼邊
+                     俾圓角／resize 邊食走。之前 104 橫條得 84px，
+                     96px 工具上下各裁 6px，收細到 80px 底都仲貼。 -->
                 <StackPanel Grid.Column="2" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <!-- 歌詞掣同主窗底欄同一個咪高峰圖示；
@@ -96,7 +98,7 @@
                         <Button Width="32" Height="32" Click="MiniNext_Click"><Path Data="M18 5v14M6 5l9 7-9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="18" Height="18" Stretch="Uniform"/></Button>
                     </StackPanel>
                     <Slider x:Name="MiniVolume" Style="{StaticResource FlatSliderMuted}" Minimum="0" Maximum="100"
-                            Width="124" Margin="0" HorizontalAlignment="Right" IsMoveToPointEnabled="True"
+                            Width="124" Height="20" Margin="0" HorizontalAlignment="Right" IsMoveToPointEnabled="True"
                             ValueChanged="MiniVolume_ValueChanged"/>
                 </StackPanel>
             </Grid>

@@ -13,7 +13,7 @@ public partial class MiniWindow : Window
     // 歌詞區唔加底時間膠囊、唔寫格式字（用戶揀上面橫條版）。
     // 歌詞開住嗰陣唔鎖垂直：用戶拉高個窗，歌詞區跟住伸展，
     // 拉到嘅高度記低，下次展開同重開程式都用返嗰個高度。
-    private const double StripHeight = 104;
+    private const double StripHeight = 112;
     private const double DefaultLyricsHeight = 184;
     private const double MinLyricsHeight = 120;
     private const double MaxLyricsHeight = 760;
@@ -29,6 +29,8 @@ public partial class MiniWindow : Window
     private bool _lyricsAnimating;
     private System.Windows.Threading.DispatcherTimer?
         _lyricsResizeTimer;
+    private System.Windows.Threading.DispatcherTimer?
+        _positionSaveTimer;
     private int _lyricsAnimGen;
     private EventHandler? _lyricsAnimHandler;
     private ImageSource? _bgCoverSource;
@@ -51,6 +53,10 @@ public partial class MiniWindow : Window
         SizeChanged += OnMiniSizeChanged;
         ApplyUiScale();
         UpdateHeightBounds();
+        // 記位置：重開程式再開迷你窗返返上次拖去嗰度。
+        // 還原完先掛 LocationChanged，免還原嗰下自己觸發存檔。
+        RestorePosition();
+        LocationChanged += OnMiniLocationChanged;
         AllowDrop = true;
         PreviewDragOver += (_, e) =>
         {
@@ -79,10 +85,76 @@ public partial class MiniWindow : Window
         };
         Closing += (_, e) =>
         {
+            SavePosition(); // 拖完即刻閂都唔好唔見位置
+            // 程式退出緊（主窗關閉／系統匣結束／更新重開／
+            // 登出）就真關，唔好取消還原主窗擋住 Shutdown，
+            // 唔係程序死唔去鎖死喺迷你狀態。
+            if (_main.IsAppExiting) return;
             // 迷你視窗 X 只還原主視窗，唔結束程式（跟舊版）
             e.Cancel = true;
             _main.RestoreFromMini();
         };
+        Closed += (_, _) => _main.OnMiniClosed(this);
+    }
+
+    // ---------- 記位置 ----------
+    // 存 miniLeft/miniTop 落 settings.ini（跟歌詞高度同一
+    // 套），拖窗停低 400ms 先寫，唔逐格觸發設定 watcher；
+    // 還原主窗／閂窗／退出前主窗會叫 SavePosition 即刻存，
+    // 拖完即刻走都唔唔見。還原嗰陣夾返入虛擬螢幕範圍：
+    // 上次嗰個螢幕拔走咗都唔好開喺螢幕外搵唔返，但俾用戶
+    // 貼邊停半出界（左右至少留 80px、頂至少留 40px 俾
+    // 拖返入嚟），唔夾到成個窗入晒畫面咁霸道。
+    private void RestorePosition()
+    {
+        if (AppSettings.Get("miniLeft") == null
+            || AppSettings.Get("miniTop") == null)
+            return; // 未存過：用系統預設位置
+        double left = AppSettings.GetDouble("miniLeft", double.NaN);
+        double top = AppSettings.GetDouble("miniTop", double.NaN);
+        if (!double.IsNaN(left)) Left = left;
+        if (!double.IsNaN(top)) Top = top;
+        ClampToScreen();
+    }
+
+    public void ClampToScreen()
+    {
+        if (double.IsNaN(Left) || double.IsNaN(Top)) return;
+        double vsL = SystemParameters.VirtualScreenLeft;
+        double vsT = SystemParameters.VirtualScreenTop;
+        double vsW = SystemParameters.VirtualScreenWidth;
+        double vsH = SystemParameters.VirtualScreenHeight;
+        double w = Width > 0 ? Width : 440;
+        Left = Math.Clamp(Left, vsL - w + 80, vsL + vsW - 80);
+        Top = Math.Clamp(Top, vsT, vsT + vsH - 40);
+    }
+
+    private void OnMiniLocationChanged(object? sender, EventArgs e)
+    {
+        if (!IsVisible) return;
+        _positionSaveTimer ??=
+            new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(400),
+            };
+        _positionSaveTimer.Stop();
+        _positionSaveTimer.Tick -= OnPositionSaveSettled;
+        _positionSaveTimer.Tick += OnPositionSaveSettled;
+        _positionSaveTimer.Start();
+    }
+
+    private void OnPositionSaveSettled(object? sender, EventArgs e)
+    {
+        _positionSaveTimer?.Stop();
+        SavePosition();
+    }
+
+    public void SavePosition()
+    {
+        _positionSaveTimer?.Stop();
+        if (double.IsNaN(Left) || double.IsNaN(Top)) return;
+        AppSettings.SetDouble("miniLeft", Math.Round(Left));
+        AppSettings.SetDouble("miniTop", Math.Round(Top));
     }
 
     private static bool IsInteractive(DependencyObject? obj)
@@ -156,7 +228,7 @@ public partial class MiniWindow : Window
     // 迷你播放器跟主窗 uiScale 一齊縮（決定跟，唔好主窗放大
     // 迷你窗仲係細字）：內容 LayoutTransform，視窗大細/上下限
     // 同比例；用戶拉闊過嘅闊度按比例保留，唔重置返 440。
-    // 高度：收起係橫條 104，展開係橫條加用戶拉到嘅歌詞
+    // 高度：收起係橫條 112，展開係橫條加用戶拉到嘅歌詞
     // 高度（未縮座標記低，縮放按比例換算，唔重置用戶高度）。
     private void ApplyUiScale()
     {
