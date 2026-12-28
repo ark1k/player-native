@@ -35,27 +35,27 @@ jobs:
       - name: Pack installer
         shell: pwsh
         run: |
-          $version = "0.1.42-beta1"
+          $version = "0.1.43-beta1"
           vpk pack --packId MusicPlayerNative --packVersion $version `
             --packDir publish --mainExe MusicPlayerNative.exe `
             --packTitle "Music Player Native" --icon app.ico --outputDir releases
           $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe not produced" }
-          Copy-Item $setup.FullName "Music-Player-Native-beta1.42-Setup.exe"
+          Copy-Item $setup.FullName "Music-Player-Native-beta1.43-Setup.exe"
           Get-ChildItem releases
 
       - name: Create prerelease
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Music Player Native 原生試用版 beta1.42
+          name: Music Player Native 原生試用版 beta1.43
           prerelease: true
           body: |
-            WPF 原生試用版（beta1.42），與現有版分開安裝、互不覆蓋。
+            WPF 原生試用版（beta1.43），與現有版分開安裝、互不覆蓋。
             讀取現有音樂庫（%APPDATA%\Music Player\library.db，只讀），不用重新加歌。
             包含：歌曲清單（虛擬化、封面縮圖）、搜尋（歌名/歌手/專輯）、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界、五套主題配色、自動更新、本地歌詞（中央/同名/內嵌，同步高亮）、播放清單、讚好、隨機/循環、接下來播放、設定（EQ/無縫/淡入淡出/正常化/輸出裝置）。
-            beta1.42：歌詞延遲高亮累積修正；Discord 封面暫停再播加速；專輯收起左右欄延遲修正，清單右欄收起更順滑，全面取消虛線焦點框；全螢幕歌詞新增取消同步按鈕；歌詞載入完成直接置中目前行；歌名表情符號與 feat. 歌手匹配更穩陣，並預載下一首加快切歌。
+            beta1.43：歌詞搜尋修正，同一批候選同時保留最佳同步與最佳純文字歌詞，歌名計埋表情符號與 feat.、歌手或專輯證據足夠時可選用另一版本嘅動態歌詞，親手重新搜尋會強制上網尋找同步版；專輯分組右鍵選單與清單同步選取，右鍵專輯標題或封面會高亮成張專輯，封面選單唔再用舊目標或加錯專輯，空白位右鍵唔再誤操作播緊嘅歌。
             視覺效果為自寫 preset，不使用第三方 preset 檔或原始碼。
           files: |
-            Music-Player-Native-beta1.42-Setup.exe
+            Music-Player-Native-beta1.43-Setup.exe
             releases/*

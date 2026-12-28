@@ -938,7 +938,12 @@ public partial class MainWindow
     private string? _currentLyricsRawPath;
     private int _lyricsLoadGen; // 清除歌詞後令未返嘅載入失效
 
-    private async System.Threading.Tasks.Task LoadLyricsAsync(Track track)
+    // forceOnlineSearch：用戶親手重新搜尋。本地得純文字（內嵌/
+    // 同名檔/DB）嗰陣平時唔上網，撳重新搜尋都係即刻返本地純文字，
+    // 永遠搵唔到動態版；強制搜尋就照上網，搵到同步先換，
+    // 搵唔到/得純文字就保留本地，唔降級。編輯版優先，唔覆蓋。
+    private async System.Threading.Tasks.Task LoadLyricsAsync(
+        Track track, bool forceOnlineSearch = false)
     {
         // 面板收起唔載歌詞（讀檔+解析+逐行入集合都係切歌成本），
         // 開面板嗰陣先載目前嗰首。迷你窗歌詞區開住都算要載，
@@ -977,7 +982,12 @@ public partial class MainWindow
                 () => ReadLyricsText(track));
         if (_current != track || loadGen != _lyricsLoadGen) return; // 已切歌
         string? text = localText;
-        if (string.IsNullOrWhiteSpace(text)
+        bool localPlainOnly = !string.IsNullOrWhiteSpace(text)
+            && !HasSyncedTimestamps(text);
+        bool hasEdited = forceOnlineSearch
+            && LyricsExtra.TryReadEditedLyrics(track) != null;
+        if ((string.IsNullOrWhiteSpace(text)
+                || (forceOnlineSearch && localPlainOnly && !hasEdited))
             && AppSettings.Get("onlineLyrics") != "0")
         {
             // 本地冇先上網：來源次序同嚴格配對跟舊版（OnlineLyrics），
@@ -992,7 +1002,11 @@ public partial class MainWindow
                 var (online, source, _) =
                     await OnlineLyrics.SearchWithDiagnosticsAsync(track);
                 if (_current != track || loadGen != _lyricsLoadGen) return;
-                if (!string.IsNullOrWhiteSpace(online))
+                // 本地已有純文字嗰陣，線上搵到同步先換；線上都係
+                // 純文字就保留本地嗰份，唔寫快取遮住佢。
+                if (!string.IsNullOrWhiteSpace(online)
+                    && (string.IsNullOrWhiteSpace(text)
+                        || HasSyncedTimestamps(online)))
                 {
                     text = online;
                     // 線上歌詞快取開關（預設開）：熄咗唔寫中央資料夾，
@@ -1073,6 +1087,11 @@ public partial class MainWindow
         }
         return null;
     }
+
+    // 有冇同步時間戳（≥2 個先算動態歌詞，單戳唔算）。
+    private static bool HasSyncedTimestamps(string? text)
+        => !string.IsNullOrEmpty(text)
+           && Regex.Matches(text, @"\[\d+:\d+(?:[.:]\d+)?\]").Count >= 2;
 
     private static string StripSongPathMarker(string text)
         => Regex.Replace(text,

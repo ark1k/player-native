@@ -65,12 +65,14 @@ public partial class MainWindow
         AlbumBlock? block = null;
         if (sender is MenuItem item)
         {
-            block = item.DataContext as AlbumBlock;
-            if (block == null
-                && item.Parent is ContextMenu menu
+            // PlacementTarget（封面掣）優先：專輯區塊回收重用
+            // 之後 MenuItem.DataContext 可能仲係上一張專輯，
+            // 掣嘅 Tag/DataContext 先係而家右鍵嗰張。
+            if (item.Parent is ContextMenu menu
                 && menu.PlacementTarget is FrameworkElement target)
-                block = target.DataContext as AlbumBlock
-                    ?? (target as Button)?.Tag as AlbumBlock;
+                block = (target as Button)?.Tag as AlbumBlock
+                    ?? target.DataContext as AlbumBlock;
+            block ??= item.DataContext as AlbumBlock;
         }
         if (block != null) _ = DownloadEmbeddedCoverAsync(block);
     }

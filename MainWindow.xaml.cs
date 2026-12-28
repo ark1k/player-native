@@ -1557,12 +1557,17 @@ endlessNewRound = false;
             _contextAlbumTracks = null;
             _contextTrack = t;
             // 右鍵嗰行唔喺選取入面就選佢（跟正常軟件行為）；
-            // 已多選就保留多選，選單對成批操作。
-            if (sender == TrackList
-                && !TrackList.SelectedItems.Contains(t))
+            // 已多選就保留多選，選單對成批操作。清單同專輯
+            // 分組共用同一選取集合，兩邊都要同步：之前淨係
+            // 清單 sender 先選，專輯嗰邊右鍵未選中嘅歌，選單
+            // 目標係嗰首、畫面高亮仲係舊選取，睇落好似選單
+            // 會對舊嗰批操作（同一個位嘅 bug 喺專輯嗰邊）。
+            if (!TrackList.SelectedItems.Contains(t))
             {
                 TrackList.SelectedItems.Clear();
                 TrackList.SelectedItem = t;
+                SetSelectionAnchor(t);
+                SyncMultiSelectedVisual();
             }
             StatusText.Text = $"{t.Title}：{t.CoverDiag}";
             ClearCoverNegative(t); // 右鍵即重試，唔受負快取擋
@@ -1575,8 +1580,45 @@ endlessNewRound = false;
             // 上次右鍵嗰首（stale _contextTrack 會加錯歌）。
             _contextAlbumTracks = new List<Track>(block.Tracks);
             _contextTrack = block.Tracks.FirstOrDefault();
+            // 選取跟返選單目標：成張專輯高亮（同左鍵撳標題
+            // 全選一樣），唔好選單對成張專輯操作、畫面仲
+            // 高亮住之前選嗰批歌。已經啱啱選晒呢張就唔重選，
+            // 免無謂 SelectionChanged 同錨點俾洗走。
+            bool exactlyAlbum = block.Tracks.Count > 0
+                && TrackList.SelectedItems.Count == block.Tracks.Count
+                && block.Tracks.All(
+                    t => TrackList.SelectedItems.Contains(t));
+            if (!exactlyAlbum)
+            {
+                TrackList.SelectedItems.Clear();
+                foreach (var t in block.Tracks)
+                    TrackList.SelectedItems.Add(t);
+                SetSelectionAnchor(block.Tracks.FirstOrDefault(),
+                    block.Tracks.LastOrDefault());
+                SyncMultiSelectedVisual();
+            }
+            StatusText.Text =
+                $"已選取專輯「{block.Album}」共 {block.Tracks.Count} 首歌曲";
+        }
+        else
+        {
+            // 右鍵空白位（唔係歌行、唔係專輯區塊）：清走上次
+            // 選單目標，唔好喺空白位開選單都對住 stale 嗰首/
+            // 嗰張專輯操作。選取本身保留，ContextTracks 會
+            // 用返目前選取（冇選取就唔操作）。
+            _contextAlbumTracks = null;
+            _contextTrack = null;
         }
     }
+
+    // 專輯封面右鍵選單（模板入面嗰個兩項選單）閂咗就清走
+    // 成批目標：佢唔經 BuildTrackContextMenu，之前冇 Closed
+    // 清理，右鍵封面之後再右鍵空白位，選單仲會用返嗰張
+    // 專輯做目標（stale）。標題/歌行嗰個選單本身有 Closed
+    // 清理，封面呢個要補返同一手。
+    private void AlbumCoverContextMenu_Closed(
+        object sender, RoutedEventArgs e)
+        => _contextAlbumTracks = null;
 
     // ---------- 播放序列（接下來播放） ----------
     // 顯示真實播放次序：隨機用洗牌佇列，否則目前清單次序；

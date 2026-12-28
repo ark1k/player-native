@@ -237,7 +237,8 @@ public static class OnlineLyrics
         bool durationGate, string queryTitle)
     {
         var best = PickBestLyricResult(ctx, results, durationGate,
-            queryTitle, out bool ambiguous);
+            queryTitle, out bool ambiguous,
+            out var bestSynced, out var bestPlain);
         if (ambiguous) ctx.AmbiguousTitle = true;
         if (best == null)
         {
@@ -251,19 +252,55 @@ public static class OnlineLyrics
                 (best.SyncedLyrics.Length > 0 ? " 同步" : " 純文字") +
                 (best.FullRomaji ? " 完整拼音" : "") + (best.PoorMatch ? " 配對欠佳" : ""));
 
+        // 同一步嘅第二名都要入後備池：之前淨係處置最佳嗰個，純文字
+        // 正確版（歌手/專輯全啱）分數贏咗，同一批入面嘅同步版
+        // （另一版本、歌名計埋 emoji/feat. 都差唔多）就俾掉走，
+        // 之後每一步都係純文字贏，行晒條鏈都冇同步後備可用，
+        // 明明搵到動態都出純文字。而家最佳同步/最佳純文字分開延後，
+        // 最後由後備次序同證據門檻決定用邊個。
+        bool CanBeatPlain(LrclibResult s)
+            => s.ArtistState == "match"
+               // feat./專輯證據 + 核心名差唔多（計埋 emoji/feat. 後綴
+               // 包含關係係 85%）+ 時長接近：同曲跨版本，贏純文字。
+               || (s.DurationDiff is <= 5 && s.TitleRatio >= 0.85
+                   && (s.FeatEvidence || s.AlbumState is "match" or "partial"))
+               || (s.ArtistState == "partial" && s.TitleRatio >= 0.999
+                   && s.DurationDiff is <= 5)
+               || (s.ArtistState == "unknown" && s.TitleRatio >= 0.999
+                   && s.DurationDiff is <= 2);
+        void DeferSyncedCandidate(LrclibResult? s)
+        {
+            if (s == null || s.SyncedLyrics.Length == 0) return;
+            ctx.DeferSynced(s.SyncedLyrics, "LRCLIB 在線歌詞",
+                s.DurationDiff, s.Score, CanBeatPlain(s));
+        }
+        void DeferPlainCandidate(LrclibResult? p)
+        {
+            if (p == null || p.PlainLyrics.Length == 0) return;
+            ctx.DeferPlain(p.PlainLyrics, "LRCLIB 在線歌詞", p.Score);
+        }
+        void LogRunnerUp()
+        {
+            if (bestSynced != null && bestSynced != best)
+                ctx.Log($"  → 同步第二名「{bestSynced.TrackName}」/「{bestSynced.ArtistName}」" +
+                        $"分數 {bestSynced.Score.ToString("0", CultureInfo.InvariantCulture)} 一併延後做後備");
+        }
+
         // 歌手明確唔啱但未到歧義拒絕程度（例如翻唱搵原版）：先延後行晒條鏈，
         // 搵到歌手對得上嘅先用，冇先用返呢個後備。
         if (best.PoorMatch && !best.FullRomaji)
         {
-            // 歌手唔啱嘅同步後備證據門檻：核心名 100% + 時長差 ≤5 秒
-            // +（歌名 feat. 對得上或專輯對得上）先贏純文字正確版；
-            // 同曲跨版本（feat. 喺名入面）照用到，同名唔同歌唔入錯。
-            bool canBeatPlain = best.ArtistState != "mismatch"
-                || (best.TitleRatio >= 0.999
-                    && best.DurationDiff is <= 5
-                    && (best.FeatEvidence || best.AlbumState is "match" or "partial"));
-            if (best.SyncedLyrics.Length > 0) ctx.DeferSynced(best.SyncedLyrics, "LRCLIB 在線歌詞", best.DurationDiff, best.Score, canBeatPlain);
-            else ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞", best.Score);
+            if (best.SyncedLyrics.Length > 0)
+            {
+                DeferSyncedCandidate(best);
+                DeferPlainCandidate(bestPlain);
+            }
+            else
+            {
+                DeferPlainCandidate(best);
+                DeferSyncedCandidate(bestSynced);
+                LogRunnerUp();
+            }
             ctx.Log("  → 配對欠佳，延後作為後備，繼續尋找");
             return false;
         }
@@ -272,6 +309,9 @@ public static class OnlineLyrics
             if (best.FullRomaji)
             {
                 ctx.DeferRomaji(best.SyncedLyrics, "LRCLIB 在線歌詞", best.Score);
+                DeferSyncedCandidate(bestSynced);
+                DeferPlainCandidate(bestPlain);
+                LogRunnerUp();
                 ctx.Log("  → 完整拼音版，延後作為最後後備，繼續尋找原文版");
                 return false;
             }
@@ -279,15 +319,18 @@ public static class OnlineLyrics
                 || (best.Coverage is double cov && cov < 0.7);
             if (badVersion)
             {
-                ctx.DeferSynced(best.SyncedLyrics, "LRCLIB 在線歌詞", best.DurationDiff, best.Score);
-                if (best.PlainLyrics.Length > 0) ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞", best.Score);
+                DeferSyncedCandidate(best);
+                DeferPlainCandidate(bestPlain ?? best);
                 ctx.Log("  → 同步版版本可疑（時長差>18s 或覆蓋<70%），延後作為後備，繼續尋找");
                 return false;
             }
             return ctx.Accept(best.SyncedLyrics, "LRCLIB 在線歌詞");
         }
-        // 純文字唔即停：延後，行晒條鏈搵同步版。
-        ctx.DeferPlain(best.PlainLyrics, "LRCLIB 在線歌詞", best.Score);
+        // 純文字唔即停：延後，行晒條鏈搵同步版；同批同步第二名
+        // 一併延後，唔好俾純文字正確版遮住佢。
+        DeferPlainCandidate(best);
+        DeferSyncedCandidate(bestSynced);
+        LogRunnerUp();
         ctx.Log("  → 純文字，延後作為後備，繼續尋找同步版");
         return false;
     }
@@ -536,7 +579,8 @@ public static class OnlineLyrics
 
     private static LrclibResult? PickBestLyricResult(
         SearchContext ctx, List<LrclibResult> results, bool durationGate,
-        string queryTitle, out bool ambiguousTitle)
+        string queryTitle, out bool ambiguousTitle,
+        out LrclibResult? bestSynced, out LrclibResult? bestPlain)
     {
         string title = ctx.Title, artist = ctx.Artist;
         double duration = ctx.Duration;
@@ -569,7 +613,11 @@ public static class OnlineLyrics
         ambiguousTitle = distinctArtists.Count >= 3 && !hasArtistMatch;
 
         LrclibResult? best = null;
+        bestSynced = null;
+        bestPlain = null;
         double bestScore = double.NegativeInfinity;
+        double bestSyncedScore = double.NegativeInfinity;
+        double bestPlainScore = double.NegativeInfinity;
         foreach (var x in results)
         {
             if (x.Instrumental || (x.SyncedLyrics.Length == 0 && x.PlainLyrics.Length == 0)) continue;
@@ -651,19 +699,35 @@ public static class OnlineLyrics
                     else score -= 35;
                 }
             }
+            // 評分結果寫返落每個候選，第二名入後備池嗰陣先有
+            // 證據欄位（歌手狀態/feat./時長差）可用。
+            x.DurationDiff = dd;
+            x.Coverage = coverage;
+            x.Score = score;
+            x.FullRomaji = fullRomaji;
+            x.PoorMatch = poorMatch;
+            x.ArtistState = artistState;
+            x.TitleRatio = titleRatio;
+            x.FeatEvidence = featEvidence;
+            x.AlbumState = albumState;
             if (score > bestScore)
             {
                 bestScore = score;
                 best = x;
-                x.DurationDiff = dd;
-                x.Coverage = coverage;
-                x.Score = score;
-                x.FullRomaji = fullRomaji;
-                x.PoorMatch = poorMatch;
-                x.ArtistState = artistState;
-                x.TitleRatio = titleRatio;
-                x.FeatEvidence = featEvidence;
-                x.AlbumState = albumState;
+            }
+            // 最佳同步（完整拼音版唔入，嗰個有自己嘅最後後備池）
+            // 同最佳純文字分開記，ApplyBest 一併延後，唔俾最佳
+            // 嗰個遮住另一種。
+            if (x.SyncedLyrics.Length > 0 && !fullRomaji
+                && score > bestSyncedScore)
+            {
+                bestSyncedScore = score;
+                bestSynced = x;
+            }
+            if (x.PlainLyrics.Length > 0 && score > bestPlainScore)
+            {
+                bestPlainScore = score;
+                bestPlain = x;
             }
         }
         return best;

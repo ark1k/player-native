@@ -182,7 +182,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.42" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.43" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -533,7 +533,7 @@
                                         <Button x:Name="AlbumCoverPlayButton" Opacity="0" Cursor="Hand"
                                                 Tag="{Binding}" Click="PlayAlbumButton_Click">
                                             <Button.ContextMenu>
-                                                <ContextMenu>
+                                                <ContextMenu Closed="AlbumCoverContextMenu_Closed">
                                                     <MenuItem Header="加入播放清單…" Click="AlbumCoverAddToPlaylist_Click"/>
                                                     <MenuItem Header="下載內嵌封面原圖…" Click="AlbumCoverDownload_Click"/>
                                                 </ContextMenu>

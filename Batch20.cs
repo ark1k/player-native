@@ -71,8 +71,10 @@ public partial class MainWindow
             return selected;
         if (_contextTrack != null) return new List<Track> { _contextTrack };
         if (selected.Count > 0) return selected;
-        return _current != null
-            ? new List<Track> { _current } : new List<Track>();
+        // 冇右鍵目標又冇選取（空白位右鍵）就唔操作，唔好
+        // 跌落播緊嗰首——用戶喺空白位開選單撳移除，唔應該
+        // 移除到播緊嗰首。
+        return new List<Track>();
     }
 
     private ContextMenu BuildTrackContextMenu()

@@ -542,12 +542,25 @@ public partial class MainWindow
         e.Handled = true;
     }
 
-    // 專輯封面右鍵：成張專輯加入播放清單。
+    // 專輯封面右鍵：成張專輯加入播放清單。目標攞法同隔籬
+    // 「下載內嵌封面原圖」一致：先靠 PlacementTarget（封面
+    // 掣本身，Tag/DataContext 都係而家嗰張專輯），唔好淨靠
+    // MenuItem.DataContext——ContextMenu 唔喺視覺樹，
+    // DataContext 未必繼承到，專輯區塊回收重用之後仲可能
+    // 係上一張專輯，撳落靜默冇反應或者加錯成張專輯。
     private void AlbumCoverAddToPlaylist_Click(
         object sender, RoutedEventArgs e)
     {
-        if (sender is MenuItem mi
-            && mi.DataContext is AlbumBlock block)
+        AlbumBlock? block = null;
+        if (sender is MenuItem mi)
+        {
+            if (mi.Parent is ContextMenu menu
+                && menu.PlacementTarget is FrameworkElement target)
+                block = (target as Button)?.Tag as AlbumBlock
+                    ?? target.DataContext as AlbumBlock;
+            block ??= mi.DataContext as AlbumBlock;
+        }
+        if (block != null)
             OpenAddToPlaylistPicker(new List<Track>(block.Tracks));
     }
 

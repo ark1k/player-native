@@ -309,7 +309,7 @@ public partial class MainWindow
         StatusText.Text = hasEdited
             ? "已清線上快取；目前顯示編輯版歌詞（優先）"
             : "重新搜尋歌詞中…";
-        _ = LoadLyricsAsync(track);
+        _ = LoadLyricsAsync(track, forceOnlineSearch: true);
     }
 
     // 歌詞字體大小設定消費端：右面板跟設定，全螢幕按比例放大。
