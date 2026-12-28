@@ -30,6 +30,7 @@
         <SolidColorBrush x:Key="HoverBrush" Color="#1F1F22"/>
         <SolidColorBrush x:Key="SelectedBrush" Color="#26262A"/>
         <SolidColorBrush x:Key="PlayingRowBrush" Color="#1E1B19"/>
+        <SolidColorBrush x:Key="PlayerPlayingRowBrush" Color="#2A1D18"/>
         <SolidColorBrush x:Key="InputBrush" Color="#1D1D20"/>
         <SolidColorBrush x:Key="TrackBrush" Color="#2E2E33"/>
         <!-- 所有封面圓角跟右欄：ui_V1 少少圓 6px；XP 切換時

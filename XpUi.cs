@@ -28,6 +28,12 @@ public partial class MainWindow
     private readonly Dictionary<string, Color?> _coverAccentCache = new();
     private readonly HashSet<string> _coverAccentInFlight = new();
     private int _playerAccentGen;
+    // 配色跟隨封面主色（設定開關，預設關）：開咗主畫面配色
+    // 橙色部分（AccentBrush/AccentTextBrush/OnAccentBrush/
+    // PlayingRowBrush，連播緊歌名同背景光暈）跟目前封面色，
+    // 熄返還原配色/自訂主色。淨 ui_V1，XP 配色固定銀藍唔郁。
+    private bool _paletteAccentApplied;
+    private Color? _paletteAccentColor;
 
     // 主色快取鍵：歌曲路徑+封面物件身份+深淺背景。舊版淨用
     // 路徑：換釘選封面/切主題深淺都用返舊色，仲無上限增長。
@@ -716,6 +722,28 @@ public partial class MainWindow
         return cb;
     }
 
+    private bool PaletteAccentEnabled => _uiVersion != 2
+        && AppSettings.Get("paletteFromCover") == "1";
+
+    private CheckBox PaletteAccentSettingCheck()
+    {
+        var cb = new CheckBox
+        {
+            Content = "配色跟隨封面主色（主畫面，ui_V1）",
+            FontSize = 14,
+            Margin = new Thickness(0, 12, 0, 0),
+            Foreground = (Brush)FindResource("TextBrush"),
+            IsChecked = PaletteAccentEnabled,
+        };
+        cb.Click += (_, _) =>
+        {
+            AppSettings.Set("paletteFromCover",
+                cb.IsChecked == true ? "1" : "0");
+            RefreshPlayerAccent();
+        };
+        return cb;
+    }
+
     private Color BasePlayerAccent()
     {
         if (_uiVersion == 2) return C("#7CBE46"); // WMP 綠色進度
@@ -724,13 +752,18 @@ public partial class MainWindow
         return Appearance.ParseColor(_theme.Accent, C("#C85A32"));
     }
 
-    // 只改 Player* 資源（底欄進度/播放掣/全螢幕亮起歌詞），
-    // 主畫面 AccentBrush 唔郁。唔喺全螢幕或設定關就用返基本色。
+    // Player* 資源（底欄進度/播放掣/全螢幕亮起歌詞/分頁/
+    // 接下來播放目前行歌名/隨機循環 active 色）全螢幕跟封面
+    // （播放頁開關）或者配色開關開住嗰陣跟封面；主畫面配色
+    // Accent* 資源淨係配色開關開住先跟，熄咗還原配色/自訂
+    // 主色，唔留上一首封面色。冇封面/提取唔到用返基本色。
     private void RefreshPlayerAccent()
     {
         int gen = ++_playerAccentGen;
         Color baseAccent = BasePlayerAccent();
-        bool follow = _fullscreen && CoverAccentEnabled && _current != null;
+        bool follow = _current != null
+            && ((_fullscreen && CoverAccentEnabled)
+                || PaletteAccentEnabled);
         BitmapSource? cover = follow
             ? (FsCoverImage.Source as BitmapSource
                ?? PanelCoverImage.Source as BitmapSource
@@ -739,6 +772,7 @@ public partial class MainWindow
         if (!follow || cover == null)
         {
             ApplyPlayerAccent(baseAccent);
+            ApplyPaletteAccent(null);
             return;
         }
         bool dark = _uiVersion == 2 || Appearance.IsDarkTheme(_theme);
@@ -747,20 +781,77 @@ public partial class MainWindow
         if (TryGetAccent(key, out Color? cached))
         {
             ApplyPlayerAccent(cached ?? baseAccent);
+            ApplyPaletteAccent(cached);
             return;
         }
-        if (!BeginAccentCompute(key)) return; // 已有人計緊
+        if (!BeginAccentCompute(key))
+        {
+            // 同一封面已有人計緊：還原世代俾嗰次回調套用，
+            // 唔好今次加咗世代令回調作廢、顏色永遠唔更新。
+            _playerAccentGen--;
+            return;
+        }
         _ = System.Threading.Tasks.Task.Run(() =>
         {
             Color? accent = Appearance.ExtractAccentColor(cover, dark);
             Dispatcher.BeginInvoke(() =>
             {
                 StoreAccent(key, accent);
-                if (gen == _playerAccentGen && _fullscreen
-                    && CoverAccentEnabled && _current?.Path == trackPath)
-                    ApplyPlayerAccent(accent ?? baseAccent);
+                if (gen == _playerAccentGen
+                    && _current?.Path == trackPath
+                    && ((_fullscreen && CoverAccentEnabled)
+                        || PaletteAccentEnabled))
+                {
+                    ApplyPlayerAccent(accent ?? BasePlayerAccent());
+                    ApplyPaletteAccent(accent);
+                }
             });
         });
+    }
+
+    // 配色開關開住＋有封面色：主畫面 Accent* 跟封面色（播緊
+    // 歌名 AccentTextBrush 一齊跟）。關咗/冇封面色：還原返
+    // 自訂主色，冇自訂就還原配色原值（唔用計出嚟嘅近似色）。
+    private void ApplyPaletteAccent(Color? coverAccent)
+    {
+        if (_uiVersion == 2)
+        {
+            _paletteAccentApplied = false;
+            _paletteAccentColor = null;
+            return;
+        }
+        if (PaletteAccentEnabled && coverAccent != null)
+        {
+            Appearance.ApplyAccent(coverAccent.Value, _theme);
+            _paletteAccentApplied = true;
+            if (_paletteAccentColor != coverAccent)
+            {
+                _paletteAccentColor = coverAccent;
+                PaintOverhaulBackground(); // 背景光暈一齊跟
+            }
+            return;
+        }
+        if (!_paletteAccentApplied) return; // 未套過，配色本身啱
+        _paletteAccentApplied = false;
+        string? custom = AppSettings.Get("accentColor");
+        if (Appearance.TryParseColor(custom, out Color c))
+            Appearance.ApplyAccent(c, _theme);
+        else
+        {
+            var res = Application.Current.Resources;
+            void Set(string key, string hex)
+                => res[key] = new SolidColorBrush(
+                    (Color)ColorConverter.ConvertFromString(hex));
+            Set("AccentBrush", _theme.Accent);
+            Set("AccentTextBrush", _theme.AccentText);
+            Set("OnAccentBrush", _theme.OnAccent);
+            Set("PlayingRowBrush", _theme.Hover);
+        }
+        if (_paletteAccentColor != null)
+        {
+            _paletteAccentColor = null;
+            PaintOverhaulBackground();
+        }
     }
 
     private void ApplyPlayerAccent(Color accent)
@@ -780,6 +871,10 @@ public partial class MainWindow
         res["PlayerOnAccentBrush"] = B(Appearance.ToHex(
             Appearance.ContrastTextColor(accent)));
         res["PlayerAccentColor"] = accent;
+        // 全螢幕接下來播放目前行底色都跟封面主題色溝出嚟，
+        // 唔再用主畫面主題嘅 PlayingRowBrush。
+        res["PlayerPlayingRowBrush"] = B(Appearance.ToHex(
+            Appearance.Mix(bg, accent, 0.18)));
         // XP 播放掣平時銀色金屬，跟封面嗰陣先用封面色
         if (_uiVersion == 2 && !(_fullscreen && CoverAccentEnabled))
         {

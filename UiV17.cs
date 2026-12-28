@@ -1727,6 +1727,16 @@ public partial class MainWindow
         RefreshStaticCoverClips();
         void Mark(Button b, bool on)
         {
+            // 全螢幕分頁選中跟封面主題色（PlayerAccent，設定
+            // 關跟封面就係主題/自訂色）；XP 介面照舊銀藍選中底。
+            if (on && _uiVersion != 2)
+            {
+                b.SetResourceReference(Button.BackgroundProperty,
+                    "PlayerAccentBrush");
+                b.SetResourceReference(Button.ForegroundProperty,
+                    "PlayerOnAccentBrush");
+                return;
+            }
             if (on) b.SetResourceReference(Button.BackgroundProperty, "SelectedBrush");
             else b.Background = Brushes.Transparent;
             b.SetResourceReference(Button.ForegroundProperty,

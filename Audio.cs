@@ -131,7 +131,12 @@ public sealed class FadeGainSampleProvider : ISampleProvider
             if (gain >= 0.999f) return read;
             if (gain <= 0.0001f)
             {
-                Array.Clear(buffer, offset, read);
+                // 逐個 index 清零，唔好 Array.Clear(buffer)：caller
+                // buffer 可能係 NAudio WaveBuffer 將 byte[] 扮成
+                // float[]，Array.Clear 按 byte 計 index/length，
+                // 只清到四分一又清錯位，增益 0 都會漏聲。
+                for (int i = 0; i < read; i++)
+                    buffer[offset + i] = 0f;
                 return read;
             }
             for (int i = 0; i < read; i++) buffer[offset + i] *= gain;

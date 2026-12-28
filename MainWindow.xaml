@@ -182,7 +182,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.45" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.46" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -1124,7 +1124,7 @@
                                     <TextBlock x:Name="QPos" Visibility="Collapsed" Text="{Binding PosText}"/>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
                                         <TextBlock x:Name="QTitle" Text="{Binding Track.Title}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding Track.Artist}" FontSize="12" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding SubText}" FontSize="12" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                     <TextBlock Grid.Column="2" Text="{Binding Track.DurationText}" FontSize="12"
                                                Foreground="{DynamicResource FaintBrush}" VerticalAlignment="Center"/>
@@ -1417,7 +1417,8 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,40,0">
+                        <!-- 左欄同接下來播放頁同高 493：封面位置同 size 兩頁完全一致，唔會因歌詞工具高啲而封面高低唔同 -->
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Height="493" Margin="0,0,40,0">
                             <Border x:Name="FsLyricsCoverBorder" Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left"
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsLyricsCoverImage" Stretch="UniformToFill"
@@ -1533,7 +1534,7 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,40,0">
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Height="493" Margin="0,0,40,0">
                             <Border x:Name="FsQueueCoverBorder" Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left"
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsQueueCoverImage" Stretch="UniformToFill"
@@ -1576,25 +1577,41 @@
                             </ListBox.ItemContainerStyle>
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid Height="48">
+                                    <Border x:Name="QBd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="8" Padding="8,0">
+                                    <Grid Height="52">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="34"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="38"/>
+                                            <ColumnDefinition Width="46"/><ColumnDefinition Width="34"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="38"/>
                                         </Grid.ColumnDefinitions>
-                                        <Grid Grid.Column="0" VerticalAlignment="Center">
+                                        <!-- 照舊版接下來播放：每行顯示封面縮圖 -->
+                                        <Border Width="40" Height="40" CornerRadius="{DynamicResource CoverCornerRadius}" Background="{DynamicResource SelectedBrush}"
+                                                VerticalAlignment="Center" HorizontalAlignment="Left" ClipToBounds="True">
+                                            <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="18" Height="18" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image Source="{Binding Track.CoverThumb}" Stretch="UniformToFill"
+                                                   Loaded="QueueCover_Loaded" DataContextChanged="QueueCover_DataContextChanged"/></Grid>
+                                        </Border>
+                                        <Grid Grid.Column="1" VerticalAlignment="Center">
                                             <TextBlock x:Name="QPos" Text="{Binding PosText}" FontSize="13" Foreground="{DynamicResource FaintBrush}"/>
-                                            <local:PlayingBars x:Name="QMark" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,0,0" IsPlaying="{Binding Track.IsPlayingNow}"/>
+                                            <local:PlayingBars x:Name="QMark" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,0,0" IsPlaying="{Binding Track.IsPlayingNow}">
+                                                <!-- 全螢幕跟封面主題色：播緊條柱唔再固定主題橙 -->
+                                                <local:PlayingBars.Resources>
+                                                    <SolidColorBrush x:Key="AccentBrush" Color="{DynamicResource PlayerAccentColor}"/>
+                                                </local:PlayingBars.Resources>
+                                            </local:PlayingBars>
                                         </Grid>
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                                        <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0">
                                             <TextBlock x:Name="QTitle" Text="{Binding Track.Title}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock Text="{Binding Track.Artist}" FontSize="12.5" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding SubText}" FontSize="12.5" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                                         </StackPanel>
-                                        <TextBlock Grid.Column="2" Text="{Binding Track.DurationText}" FontSize="13"
+                                        <TextBlock Grid.Column="3" Text="{Binding Track.DurationText}" FontSize="13"
                                                    Foreground="{DynamicResource FaintBrush}" VerticalAlignment="Center"/>
-                                        <Button Grid.Column="3" Content="＋" Width="32" Height="32" FontSize="16" VerticalAlignment="Center" HorizontalAlignment="Center" Background="Transparent" BorderThickness="0" Cursor="Hand" Foreground="{DynamicResource MutedBrush}" Click="QueueAddToPlaylist_Click"/>
+                                        <Button Grid.Column="4" Content="＋" Width="32" Height="32" FontSize="16" VerticalAlignment="Center" HorizontalAlignment="Center" Background="Transparent" BorderThickness="0" Cursor="Hand" Foreground="{DynamicResource MutedBrush}" Click="QueueAddToPlaylist_Click"/>
                                     </Grid>
+                                    </Border>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding IsCurrent}" Value="True">
-                                            <Setter TargetName="QTitle" Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
+                                            <Setter TargetName="QBd" Property="Background" Value="{DynamicResource PlayerPlayingRowBrush}"/>
+                                            <Setter TargetName="QBd" Property="BorderBrush" Value="{DynamicResource PlayerAccentBrush}"/>
+                                            <Setter TargetName="QBd" Property="BorderThickness" Value="1"/>
+                                            <Setter TargetName="QTitle" Property="Foreground" Value="{DynamicResource PlayerAccentTextBrush}"/>
                                             <Setter TargetName="QPos" Property="Visibility" Value="Collapsed"/>
                                             <Setter TargetName="QMark" Property="Visibility" Value="Visible"/>
                                         </DataTrigger>

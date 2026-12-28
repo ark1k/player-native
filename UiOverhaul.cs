@@ -314,9 +314,15 @@ public partial class MainWindow
         if (_overhaulBgLayer == null) return;
         Color baseC = Appearance.ParseColor(_theme.Base, Colors.Black);
         Color sideC = Appearance.ParseColor(_theme.Side, Colors.Black);
-        Color accent = Appearance.ParseColor(_theme.Accent, Colors.Gray);
-        Color accentText = Appearance.ParseColor(
-            _theme.AccentText, Colors.White);
+        // 配色跟隨封面主色開住：背景漸變/光暈微染都跟封面色，
+        // 唔留配色橙色；熄咗 _paletteAccentColor 清空還原配色。
+        Color accent = _paletteAccentColor
+            ?? Appearance.ParseColor(_theme.Accent, Colors.Gray);
+        Color accentText = _paletteAccentColor is Color pc
+            ? Appearance.Mix(pc,
+                Appearance.IsDarkTheme(_theme)
+                    ? Colors.White : Colors.Black, 0.35)
+            : Appearance.ParseColor(_theme.AccentText, Colors.White);
         // 舊版 155deg 深紫漸變嘅結構，換成主題色：底→主色微染→側欄色
         var grad = new LinearGradientBrush
         {

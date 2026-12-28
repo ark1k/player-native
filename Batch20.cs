@@ -670,6 +670,7 @@ public partial class MainWindow
         appearance.Children.Add(SettingSlider("bgBlur", "背景模糊（自訂背景圖片）", 0, 60, 24, "px"));
         appearance.Children.Add(SettingText("accentColor", "主色（#RRGGBB，留空跟主題）"));
         appearance.Children.Add(CoverAccentSettingCheck());
+        appearance.Children.Add(PaletteAccentSettingCheck());
         // 照舊版分開兩個選項：動畫背景開關＋背景速度，
         // 同「界面動畫」互不影響，淨係控制背景漂移。
         appearance.Children.Add(SettingCheck("animatedBg", "動畫背景（背景緩慢漂移）", def: true));

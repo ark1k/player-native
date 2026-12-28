@@ -377,7 +377,16 @@ public sealed class PrefillSampleProvider : ISampleProvider
         if (_prePos < _preCount)
         {
             int n = Math.Min(count, _preCount - _prePos);
-            Array.Copy(_pre, _prePos, buffer, offset, n);
+            // 唔可以用 Array.Copy 寫入 buffer：WaveOut 經 NAudio
+            // SampleToWaveProvider 傳落嚟嘅 float[] 其實係 WaveBuffer
+            // 將 byte[] 扮成 float[]（runtime 型別係 byte[]），
+            // Array.Copy(float[] -> byte[]) 即拋
+            // ArrayTypeMismatchException，預載 deck 一換入就播放
+            // 中斷（之後靠重試正常管線先播到，聽落就係無縫跳歌/
+            // 淡入淡出 cut 尾）。逐個 index 寫先係 WaveBuffer 容許
+            // 嘅用法。所有 provider 寫 caller buffer 都要跟呢條。
+            for (int i = 0; i < n; i++)
+                buffer[offset + i] = _pre[_prePos + i];
             _prePos += n;
             done = n;
             if (done >= count) return done;

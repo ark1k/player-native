@@ -255,6 +255,7 @@ public partial class MainWindow
         }
         SyncChevron();
         RefreshPlayerAccent();
+        UpdateShuffleRepeatButtons();
         NavRecord();
     }
 

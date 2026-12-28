@@ -261,8 +261,15 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
         int frames = Math.Min(framesWanted, _outCount);
         if (frames > 0)
         {
-            Array.Copy(_out, _outHead * _channels, buffer, offset,
-                frames * _channels);
+            // 逐個 index 寫，唔好 Array.Copy 入 buffer：caller
+            // buffer 可能係 NAudio WaveBuffer 將 byte[] 扮成
+            // float[]，Array.Copy 會拋 ArrayTypeMismatchException
+            // （見 GaplessPreload Prefill 註解）。WSOLA 一啟用
+            // （保持音高變速）就會中招播放中斷。
+            int copyCount = frames * _channels;
+            int copyFrom = _outHead * _channels;
+            for (int i = 0; i < copyCount; i++)
+                buffer[offset + i] = _out[copyFrom + i];
             _outHead += frames;
             _outCount -= frames;
             if (_outCount == 0) _outHead = 0;
@@ -594,8 +601,14 @@ public sealed class ReverbSampleProvider : ISampleProvider
             int pad = (int)Math.Min(framesWanted - frames, _tailRemaining);
             if (pad > 0)
             {
-                Array.Clear(buffer, offset + frames * _channels,
-                    pad * _channels);
+                // 逐個 index 清零，唔好 Array.Clear(buffer)：caller
+                // buffer 可能係 WaveBuffer 扮嘅 float[]（runtime
+                // byte[]），Array.Clear 會按 byte 計 index/length，
+                // 清錯位又清唔晒，尾巴 pad 會漏舊 buffer 數據。
+                int clearFrom = offset + frames * _channels;
+                int clearCount = pad * _channels;
+                for (int i = 0; i < clearCount; i++)
+                    buffer[clearFrom + i] = 0f;
                 frames += pad;
                 _tailRemaining -= pad;
             }
@@ -736,8 +749,12 @@ public sealed class LimiterSampleProvider : ISampleProvider
             int pad = (int)Math.Min(framesWanted - frames, _flushRemaining);
             if (pad > 0)
             {
-                Array.Clear(buffer, offset + frames * _channels,
-                    pad * _channels);
+                // 逐個 index 清零，理由同混響 pad 一樣：Array.Clear
+                // 對 WaveBuffer 扮嘅 float[] 會按 byte 計，清錯位。
+                int clearFrom = offset + frames * _channels;
+                int clearCount = pad * _channels;
+                for (int i = 0; i < clearCount; i++)
+                    buffer[clearFrom + i] = 0f;
                 frames += pad;
                 _flushRemaining -= pad;
             }

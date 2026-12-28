@@ -976,26 +976,14 @@ public partial class MainWindow
                 var manual = RemapTracks(_manualQueue);
                 _manualQueue.Clear();
                 _manualQueue.AddRange(manual);
-                // 抽定嘅即時下一首 remap 去新物件，唔好 refresh
-                // 一次就無端端重抽另一首；嗰首唔見咗就作廢重抽。
-                if (_instantNext != null)
-                {
-                    Track? remappedNext = freshByPath.TryGetValue(
-                        _instantNext.Path, out var rn) ? rn : null;
-                    Track? remappedFor = _instantNextFor == null
-                        ? null
-                        : freshByPath.TryGetValue(
-                            _instantNextFor.Path, out var rf)
-                            ? rf : null;
-                    if (remappedNext != null
-                        && (_instantNextFor == null
-                            || remappedFor != null))
-                    {
-                        _instantNext = remappedNext;
-                        _instantNextFor = remappedFor;
-                    }
-                    else ClearInstantNext();
-                }
+                // 成份即時隨機清單 remap 去新物件，唔好 refresh
+                // 一次就無端端重抽成份；唔見咗嘅歌剔走，尾巴
+                // 之後 EnsureInstantUpcoming 逐首抽補返。
+                _instantUpcoming = RemapTracks(_instantUpcoming);
+                if (_instantUpcomingFor != null)
+                    _instantUpcomingFor = freshByPath.TryGetValue(
+                        _instantUpcomingFor.Path, out var rf)
+                        ? rf : null;
                 int removedBeforePos = 0;
                 for (int i = 0; i < _history.Count; i++)
                 {
@@ -1230,10 +1218,9 @@ public partial class MainWindow
         _shuffleBase.RemoveAll(set.Contains);
         foreach (Track t in tracks) _manualShuffleTracks.Remove(t);
         _manualQueue.RemoveAll(set.Contains);
-        // 抽定嘅即時下一首俾人刪走就作廢，下次 PeekNext 重抽，
-        // 唔好留 stale 引用播返已移除嗰首。
-        if (_instantNext != null && set.Contains(_instantNext))
-            ClearInstantNext();
+        // 即時隨機清單入面俾人刪走嘅出現全部剔走，尾巴之後
+        // 逐首抽補返，唔好留 stale 引用播返已移除嗰首。
+        _instantUpcoming.RemoveAll(set.Contains);
         // 播放歷史、導覽次序、右鍵目標、選取錨點、延遲封面、
         // 拆單曲掃描入面嘅已移除引用一齊清：留低 stale 引用，
         // 之後上一首/Shift 選取/右鍵選單/背景掃描會對住已刪

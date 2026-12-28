@@ -167,7 +167,7 @@ public partial class App : Application
             "frostedGlass", "animatedBg", "animatedBgSpeed", "theme", "uiFont",
             "searchCentered", "sidebarCollapsed", "rightPanel",
             "mainView", "lyricsVisible", "spectrum", "coverRotate",
-            "accentFromCover", "accentFromCoverXp");
+            "accentFromCover", "accentFromCoverXp", "paletteFromCover");
         try
         {
             var window = new MainWindow();
