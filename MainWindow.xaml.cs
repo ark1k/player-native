@@ -1587,12 +1587,12 @@ endlessNewRound = false;
             bool exactlyAlbum = block.Tracks.Count > 0
                 && TrackList.SelectedItems.Count == block.Tracks.Count
                 && block.Tracks.All(
-                    t => TrackList.SelectedItems.Contains(t));
+                    tr => TrackList.SelectedItems.Contains(tr));
             if (!exactlyAlbum)
             {
                 TrackList.SelectedItems.Clear();
-                foreach (var t in block.Tracks)
-                    TrackList.SelectedItems.Add(t);
+                foreach (var tr in block.Tracks)
+                    TrackList.SelectedItems.Add(tr);
                 SetSelectionAnchor(block.Tracks.FirstOrDefault(),
                     block.Tracks.LastOrDefault());
                 SyncMultiSelectedVisual();
