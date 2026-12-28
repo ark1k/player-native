@@ -171,11 +171,24 @@ public partial class MainWindow
         UpdateMuteIcon();
     }
 
+    private bool? _muteIconState;
+
     private void UpdateMuteIcon()
     {
         bool muted = VolumeSlider.Value <= 0;
-        MuteVolIcon.Visibility = muted ? Visibility.Collapsed : Visibility.Visible;
-        MuteOffIcon.Visibility = muted ? Visibility.Visible : Visibility.Collapsed;
+        // 靜音圖示交叉淡化；拖音量期間重複叫、狀態冇變唔重播
+        if (_muteIconState == null)
+        {
+            MuteVolIcon.Visibility = muted ? Visibility.Collapsed : Visibility.Visible;
+            MuteOffIcon.Visibility = muted ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else if (_muteIconState != muted)
+        {
+            Motion.CrossfadeIcons(
+                muted ? MuteOffIcon : MuteVolIcon,
+                muted ? MuteVolIcon : MuteOffIcon);
+        }
+        _muteIconState = muted;
         MuteButton.ToolTip = muted ? "取消靜音" : "靜音";
     }
 

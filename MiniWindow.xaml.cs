@@ -10,6 +10,7 @@ public partial class MiniWindow : Window
     private double _seekFraction;
     private bool _syncing;
     private double _uiScaleApplied = 1;
+    private bool? _miniPlayIconState;
 
     public MiniWindow(MainWindow main)
     {
@@ -79,16 +80,39 @@ public partial class MiniWindow : Window
         try
         {
             // 只喺值真係變先寫，免每 100ms 觸發排版
-            if (MiniTitle.Text != _main.NowTitleText.Text) MiniTitle.Text = _main.NowTitleText.Text;
-            if (MiniArtist.Text != _main.NowArtistText.Text) MiniArtist.Text = _main.NowArtistText.Text;
-            if (MiniCover.Source != _main.NowCoverImage.Source) MiniCover.Source = _main.NowCoverImage.Source;
+            if (MiniTitle.Text != _main.NowTitleText.Text)
+            {
+                MiniTitle.Text = _main.NowTitleText.Text;
+                Motion.FadeIn(MiniTitle);
+            }
+            if (MiniArtist.Text != _main.NowArtistText.Text)
+            {
+                MiniArtist.Text = _main.NowArtistText.Text;
+                Motion.FadeIn(MiniArtist);
+            }
+            if (MiniCover.Source != _main.NowCoverImage.Source)
+            {
+                MiniCover.Source = _main.NowCoverImage.Source;
+                Motion.FadeIn(MiniCover);
+            }
             // 圓角跟右欄 CoverCornerRadius；切 UI 版本半徑變但
             // 大細唔變，同步嗰陣重剪 clip 先跟得上。
             RoundedCoverClip.Refresh(MiniCover);
-            MiniPlayIcon.Visibility = _main.IsPlayingState
-                ? Visibility.Collapsed : Visibility.Visible;
-            MiniPauseIcon.Visibility = _main.IsPlayingState
-                ? Visibility.Visible : Visibility.Collapsed;
+            // 播放/暫停圖示同主窗一樣交叉淡化，狀態冇變唔重播
+            if (_miniPlayIconState == null)
+            {
+                MiniPlayIcon.Visibility = _main.IsPlayingState
+                    ? Visibility.Collapsed : Visibility.Visible;
+                MiniPauseIcon.Visibility = _main.IsPlayingState
+                    ? Visibility.Visible : Visibility.Collapsed;
+            }
+            else if (_miniPlayIconState != _main.IsPlayingState)
+            {
+                Motion.CrossfadeIcons(
+                    _main.IsPlayingState ? MiniPauseIcon : MiniPlayIcon,
+                    _main.IsPlayingState ? MiniPlayIcon : MiniPauseIcon);
+            }
+            _miniPlayIconState = _main.IsPlayingState;
             if (Math.Abs(MiniVolume.Value - _main.VolumeSlider.Value) > 0.01) MiniVolume.Value = _main.VolumeSlider.Value;
             if (MiniTimeCur.Text != _main.TimeCurText.Text) MiniTimeCur.Text = _main.TimeCurText.Text;
             if (MiniTimeDur.Text != _main.TimeDurText.Text) MiniTimeDur.Text = _main.TimeDurText.Text;

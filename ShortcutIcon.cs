@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -93,7 +94,7 @@ public static class ShortcutIcon
             {
                 // 生成 .ico 喺 UI 線程做（WPF imaging），失敗就唔改
                 // 捷徑，保留舊圖示好過寫壞；結果照回報唔靜默。
-                iconFile = EnsureIconFile(path!);
+                iconFile = EnsureIconFile(path!, forceUnique: onDone != null);
                 if (iconFile == null)
                 {
                     lock (Gate)
@@ -122,7 +123,7 @@ public static class ShortcutIcon
                 {
                     if (Volatile.Read(ref _seq) != seq) return;
                     (int found, int updated, string detail,
-                        bool superseded) = UpdateShortcuts(iconFile, seq);
+                        bool superseded) = UpdateShortcuts(iconFile, seq, userInitiated: onDone != null);
                     if (superseded) return;
                     LastResult = detail;
                     bool complete = found > 0 && updated == found;
@@ -205,7 +206,8 @@ public static class ShortcutIcon
     // 快取亦可能黐住舊路徑；新路徑逼捷徑同快取一齊換新。
     // 檔名帶內容 hash：換圖 = 新路徑，Explorer 即刻用新圖，
     // 唔會俾同名快取黐住舊圖。
-    private static string? EnsureIconFile(string sourcePath)
+    private static string? EnsureIconFile(string sourcePath,
+        bool forceUnique = false)
     {
         try
         {
@@ -217,10 +219,25 @@ public static class ShortcutIcon
                     Environment.SpecialFolder.ApplicationData),
                 "Music Player Native", "icons");
             Directory.CreateDirectory(dir);
-            string iconFile = Path.Combine(dir, $"custom-icon-v3-{hash}.ico");
-            // 已存在都要驗證係完整 .ico 先用返：舊版淨睇 File.Exists，
-            // 壞檔/空檔會令捷徑永遠指住抽唔到圖嘅檔案，桌面冇轉。
-            if (!IsValidIcoFile(iconFile))
+            // v4＋每次用戶親手揀都用全新檔名（加時間戳）：beta1.37
+            // 用 hash 檔名＋SHChangeNotify，桌面仍然冇轉——Explorer
+            // 圖示快取會黐住舊圖檔路徑/捷徑，通知唔保證重抽。
+            // 全新路徑令快取冇舊記錄可黐。非用戶觸發（啟動套用）
+            // 重用同 hash 既有檔，唔好每次開機都生新檔。
+            string? existing = null;
+            if (!forceUnique)
+            {
+                try
+                {
+                    existing = Directory.EnumerateFiles(
+                            dir, $"custom-icon-v4-{hash}-*.ico")
+                        .FirstOrDefault(IsValidIcoFile);
+                }
+                catch { }
+            }
+            string iconFile = existing ?? Path.Combine(dir,
+                $"custom-icon-v4-{hash}-{DateTime.UtcNow.Ticks}.ico");
+            if (existing == null)
             {
                 // 一律重新生成標準 .ico（細尺寸 BMP/DIB、256 先 PNG）。
                 // 舊版全部尺寸 PNG 壓縮，Explorer 細圖示抽唔到就出
@@ -420,13 +437,15 @@ public static class ShortcutIcon
     // 掃描（可能幾百個 .lnk）之後先做，唔拖住桌面嗰下。
     // seq 過期（用戶又揀咗另一張圖）即刻停，唔再寫舊圖落去。
     private static (int Found, int Updated, string Detail, bool Superseded)
-        UpdateShortcuts(string? iconFile, int seq)
+        UpdateShortcuts(string? iconFile, int seq,
+            bool userInitiated = false)
     {
         string exePath = Environment.ProcessPath ?? "";
         string exeName = Path.GetFileName(exePath);
         int found = 0, updated = 0;
         var notes = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool cacheRefreshed = false;
         foreach (List<string> phase in new[]
                  { DesktopCandidates(), OtherCandidates() })
         {
@@ -445,7 +464,14 @@ public static class ShortcutIcon
                         UpdateOneShortcut(lnk, exeName, iconFile);
                     if (!ours) continue;
                     found++;
-                    if (ok) updated++;
+                    if (ok)
+                    {
+                        updated++;
+                        // 診斷記錄埋成功邊啲捷徑：桌面冇轉嗰陣
+                        // 睇 log 就知桌面嗰個有冇被搵到同寫入，
+                        // 唔使估係掃唔到定快取問題。
+                        notes.Add($"{lnk}: ok {note}".TrimEnd());
+                    }
                     else notes.Add($"{lnk}: {note}");
                 }
                 catch (Exception ex)
@@ -454,12 +480,25 @@ public static class ShortcutIcon
                 }
             }
             // 桌面嗰批寫完即通知 Explorer 重畫，唔等開始選單掃完。
-            if (updated > 0) NotifyShellAssocChanged();
+            if (updated > 0)
+            {
+                NotifyShellAssocChanged();
+                // 用戶親手換圖嗰次再用 ie4uinit -show 重建圖示
+                // 快取：SHChangeNotify 喺 Win11 桌面捷徑經常唔
+                // 觸發重抽（beta1.37 實測換新都冇轉），呢個係
+                // 系統自己刷新圖示快取嘅方法，唔使重開 Explorer。
+                // 淨用戶觸發先做，啟動套用唔好令成個桌面閃。
+                if (userInitiated && !cacheRefreshed)
+                {
+                    cacheRefreshed = true;
+                    RefreshIconCache();
+                }
+            }
         }
         string detail =
             $"icon={(iconFile ?? "<default>")} found={found} " +
             $"updated={updated}" +
-            (notes.Count > 0 ? " failed=" + string.Join("; ", notes) : "");
+            (notes.Count > 0 ? " | " + string.Join("; ", notes) : "");
         return (found, updated, detail, false);
     }
 
@@ -510,7 +549,12 @@ public static class ShortcutIcon
             roots.Add(Path.Combine(appData, "Microsoft",
                 "Internet Explorer", "Quick Launch",
                 "User Pinned", "TaskBar"));
-        return roots.SelectMany(r => ListShortcuts(r, false)).ToList();
+            roots.Add(Path.Combine(appData, "Microsoft",
+                "Internet Explorer", "Quick Launch",
+                "User Pinned", "StartMenu"));
+        // 遞迴掃桌面：捷徑放喺桌面子資料夾入面都搵得返，
+        // 之前淨掃頂層嗰啲永遠唔會轉。
+        return roots.SelectMany(r => ListShortcuts(r, true)).ToList();
     }
 
     // 開始選單程式集遞迴掃（Velopack 捷徑放 Programs 根目錄，
@@ -607,6 +651,10 @@ public static class ShortcutIcon
                 hr = persist.Save(lnkPath, true);
                 if (hr != 0) return (true, false, $"Save hr={hr:X8}");
                 persist.SaveCompleted(lnkPath);
+                // 掂一掂捷徑修改時間：Explorer 有時靠檔案時間
+                // 判斷要唔要重抽圖示，Save 唔保證更新時間戳。
+                try { File.SetLastWriteTimeUtc(lnkPath, DateTime.UtcNow); }
+                catch { }
                 NotifyShellItemChanged(lnkPath);
                 // 回讀驗證：重新載入確認 IconLocation 真係寫咗，
                 // 唔再 code 有就算數。
@@ -678,6 +726,30 @@ public static class ShortcutIcon
         {
             Marshal.FreeHGlobal(dirPtr);
         }
+    }
+
+    // ie4uinit -show：系統自己重建圖示快取嘅入口（Win10/11），
+    // 桌面圖示即刻重抽，唔使重開 Explorer/重開機。失敗唔影響
+    // 捷徑本身已經寫好嘅 IconLocation。
+    private static void RefreshIconCache()
+    {
+        try
+        {
+            string exe = Path.Combine(
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.System),
+                "ie4uinit.exe");
+            if (!File.Exists(exe)) return;
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = exe,
+                Arguments = "-show",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            proc?.WaitForExit(3000);
+        }
+        catch { }
     }
 
     // 強制 Explorer 刷新圖示快取，桌面即刻重畫新圖，

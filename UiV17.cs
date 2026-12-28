@@ -841,10 +841,23 @@ public partial class MainWindow
     private void SetFsPane(string pane)
     {
         NavBeforeChange();
+        string prevPane = _fsPane;
         _fsPane = pane;
         FsCoverPane.Visibility = pane == "cover" ? Visibility.Visible : Visibility.Collapsed;
         FsLyricsPane.Visibility = pane == "lyrics" ? Visibility.Visible : Visibility.Collapsed;
         FsQueuePane.Visibility = pane == "queue" ? Visibility.Visible : Visibility.Collapsed;
+        // 全螢幕分頁切換：入嗰頁跟分頁次序方向輕滑淡入，
+        // 唔再硬跳。開全螢幕嗰下（_fullscreen 未 true）唔行，
+        // 入場動畫已經包咗，唔疊兩層。
+        if (_fullscreen && prevPane != pane)
+        {
+            int Order(string x) => x == "cover" ? 0 : x == "lyrics" ? 1 : 2;
+            double dir = Order(pane) > Order(prevPane) ? 1 : -1;
+            FrameworkElement incoming = pane == "cover" ? FsCoverPane
+                : pane == "lyrics" ? FsLyricsPane : FsQueuePane;
+            FadeSlideIn(incoming, fromY: 8, fromX: dir * 16,
+                ms: 240, fromOpacity: 0.2);
+        }
         RefreshStaticCoverClips();
         void Mark(Button b, bool on)
         {

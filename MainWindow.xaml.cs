@@ -1166,6 +1166,8 @@ endlessNewRound = false;
             BuildShuffleQueue(_current);
         }
         UpdateShuffleRepeatButtons();
+        if (ShuffleButton.Content is FrameworkElement shuffleIcon)
+            Motion.Pop(shuffleIcon, _shuffle ? 1.18 : 1.08);
         // 撳開隨機即刻顯示洗好 list，唔使開循環先睇到啱唔啱心水。
         if (_shuffle) SetRightPanel("queue");
         else RefreshQueuePanel();
@@ -1187,6 +1189,8 @@ endlessNewRound = false;
             BuildShuffleQueue(_current);
         }
         UpdateShuffleRepeatButtons();
+        if (RepeatButton.Content is FrameworkElement repeatIcon)
+            Motion.Pop(repeatIcon, _repeatMode > 0 ? 1.18 : 1.08);
         RefreshQueuePanel();
     }
 
@@ -1394,12 +1398,20 @@ endlessNewRound = false;
 
     private void NowHeartButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_current != null) ToggleLiked(_current);
+        if (_current == null) return;
+        ToggleLiked(_current);
+        // 讚好彈一下做 feedback，取消細啲，唔誇張
+        Motion.Pop(NowHeartPath, _current.IsLiked ? 1.3 : 1.12);
     }
 
     private void RowHeartButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button b && b.DataContext is Track t) ToggleLiked(t);
+        if (sender is Button b && b.DataContext is Track t)
+        {
+            ToggleLiked(t);
+            if (b.Content is FrameworkElement icon)
+                Motion.Pop(icon, t.IsLiked ? 1.3 : 1.12);
+        }
         e.Handled = true;
     }
 
@@ -1609,13 +1621,26 @@ endlessNewRound = false;
     }
 
     public bool IsPlayingState { get; private set; }
+    private bool? _playIconState;
 
     private void SyncPlayState(bool playing)
     {
         IsPlayingState = playing;
         if (_current != null) _current.IsPlayingNow = playing;
-        PlayIcon.Visibility = playing ? Visibility.Collapsed : Visibility.Visible;
-        PauseIcon.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
+        // 播放/暫停圖示交叉淡化＋輕放大，唔硬跳；狀態冇變
+        // （切歌重入）唔重播動畫，第一次直接定狀態。
+        if (_playIconState == null)
+        {
+            PlayIcon.Visibility = playing ? Visibility.Collapsed : Visibility.Visible;
+            PauseIcon.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else if (_playIconState != playing)
+        {
+            Motion.CrossfadeIcons(
+                playing ? PauseIcon : PlayIcon,
+                playing ? PlayIcon : PauseIcon);
+        }
+        _playIconState = playing;
         UpdateKeepScreenOn();
         UpdateCoverRotation();
     }
@@ -1756,7 +1781,8 @@ endlessNewRound = false;
                 $"封面載入中：{CoverLoadingCount}，可見歌曲：{_visible.Count}，音樂庫：{_all.Count}\n" +
                 MemoryDiagLine() + "\n" +
                 $"媒體鍵：系統分派 {(_smtcOk ? "已註冊" : "未註冊")}（播放中才回應，無全域 hook），最近 {_lastMediaKeyDiag}\n" +
-                $"Discord 封面：{_discord.CoverDiag}";
+                $"Discord 封面：{_discord.CoverDiag}\n" +
+                $"桌面捷徑圖示：{(ShortcutIcon.LastResult.Length > 0 ? ShortcutIcon.LastResult : "未更新")}";
             LyricsDiagText.Text = OnlineLyrics.LastDiagnostics;
         }
     }
@@ -2382,15 +2408,23 @@ endlessNewRound = false;
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
         NavBeforeChange();
-        bool openingSettings = SettingsPanel.Visibility != Visibility.Visible;
-        SettingsPanel.Visibility = SettingsPanel.Visibility == Visibility.Visible
-            ? Visibility.Collapsed : Visibility.Visible;
-        // 設定頁疊喺歌單上面：淡入唔好由 25% 開始透穿後面，
-        // 近乎不透明起步，保留滑上 motion 就夠。
-        if (openingSettings)
-            FadeSlideIn(SettingsPanel, fromY: 10, fromOpacity: 0.96);
-        if (SettingsPanel.Visibility == Visibility.Visible)
+        if (!SettingsIsOpen)
+        {
+            // 淡出中途再撳：取消收起即重開，由當刻透明度接返，
+            // 唔跳返去 96% 先再淡入。
+            bool reopening = _settingsClosing;
+            double fromOpacity = reopening ? SettingsPanel.Opacity : 0.96;
+            CancelSettingsClose();
+            SettingsPanel.Visibility = Visibility.Visible;
+            // 設定頁疊喺歌單上面：淡入唔好由 25% 開始透穿後面，
+            // 近乎不透明起步，保留滑上 motion 就夠。
+            FadeSlideIn(SettingsPanel, fromY: 10, fromOpacity: fromOpacity);
             EnsureOutputDeviceListAsync(); // 背景列舉+過期失效，唔卡開設定嗰下
+        }
+        else
+        {
+            CloseSettingsPanelAnimated();
+        }
         NavRecord();
     }
 

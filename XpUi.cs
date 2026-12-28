@@ -375,6 +375,8 @@ public partial class MainWindow
     {
         if (_uiVersion != 2) return;
         NavBeforeChange();
+        bool tabChanged = _xpNowTab != now
+            || _xpTab != (tab ?? (now ? "now" : "library"));
         _xpNowTab = now;
         _xpTab = tab ?? (now ? "now" : "library");
         StyleXpTabs();
@@ -396,13 +398,17 @@ public partial class MainWindow
             QueuePanel.Visibility = Visibility.Collapsed;
             QueueColumn.Width = new GridLength(0);
             if (_xpTab == "library")
-                SettingsPanel.Visibility = Visibility.Collapsed;
+                ForceCloseSettingsPanel();
             RefreshMainView();
+            // XP 分頁切換輕淡入（比 ui_V1 收斂，唔失時代感）；
+            // 同一分頁重入唔重播，免撳側欄清單閃一下。
+            if (tabChanged && IsLoaded)
+                FadeSlideIn(MainPanel, fromY: 6, ms: 200, fromOpacity: 0.35);
         }
         else
         {
             MainPanel.Visibility = Visibility.Collapsed;
-            SettingsPanel.Visibility = Visibility.Collapsed;
+            ForceCloseSettingsPanel();
             LyricsColumn.Width = new GridLength(0);
             QueueColumn.Width = new GridLength(260);
             QueuePanel.Visibility = Visibility.Visible;
@@ -410,12 +416,19 @@ public partial class MainWindow
             SetXpPane(_xpTab == "visual" ? "visualizer"
                 : _xpPane == "visualizer" ? "cover" : _xpPane);
             SyncXpNowInfo();
+            if (tabChanged && IsLoaded)
+            {
+                if (NowPanel.Visibility == Visibility.Visible)
+                    FadeSlideIn(NowPanel, fromY: 6, ms: 200, fromOpacity: 0.35);
+                FadeSlideIn(QueuePanel, fromY: 6, ms: 200, fromOpacity: 0.35);
+            }
         }
         NavRecord();
     }
 
     private void SetXpPane(string pane)
     {
+        string prevPane = _xpPane;
         _xpPane = pane;
         if (_uiVersion != 2 || !_xpNowTab) return;
         if (pane == "visualizer")
@@ -429,6 +442,9 @@ public partial class MainWindow
             SetVisualiserVisible(false);
             Grid.SetColumn(NowPanel, 1);
             NowPanel.Visibility = Visibility.Visible;
+            // 由視覺效果切返封面/歌詞輕淡入，唔硬彈出嚟
+            if (prevPane == "visualizer" && IsLoaded)
+                FadeSlideIn(NowPanel, fromY: 6, ms: 200, fromOpacity: 0.35);
             SyncNowPlayingPanel(animate: false);
             if (_current != null)
                 _ = LoadLyricsAsync(_current);
@@ -447,7 +463,7 @@ public partial class MainWindow
     private void OpenXpSettings(object sender, RoutedEventArgs e)
     {
         SetXpTab(false, "settings");
-        if (SettingsPanel.Visibility != Visibility.Visible)
+        if (!SettingsIsOpen)
             SettingsButton_Click(sender, e);
     }
 
@@ -455,8 +471,7 @@ public partial class MainWindow
     // ui_V2 開設定先切去設定分頁版面，關咗返音樂庫分頁標示。
     private void SettingsToggleWrap_Click(object sender, RoutedEventArgs e)
     {
-        if (_uiVersion == 2
-            && SettingsPanel.Visibility != Visibility.Visible)
+        if (_uiVersion == 2 && !SettingsIsOpen)
         {
             OpenXpSettings(sender, e);
             return;
@@ -464,8 +479,7 @@ public partial class MainWindow
         SettingsButton_Click(sender, e);
         if (_uiVersion == 2)
         {
-            _xpTab = SettingsPanel.Visibility == Visibility.Visible
-                ? "settings" : "library";
+            _xpTab = SettingsIsOpen ? "settings" : "library";
             StyleXpTabs();
         }
     }

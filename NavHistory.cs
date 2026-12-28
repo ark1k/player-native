@@ -107,7 +107,7 @@ public partial class MainWindow
         NavOrder = _navOrder == null ? null : new List<string>(_navOrder),
         AlbumView = _albumView,
         ArtistView = _artistView,
-        SettingsOpen = SettingsPanel.Visibility == Visibility.Visible,
+        SettingsOpen = SettingsIsOpen,
         SettingsCat = _settingsCat,
         Fullscreen = _fullscreen,
         FsPane = _fsPane,
@@ -276,8 +276,7 @@ public partial class MainWindow
             }
 
             // 設定
-            bool settingsOpen =
-                SettingsPanel.Visibility == Visibility.Visible;
+            bool settingsOpen = SettingsIsOpen;
             if (st.SettingsOpen && !settingsOpen)
                 SettingsButton_Click(this, new RoutedEventArgs());
             else if (!st.SettingsOpen && settingsOpen)

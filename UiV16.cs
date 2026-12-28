@@ -266,10 +266,22 @@ public partial class MainWindow
             _ = LoadLargeCoverAsync(_current);
         if (animate && _current != null)
         {
-            // 只淡入文字；封面等大圖解碼好先淡入，唔喺過渡期間解碼
+            // 歌名/歌手一齊輕升淡入，唔淨歌名郁歌手硬跳；
+            // 大封面等解碼好先淡入，底欄細封面縮圖即刻有，
+            // 跟住淡入唔硬換。
             FadeSlideIn(PanelTitleText, fromY: 6);
+            FadeSlideIn(PanelArtistText, fromY: 6);
             FadeSlideIn(NowTitleText, fromY: 4);
-            if (_fullscreen) FadeSlideIn(FsTitleText, fromY: 8);
+            FadeSlideIn(NowArtistText, fromY: 4);
+            FadeSlideIn(NowCoverImage, fromY: 0, ms: 240);
+            if (_fullscreen)
+            {
+                FadeSlideIn(FsTitleText, fromY: 8);
+                FadeSlideIn(FsArtistText, fromY: 8);
+                FadeSlideIn(FsLyricsTitleText, fromY: 8);
+                FadeSlideIn(FsLyricsArtistText, fromY: 8);
+                FadeSlideIn(FsQueueTitleText, fromY: 8);
+            }
         }
         UpdateFormatPill();
         RefreshPlayerAccent();

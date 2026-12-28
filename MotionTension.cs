@@ -123,6 +123,66 @@ public partial class MainWindow
         SyncChevron();
     }
 
+    // ---------- 設定頁開關 motion ----------
+    // 開：淡入輕升（SettingsButton_Click）。關：之前硬收，
+    // 而家淡出輕降先收起，同開對稱。淡出期間邏輯上已經係
+    // 關閉（SettingsIsOpen=false）：導覽記錄/XP 分頁標示唔好
+    // 俾仲未收起嘅 Visibility 誤導；期間再撳即取消淡出重開。
+    private bool _settingsClosing;
+    private int _settingsCloseGen;
+
+    internal bool SettingsIsOpen =>
+        SettingsPanel.Visibility == Visibility.Visible && !_settingsClosing;
+
+    private void CancelSettingsClose()
+    {
+        _settingsCloseGen++;
+        _settingsClosing = false;
+        SettingsPanel.IsHitTestVisible = true;
+    }
+
+    // 直接收起（XP 切分頁嗰類唔行開關掣嘅路）：取消進行中
+    // 淡出，免佢完成嗰陣收起之後重開咗嘅設定頁。
+    private void ForceCloseSettingsPanel()
+    {
+        CancelSettingsClose();
+        SettingsPanel.BeginAnimation(OpacityProperty, null);
+        SettingsPanel.Opacity = 1;
+        SettingsPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void CloseSettingsPanelAnimated()
+    {
+        if (!Motion.Enabled)
+        {
+            ForceCloseSettingsPanel();
+            return;
+        }
+        _settingsClosing = true;
+        int gen = ++_settingsCloseGen;
+        // 淡出期間唔接點擊，免撳穿去下面清單/設定掣誤觸
+        SettingsPanel.IsHitTestVisible = false;
+        if (SettingsPanel.RenderTransform is not TranslateTransform shift)
+        {
+            shift = new TranslateTransform();
+            SettingsPanel.RenderTransform = shift;
+        }
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        Motion.AnimateDouble(shift, TranslateTransform.YProperty,
+            null, 8, 170, ease);
+        Motion.AnimateDouble(SettingsPanel, OpacityProperty,
+            null, 0, 170, ease,
+            completed: () =>
+            {
+                if (gen != _settingsCloseGen || !_settingsClosing) return;
+                _settingsClosing = false;
+                SettingsPanel.Visibility = Visibility.Collapsed;
+                SettingsPanel.Opacity = 1;
+                SettingsPanel.IsHitTestVisible = true;
+                shift.Y = 0;
+            });
+    }
+
     internal void SyncChevron()
     {
         // 舊版 .bar-chev.open rotate(180deg) .35s ease-out

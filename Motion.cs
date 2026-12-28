@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
 
 namespace MusicPlayerNative;
@@ -72,6 +73,111 @@ public static class Motion
     {
         if (target is UIElement el) el.BeginAnimation(property, anim);
         else if (target is Animatable a) a.BeginAnimation(property, anim);
+    }
+
+    // ---------- 圖示互動 motion ----------
+    // 全部 transform/opacity，唔觸發排版；熄界面動畫即時去終值。
+    // 掣本身 hover/按壓縮放喺 App.xaml 模板，呢度係掣入面圖示
+    // 嘅狀態 feedback，兩層唔打架。
+
+    private static ScaleTransform? EnsureScale(FrameworkElement el)
+    {
+        el.RenderTransformOrigin = new Point(0.5, 0.5);
+        if (el.RenderTransform is ScaleTransform st) return st;
+        if (el.RenderTransform != null
+            && el.RenderTransform != Transform.Identity) return null;
+        st = new ScaleTransform(1, 1);
+        el.RenderTransform = st;
+        return st;
+    }
+
+    // 狀態切換彈一下：心形讚好、隨機/循環開關嗰類。
+    // peak 唔好大過 1.3，唔係好似玩具；回程帶少少過衝收穩。
+    public static void Pop(FrameworkElement el, double peak = 1.18,
+        double baseMs = 280)
+    {
+        var st = EnsureScale(el);
+        if (st == null) return;
+        if (!Enabled)
+        {
+            st.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            st.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            st.ScaleX = 1; st.ScaleY = 1;
+            return;
+        }
+        double ms = DurationMs(baseMs);
+        DoubleAnimationUsingKeyFrames Make()
+        {
+            var a = new DoubleAnimationUsingKeyFrames();
+            a.KeyFrames.Add(new LinearDoubleKeyFrame(1,
+                KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            a.KeyFrames.Add(new EasingDoubleKeyFrame(peak,
+                KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms * 0.38)),
+                new CubicEase { EasingMode = EasingMode.EaseOut }));
+            a.KeyFrames.Add(new EasingDoubleKeyFrame(1,
+                KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)),
+                new BackEase { Amplitude = 0.35, EasingMode = EasingMode.EaseOut }));
+            return a;
+        }
+        st.BeginAnimation(ScaleTransform.ScaleXProperty, Make());
+        st.BeginAnimation(ScaleTransform.ScaleYProperty, Make());
+    }
+
+    private static readonly Dictionary<FrameworkElement, int> _iconSwapGen = new();
+
+    // 兩圖示互換（播放/暫停、靜音）：入嗰個淡入＋由細放大，
+    // 出嗰個淡走先收起，唔再硬跳。快速來回撳有世代守衛，
+    // 舊淡出完成唔會收起啱啱入返嚟嗰個。
+    public static void CrossfadeIcons(FrameworkElement show,
+        FrameworkElement hide)
+    {
+        if (show == hide) return;
+        int gen = (_iconSwapGen.TryGetValue(hide, out int g) ? g : 0) + 1;
+        _iconSwapGen[hide] = gen;
+        _iconSwapGen[show] = (_iconSwapGen.TryGetValue(show, out int gs) ? gs : 0) + 1;
+        if (!Enabled)
+        {
+            show.BeginAnimation(UIElement.OpacityProperty, null);
+            hide.BeginAnimation(UIElement.OpacityProperty, null);
+            show.Opacity = 1; hide.Opacity = 1;
+            show.Visibility = Visibility.Visible;
+            hide.Visibility = Visibility.Collapsed;
+            return;
+        }
+        show.Visibility = Visibility.Visible;
+        AnimateDouble(show, UIElement.OpacityProperty, 0, 1, 180,
+            new CubicEase { EasingMode = EasingMode.EaseOut });
+        var st = EnsureScale(show);
+        if (st != null)
+        {
+            var ease = new BackEase { Amplitude = 0.35, EasingMode = EasingMode.EaseOut };
+            AnimateDouble(st, ScaleTransform.ScaleXProperty, 0.72, 1, 240, ease);
+            AnimateDouble(st, ScaleTransform.ScaleYProperty, 0.72, 1, 240, ease);
+        }
+        AnimateDouble(hide, UIElement.OpacityProperty, null, 0, 130,
+            new CubicEase { EasingMode = EasingMode.EaseOut },
+            completed: () =>
+            {
+                if (_iconSwapGen.TryGetValue(hide, out int cur) && cur == gen)
+                {
+                    hide.Visibility = Visibility.Collapsed;
+                    hide.Opacity = 1;
+                }
+            });
+    }
+
+    // 純淡入（迷你窗切歌文字/封面嗰類細元素）。
+    public static void FadeIn(FrameworkElement el, double baseMs = 240,
+        double fromOpacity = 0.25)
+    {
+        if (!Enabled)
+        {
+            el.BeginAnimation(UIElement.OpacityProperty, null);
+            el.Opacity = 1;
+            return;
+        }
+        AnimateDouble(el, UIElement.OpacityProperty, fromOpacity, 1,
+            baseMs, new CubicEase { EasingMode = EasingMode.EaseOut });
     }
 
     // 逐幀 lerp 因子跟速度調整（拖動幽靈/插入線跟隨嗰類）：
