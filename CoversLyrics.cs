@@ -941,8 +941,9 @@ public partial class MainWindow
     private async System.Threading.Tasks.Task LoadLyricsAsync(Track track)
     {
         // 面板收起唔載歌詞（讀檔+解析+逐行入集合都係切歌成本），
-        // 開面板嗰陣先載目前嗰首。
-        if (!_lyricsVisible && !_fullscreen)
+        // 開面板嗰陣先載目前嗰首。迷你窗歌詞區開住都算要載，
+        // 唔係主窗收起咗迷你窗展開都冇詞。
+        if (!_lyricsVisible && !_fullscreen && !_miniLyricsWanted)
         {
             _lyricsPendingTrack = track;
             return;
@@ -1205,16 +1206,25 @@ public partial class MainWindow
         // 逐清單世代守衛：右面板同全螢幕互唔取消
         int gen = _lyricScrollGen.TryGetValue(list, out int g) ? g + 1 : 1;
         _lyricScrollGen[list] = gen;
-        var start = DateTime.UtcNow;
+        // RenderingTime 同幀同步：DateTime.UtcNow 約 15.6ms 粒度，
+        // 歌詞置中捲動會幾幀唔郁跟住跳一格（同欄寬動畫之前
+        // 震嘅成因一樣）。逐幀 dt 上限 33ms，幀遲到唔瞬移。
+        TimeSpan? lastFrame = null;
+        double elapsed = 0;
         EventHandler? handler = null;
-        handler = (_, _) =>
+        handler = (_, args) =>
         {
             if (!_lyricScrollGen.TryGetValue(list, out int cur) || cur != gen)
             {
                 CompositionTarget.Rendering -= handler;
                 return;
             }
-            double t = (DateTime.UtcNow - start).TotalMilliseconds / durationMs;
+            var now = ((RenderingEventArgs)args).RenderingTime;
+            if (lastFrame.HasValue)
+                elapsed += Math.Min(
+                    (now - lastFrame.Value).TotalMilliseconds, 33);
+            lastFrame = now;
+            double t = elapsed / durationMs;
             if (t >= 1)
             {
                 CompositionTarget.Rendering -= handler;

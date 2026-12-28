@@ -235,6 +235,8 @@ public static class ShortcutIcon
                 }
                 catch { }
             }
+            if (existing != null && !CanExtractIcon(existing))
+                existing = null; // 舊檔抽唔到就重生，唔好重用壞圖
             string iconFile = existing ?? Path.Combine(dir,
                 $"custom-icon-v4-{hash}-{DateTime.UtcNow.Ticks}.ico");
             if (existing == null)
@@ -244,6 +246,22 @@ public static class ShortcutIcon
                 // generic 藍格；用戶原 .ico 亦可能係嗰種格式。
                 byte[] icoBytes = BuildIco(sourcePath);
                 if (icoBytes.Length == 0) return null;
+                // 生成完即用 shell 抽圖驗證：Explorer 抽唔到嘅 .ico
+                // 會靜默跌返目標 exe 圖示，表面就係「換咗冇轉」。
+                // DIB 版抽唔到就改全 PNG 版再試，唔好寫壞圖落捷徑。
+                string probe = iconFile + ".probe.ico";
+                File.WriteAllBytes(probe, icoBytes);
+                bool extractable = CanExtractIcon(probe);
+                try { File.Delete(probe); } catch { }
+                if (!extractable)
+                {
+                    icoBytes = BuildIco(sourcePath, pngOnly: true);
+                    if (icoBytes.Length == 0) return null;
+                    File.WriteAllBytes(probe, icoBytes);
+                    extractable = CanExtractIcon(probe);
+                    try { File.Delete(probe); } catch { }
+                    if (!extractable) return null;
+                }
                 // 先寫暫存再改名，唔好俾 Explorer 讀到寫一半嘅檔。
                 string tmp = iconFile + ".tmp";
                 File.WriteAllBytes(tmp, icoBytes);
@@ -280,7 +298,7 @@ public static class ShortcutIcon
         }
     }
 
-    private static byte[] BuildIco(string sourcePath)
+    private static byte[] BuildIco(string sourcePath, bool pngOnly = false)
     {
         ImageSource? loaded = Appearance.LoadIconSource(sourcePath);
         if (loaded is not BitmapSource source) return Array.Empty<byte>();
@@ -291,7 +309,7 @@ public static class ShortcutIcon
         {
             // 256 先用 PNG 壓縮；細尺寸用 BMP/DIB（Explorer 標準
             // 抽圖路徑，PNG 細圖會抽唔到出 generic 藍格）。
-            if (size < 256)
+            if (size < 256 && !pngOnly)
             {
                 pngs.Add((size, BuildDib(source, size)));
                 continue;
@@ -443,6 +461,8 @@ public static class ShortcutIcon
         string exePath = Environment.ProcessPath ?? "";
         string exeName = Path.GetFileName(exePath);
         int found = 0, updated = 0;
+        int desktopFound = 0, desktopUpdated = 0;
+        bool desktopPhase = true;
         var notes = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool cacheRefreshed = false;
@@ -461,12 +481,15 @@ public static class ShortcutIcon
                 try
                 {
                     (bool ours, bool ok, string note) =
-                        UpdateOneShortcut(lnk, exeName, iconFile);
+                        UpdateOneShortcut(lnk, exeName, iconFile,
+                            forceReextract: desktopPhase && userInitiated);
                     if (!ours) continue;
                     found++;
+                    if (desktopPhase) desktopFound++;
                     if (ok)
                     {
                         updated++;
+                        if (desktopPhase) desktopUpdated++;
                         // 診斷記錄埋成功邊啲捷徑：桌面冇轉嗰陣
                         // 睇 log 就知桌面嗰個有冇被搵到同寫入，
                         // 唔使估係掃唔到定快取問題。
@@ -479,6 +502,21 @@ public static class ShortcutIcon
                     notes.Add($"{lnk}: {ex.GetType().Name}");
                 }
             }
+            // 用戶親手換圖但桌面一個本程式捷徑都搵唔到（桌面嗰個
+            // 可能係 exe 本身/釘選，唔係 .lnk，改極都唔會轉）：
+            // 補建一個桌面捷徑並套新圖，唔好靜默當成功。
+            if (desktopPhase && userInitiated && iconFile != null && desktopFound == 0)
+            {
+                (bool ok, string note) =
+                    CreateDesktopShortcut(exePath, iconFile);
+                notes.Add(note);
+                if (ok)
+                {
+                    found++; updated++;
+                    desktopFound++; desktopUpdated++;
+                }
+            }
+            desktopPhase = false;
             // 桌面嗰批寫完即通知 Explorer 重畫，唔等開始選單掃完。
             if (updated > 0)
             {
@@ -496,8 +534,10 @@ public static class ShortcutIcon
             }
         }
         string detail =
-            $"icon={(iconFile ?? "<default>")} found={found} " +
-            $"updated={updated}" +
+            $"icon={(iconFile ?? "<default>")} " +
+            $"extract={(iconFile == null ? "n/a" : CanExtractIcon(iconFile) ? "ok" : "FAIL")} " +
+            $"desktop={desktopUpdated}/{desktopFound} " +
+            $"found={found} updated={updated}" +
             (notes.Count > 0 ? " | " + string.Join("; ", notes) : "");
         return (found, updated, detail, false);
     }
@@ -582,7 +622,8 @@ public static class ShortcutIcon
 
     // 回傳 (係咪本程式捷徑, 係咪寫入並回讀驗證成功, 失敗原因)。
     private static (bool Ours, bool Ok, string Note) UpdateOneShortcut(
-        string lnkPath, string exeName, string? iconFile)
+        string lnkPath, string exeName, string? iconFile,
+        bool forceReextract = false)
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
@@ -634,7 +675,8 @@ public static class ShortcutIcon
                     // 已經係預設都要通知重畫：Explorer 快取可能仲
                     // 顯示緊舊自訂圖，唔通知就係「還原咗冇轉」。
                     NotifyShellItemChanged(lnkPath);
-                    return (true, true, "already default");
+                    if (forceReextract) ForceExplorerReextract(lnkPath);
+                    return (true, true, $"already default target={targetPath}");
                 }
                 if (index == 0 && string.Equals(current.ToString(),
                         location, StringComparison.OrdinalIgnoreCase)
@@ -644,7 +686,8 @@ public static class ShortcutIcon
                     // 用戶再揀同一張圖要逼 Explorer 重畫，唔好靜默
                     // 當完成乜都唔做。
                     NotifyShellItemChanged(lnkPath);
-                    return (true, true, "already set");
+                    if (forceReextract) ForceExplorerReextract(lnkPath);
+                    return (true, true, $"already set target={targetPath}");
                 }
                 hr = link.SetIconLocation(location, 0);
                 if (hr != 0) return (true, false, $"SetIcon hr={hr:X8}");
@@ -659,7 +702,10 @@ public static class ShortcutIcon
                 // 回讀驗證：重新載入確認 IconLocation 真係寫咗，
                 // 唔再 code 有就算數。
                 if (VerifyIconLocation(lnkPath, location))
-                    return (true, true, "");
+                {
+                    if (forceReextract) ForceExplorerReextract(lnkPath);
+                    return (true, true, $"target={targetPath}");
+                }
                 if (attempt == 1)
                     return (true, false, "verify mismatch");
             }
@@ -743,13 +789,152 @@ public static class ShortcutIcon
             using var proc = Process.Start(new ProcessStartInfo
             {
                 FileName = exe,
-                Arguments = "-show",
+                Arguments = "-ClearIconCache",
                 UseShellExecute = false,
                 CreateNoWindow = true,
             });
             proc?.WaitForExit(3000);
+            // Win11 -show 同 -ClearIconCache 各有講法邊個有效，
+            // 兩個都行（無害），唔賭其中一個。
+            using var proc2 = Process.Start(new ProcessStartInfo
+            {
+                FileName = exe,
+                Arguments = "-show",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            proc2?.WaitForExit(3000);
         }
         catch { }
+    }
+
+    // 逼 Explorer 當捷徑係新項目重新抽圖：SHChangeNotify 同
+    // ie4uinit 喺 Win11 桌面經常唔觸發重抽（beta1.37/1.38 實測
+    // 換新圖桌面仍然冇轉），但檔案刪除再出現 Explorer 一定重讀。
+    // 搬去非 .lnk 暫名、通知刪除、搬返原名、通知建立；內容原封
+    // 不動（目標/參數/AUMID 全部保留），同名同路徑桌面位置不變。
+    private static void ForceExplorerReextract(string lnkPath)
+    {
+        // 工作列/開始釘選捷徑搬走再搬返有機會俾 shell 當取消
+        // 釘選，嗰啲淨通知唔搬；桌面捷徑先行呢招。
+        if (lnkPath.Contains(@"\User Pinned\",
+                StringComparison.OrdinalIgnoreCase))
+            return;
+        string tmp = lnkPath + ".iconrefresh";
+        try
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+            File.Move(lnkPath, tmp);
+            NotifyShellItemDeleted(lnkPath);
+            Thread.Sleep(120);
+            File.Move(tmp, lnkPath);
+            NotifyShellItemCreated(lnkPath);
+            NotifyShellItemChanged(lnkPath);
+        }
+        catch
+        {
+            // 搬唔到/搬返唔到都要盡力還原，唔好整唔見用戶捷徑。
+            try
+            {
+                if (!File.Exists(lnkPath) && File.Exists(tmp))
+                    File.Move(tmp, lnkPath);
+            }
+            catch { }
+        }
+    }
+
+    private static void NotifyShellItemDeleted(string path)
+        => NotifyShellPath(0x00000004, path); // SHCNE_DELETE
+
+    private static void NotifyShellItemCreated(string path)
+        => NotifyShellPath(0x00000002, path); // SHCNE_CREATE
+
+    private static void NotifyShellPath(int eventId, string path)
+    {
+        const uint SHCNF_PATHW = 0x0005;
+        const uint SHCNF_FLUSH = 0x1000;
+        IntPtr ptr = Marshal.StringToHGlobalUni(path);
+        try
+        {
+            SHChangeNotify(eventId, SHCNF_PATHW | SHCNF_FLUSH,
+                ptr, IntPtr.Zero);
+        }
+        finally { Marshal.FreeHGlobal(ptr); }
+    }
+
+    // 用 shell 私有抽圖驗證 .ico 喺桌面常用尺寸（48）真係抽到，
+    // 抽唔到 Explorer 會靜默用返目標 exe 圖示。
+    private static bool CanExtractIcon(string iconFile)
+    {
+        try
+        {
+            var icons = new IntPtr[1];
+            var ids = new uint[1];
+            uint got = PrivateExtractIcons(iconFile, 0, 48, 48,
+                icons, ids, 1, 0);
+            if (got == 0 || icons[0] == IntPtr.Zero) return false;
+            DestroyIcon(icons[0]);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PrivateExtractIcons(
+        string szFileName, int nIconIndex, int cxIcon, int cyIcon,
+        IntPtr[] phicon, uint[] piconid, uint nIcons, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
+    // 桌面冇本程式捷徑嗰陣補建一個（目標指 Velopack 根目錄
+    // stub，更新後路徑不變），並即套新圖。
+    private static (bool Ok, string Note) CreateDesktopShortcut(
+        string exePath, string? iconFile)
+    {
+        try
+        {
+            string desktop = Environment.GetFolderPath(
+                Environment.SpecialFolder.DesktopDirectory);
+            if (desktop.Length == 0 || !Directory.Exists(desktop))
+                return (false, "desktop shortcut missing, no desktop dir");
+            string installRoot = Path.GetDirectoryName(
+                Path.GetDirectoryName(exePath) ?? "") ?? "";
+            string stub = Path.Combine(installRoot,
+                "MusicPlayerNative.exe");
+            string target = File.Exists(stub) ? stub : exePath;
+            string lnk = Path.Combine(desktop,
+                "Music Player Native.lnk");
+            var linkType = Type.GetTypeFromCLSID(
+                new Guid("00021401-0000-0000-C000-000000000046"));
+            if (linkType == null)
+                return (false, "desktop shortcut missing, no ShellLink");
+            object? instance = Activator.CreateInstance(linkType);
+            if (instance is not IShellLinkW link
+                || instance is not IPersistFile persist)
+                return (false, "desktop shortcut missing, no IShellLinkW");
+            try
+            {
+                link.SetPath(target);
+                link.SetWorkingDirectory(
+                    Path.GetDirectoryName(target) ?? "");
+                link.SetDescription("Music Player Native");
+                link.SetIconLocation(iconFile ?? target, 0);
+                int hr = persist.Save(lnk, true);
+                if (hr != 0)
+                    return (false,
+                        $"desktop shortcut create Save hr={hr:X8}");
+            }
+            finally { Marshal.ReleaseComObject(instance); }
+            NotifyShellItemCreated(lnk);
+            NotifyShellItemChanged(lnk);
+            return (true, $"{lnk}: created target={target}");
+        }
+        catch (Exception ex)
+        {
+            return (false,
+                $"desktop shortcut create {ex.GetType().Name}");
+        }
     }
 
     // 強制 Explorer 刷新圖示快取，桌面即刻重畫新圖，

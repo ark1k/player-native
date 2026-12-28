@@ -38,12 +38,21 @@ public partial class MainWindow
         double fromX = ViewToggleIndicatorTransform.X;
         double fromW = ViewToggleIndicator.ActualWidth > 0
             ? ViewToggleIndicator.ActualWidth : width;
-        var start = DateTime.UtcNow;
         double ms = Motion.DurationMs(240); // 柔和滑動，唔突出
+        // RenderingTime 同幀同步，唔用 DateTime.UtcNow
+        // （約 15.6ms 粒度，膠囊滑動會跳格）。
+        TimeSpan? lastFrame = null;
+        double elapsed = 0;
         EventHandler? handler = null;
-        handler = (_, _) =>
+        handler = (_, args) =>
         {
-            double t = (DateTime.UtcNow - start).TotalMilliseconds / ms;
+            var now = ((System.Windows.Media.RenderingEventArgs)args)
+                .RenderingTime;
+            if (lastFrame.HasValue)
+                elapsed += Math.Min(
+                    (now - lastFrame.Value).TotalMilliseconds, 33);
+            lastFrame = now;
+            double t = elapsed / ms;
             if (t >= 1)
             {
                 CompositionTarget.Rendering -= handler;

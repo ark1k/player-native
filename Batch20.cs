@@ -370,6 +370,11 @@ public partial class MainWindow
 
     // 設定分類：頂部橫排膠囊，撳邊個只顯示邊個卡（照預覽）。
     private string _settingsCat = "library";
+    // 分類滑動指示世代守衛：快速連撳舊動畫唔好覆寫新位置。
+    private int _settingsCatSlideGen;
+    // 指示未成功放過（設定頁未開／未排版）就唔好由 0 滑入嚟，
+    // 第一次有實際位置嗰陣直接到位。
+    private bool _settingsCatIndicatorPlaced;
 
     private void SettingsCat_Click(object sender, RoutedEventArgs e)
     {
@@ -399,19 +404,115 @@ public partial class MainWindow
         {
             if (child is not Button b) continue;
             bool active = (b.Tag as string) == cat;
-            b.SetResourceReference(Button.BackgroundProperty,
-                active ? "AccentBrush" : "SelectedBrush");
+            // 掣本身透明底：主色由後面滑動膠囊顯示（照出面
+            // 清單／專輯分組切換），唔加成行背景 box。唔透明
+            // 嘅話膠囊滑過中間啲掣會俾佢哋嘅底色遮住。
+            b.Background = Brushes.Transparent;
             b.SetResourceReference(Button.ForegroundProperty,
                 active ? "OnAccentBrush" : "TextBrush");
-            b.SetResourceReference(Button.BorderBrushProperty,
-                active ? "AccentBrush" : "BorderBrush");
+            if (active) b.BorderBrush = Brushes.Transparent;
+            else b.SetResourceReference(Button.BorderBrushProperty,
+                "BorderBrush");
             b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Medium;
         }
+        SlideSettingsCatIndicator();
         SettingsScrollViewer.ScrollToTop();
         var activePanel = panels.FirstOrDefault(p => p.Key == cat).Panel;
         if (activePanel != null) AnimateSettingsCategory(activePanel);
         if (cat == "discord") RefreshDiscordPreview();
     }
+
+    // 設定分類滑動指示：照出面清單／專輯分組切換嗰種 motion
+    // （240ms cubic ease-out、RenderingTime 同幀同步），主色膠囊
+    // 喺掣後面滑去新分類，闊度跟目標掣（九格均分、尾格冇右
+    // 邊距所以闊少少）。跟界面動畫開關同速度，熄咗即時到位。
+    private void SlideSettingsCatIndicator(bool snap = false)
+    {
+        Button? active = null;
+        foreach (var child in SettingsCatBar.Children)
+            if (child is Button b && (b.Tag as string) == _settingsCat)
+                active = b;
+        if (active == null
+            || SettingsPanel.Visibility != Visibility.Visible
+            || active.ActualWidth <= 0 || active.ActualHeight <= 0)
+        {
+            // 設定頁收起／未排版：記住未放好，開頁排版完成
+            // （SizeChanged）嗰陣直接到位，唔由左邊滑入嚟。
+            _settingsCatIndicatorPlaced = false;
+            return;
+        }
+        Point pos;
+        try
+        {
+            pos = active.TransformToAncestor(SettingsCatBarWrap)
+                .Transform(new Point(0, 0));
+        }
+        catch
+        {
+            _settingsCatIndicatorPlaced = false;
+            return;
+        }
+        double targetX = pos.X;
+        double targetW = active.ActualWidth;
+        SettingsCatIndicator.Height = active.ActualHeight;
+        SettingsCatIndicatorTransform.Y = pos.Y;
+        if (snap || !_settingsCatIndicatorPlaced
+            || !IsLoaded || !Motion.Enabled)
+        {
+            _settingsCatSlideGen++;
+            SettingsCatIndicatorTransform.X = targetX;
+            SettingsCatIndicator.Width = targetW;
+            _settingsCatIndicatorPlaced = true;
+            return;
+        }
+        double fromX = SettingsCatIndicatorTransform.X;
+        double fromW = SettingsCatIndicator.Width > 0
+            ? SettingsCatIndicator.Width : targetW;
+        if (Math.Abs(fromX - targetX) < 0.5
+            && Math.Abs(fromW - targetW) < 0.5)
+        {
+            SettingsCatIndicatorTransform.X = targetX;
+            SettingsCatIndicator.Width = targetW;
+            return;
+        }
+        int gen = ++_settingsCatSlideGen;
+        double ms = Motion.DurationMs(240);
+        TimeSpan? lastFrame = null;
+        double elapsed = 0;
+        EventHandler? handler = null;
+        handler = (_, args) =>
+        {
+            if (gen != _settingsCatSlideGen)
+            {
+                CompositionTarget.Rendering -= handler;
+                return;
+            }
+            var now = ((RenderingEventArgs)args).RenderingTime;
+            if (lastFrame.HasValue)
+                elapsed += Math.Min(
+                    (now - lastFrame.Value).TotalMilliseconds, 33);
+            lastFrame = now;
+            double t = ms <= 0 ? 1 : elapsed / ms;
+            if (t >= 1)
+            {
+                CompositionTarget.Rendering -= handler;
+                SettingsCatIndicatorTransform.X = targetX;
+                SettingsCatIndicator.Width = targetW;
+                return;
+            }
+            double e = 1 - Math.Pow(1 - t, 3);
+            SettingsCatIndicatorTransform.X =
+                fromX + (targetX - fromX) * e;
+            SettingsCatIndicator.Width =
+                fromW + (targetW - fromW) * e;
+        };
+        CompositionTarget.Rendering += handler;
+    }
+
+    // 分類行大細變（開設定頁排版、拉窗、收起左右欄、介面
+    // 縮放）：膠囊直接跟返而家分類嘅新位置，唔留舊座標。
+    private void SettingsCatBar_SizeChanged(object sender,
+        SizeChangedEventArgs e) => SlideSettingsCatIndicator(snap: true);
 
     private void StyleSettingCombos(DependencyObject root)
     {
@@ -528,8 +629,7 @@ public partial class MainWindow
         appearance.Children.Add(bgRow);
         var bgHint = new TextBlock
         {
-            Text = "背景圖片直接讀取原檔位置，不複製圖片，也不建立磁碟快取；"
-                + "移動或刪除原檔後，背景會失效。",
+            Text = "直接讀取原檔，移動或刪除原檔後背景會失效。",
             FontSize = 12, Margin = new Thickness(0, 6, 0, 0),
             TextWrapping = TextWrapping.Wrap,
         };
@@ -574,13 +674,9 @@ public partial class MainWindow
                 ("none", "無（跟主題背景）"),
                 ("mica", "Mica（Windows 11）"),
                 ("mica-alt", "Mica Alt（Windows 11）"),
-                ("acrylic", "Acrylic"),
+                ("acrylic", "Acrylic（Windows 10 1803 或以上）"),
             },
-            note: "優先次序：自訂背景圖片／純色優先於窗口材質；"
-                + "有自訂背景時材質暫時不顯示，清除背景即自動顯示。"
-                + "磨砂玻璃只影響面板透明度，可與材質同時開。"
-                + "Mica 需要 Windows 11，Acrylic 需要 Windows 10 1803 或以上，"
-                + "不支援時自動還原主題背景。ui_V2 保留 XP 外觀，不顯示材質。"));
+            note: "自訂背景優先於材質，不支援時自動還原主題背景。"));
 
         // 音訊（輸出裝置/無縫/正常化/淡入淡出/EQ 滑桿喺 XAML 卡入面）
         audio.Children.Add(SettingSlider("reverbMix", "混響", 0, 100, 0, "%"));

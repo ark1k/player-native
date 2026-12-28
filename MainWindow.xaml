@@ -181,7 +181,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.38" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.39" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -693,6 +693,7 @@
                             <Grid Grid.Column="1" Width="44" Height="44" VerticalAlignment="Center" HorizontalAlignment="Left">
                                 <Border CornerRadius="{DynamicResource CoverCornerRadius}" Background="{DynamicResource SelectedBrush}" ClipToBounds="True">
                                     <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="20" Height="20" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image Source="{Binding CoverThumb}" Stretch="UniformToFill" Loaded="CoverImage_Loaded"
+                                           RenderOptions.BitmapScalingMode="Linear"
                                            DataContextChanged="CoverImage_DataContextChanged"/></Grid>
                                 </Border>
                                 <Button x:Name="CoverPlayButton" Opacity="0" Cursor="Hand"
@@ -822,8 +823,20 @@
                     </Grid>
                     <TextBlock Text="分類橫排，選擇分類只顯示該類設定。" FontSize="12.5" Margin="0,4,0,14"
                                Foreground="{DynamicResource MutedBrush}"/>
-                    <!-- 分類掣拉橫均分成行闊度、大粒啲字唔迫（九格均分） -->
-                    <UniformGrid x:Name="SettingsCatBar" Rows="1">
+                    <!-- 分類掣拉橫均分成行闊度、大粒啲字唔迫（九格均分）。
+                         滑動指示照出面清單／專輯分組切換：主色膠囊喺掣
+                         後面滑去新分類，唔加成行背景 box；掣本身透明底
+                         先睇到膠囊滑過，邊框保留。 -->
+                    <Grid x:Name="SettingsCatBarWrap">
+                        <Border x:Name="SettingsCatIndicator" Width="0" Height="46"
+                                CornerRadius="16" Background="{DynamicResource AccentBrush}"
+                                BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+                                HorizontalAlignment="Left" VerticalAlignment="Top"
+                                IsHitTestVisible="False" SnapsToDevicePixels="True">
+                            <Border.RenderTransform><TranslateTransform x:Name="SettingsCatIndicatorTransform"/></Border.RenderTransform>
+                        </Border>
+                    <UniformGrid x:Name="SettingsCatBar" Rows="1"
+                                 SizeChanged="SettingsCatBar_SizeChanged">
                         <Button Tag="library" Content="音樂庫" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
                         <Button Tag="playlists" Content="播放清單" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
                         <Button Tag="playback" Content="播放" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
@@ -834,6 +847,7 @@
                         <Button Tag="performance" Content="效能" Height="46" Padding="10,0" FontSize="15" Margin="0,0,8,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
                         <Button Tag="diagnostics" Content="診斷" Height="46" Padding="10,0" FontSize="15" Margin="0,0,0,10" BorderThickness="1" Style="{StaticResource PillTabButton}" Click="SettingsCat_Click"/>
                     </UniformGrid>
+                    </Grid>
                     <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,2,0,16"/>
                 </StackPanel>
                 <ScrollViewer x:Name="SettingsScrollViewer" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
@@ -1183,10 +1197,10 @@
                         <Button x:Name="PlayButton" Width="36" Height="36" Margin="10,0"
                                 Background="{DynamicResource PlayerAccentBrush}" Foreground="{DynamicResource PlayerOnAccentBrush}"
                                 Click="PlayButton_Click" ToolTip="播放／暫停">
-                            <Grid>
-                                <Path x:Name="PlayIcon" Data="M8 5.5v13l11-6.5Z" Fill="{DynamicResource PlayerOnAccentBrush}" Width="20" Height="20" Stretch="Uniform" Margin="3,0,0,0"/>
-                                <Path x:Name="PauseIcon" Data="M7 5h3.5v14H7Z M13.5 5H17v14h-3.5Z" Fill="{DynamicResource PlayerOnAccentBrush}" Width="20" Height="20" Stretch="Uniform" Visibility="Collapsed"/>
-                            </Grid>
+                            <!-- 播放/暫停係同一條 path 做 shape morph
+                                 （Motion.MorphPlayPause 逐格郁頂點），
+                                 Data 喺 code 度起，唔再兩張圖互換。 -->
+                            <Path x:Name="PlayIcon" Fill="{DynamicResource PlayerOnAccentBrush}" Width="20" Height="20" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             <Button.Template>
                                 <ControlTemplate TargetType="Button">
                                     <!-- 播放掣之前得 hover 變淡、冇按壓縮放，
@@ -1297,16 +1311,13 @@
                     </Button>
                     <Button x:Name="MuteButton" Width="32" Height="32" Margin="8,0,2,0" VerticalAlignment="Center"
                             Click="MuteButton_Click" ToolTip="靜音">
-                        <Grid>
-                            <Viewbox x:Name="MuteVolIcon" Width="20" Height="20"><Canvas Width="24" Height="24">
-                                <Path Data="M11 5L6 9H2v6h4l5 4Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                                <Path Data="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9.4 9.4 0 0 1 0 13" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                            </Canvas></Viewbox>
-                            <Viewbox x:Name="MuteOffIcon" Visibility="Collapsed" Width="20" Height="20"><Canvas Width="24" Height="24">
-                                <Path Data="M11 5L6 9H2v6h4l5 4Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                                <Path Data="M22 9l-6 6M16 9l6 6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
-                            </Canvas></Viewbox>
-                        </Grid>
+                        <!-- 靜音圖示 shape morph（Motion.MorphMute）：
+                             喇叭身靜態，右邊同一條 path 喺聲波弧線
+                             同交叉之間逐格變形，Data 由 code 砌。 -->
+                        <Viewbox x:Name="MuteIcon" Width="20" Height="20"><Canvas Width="24" Height="24">
+                            <Path Data="M11 5L6 9H2v6h4l5 4Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                            <Path x:Name="MuteMorphPath" Data="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9.4 9.4 0 0 1 0 13" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"/>
+                        </Canvas></Viewbox>
                     </Button>
                     <Slider x:Name="VolumeSlider" Style="{StaticResource FlatSliderMuted}" Width="96"
                             Minimum="0" Maximum="100" Value="80" IsMoveToPointEnabled="True"

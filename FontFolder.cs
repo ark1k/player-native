@@ -287,10 +287,8 @@ public partial class MainWindow
 
         var hint = new TextBlock
         {
-            Text = "將下載的字體解壓縮後，把 .ttf／.otf／.ttc 檔案"
-                + "放入字體資料夾（子資料夾亦可），再按「重新整理"
-                + "字體清單」即可在上面選擇，不需安裝到 Windows。"
-                + "字體缺少的中文字會自動用 Microsoft JhengHei UI 補上。",
+            Text = "把解壓後的 .ttf／.otf／.ttc 放入字體資料夾，"
+                + "再重新整理清單即可選擇。",
             FontSize = 12, Margin = new Thickness(0, 6, 0, 0),
             TextWrapping = TextWrapping.Wrap,
         };

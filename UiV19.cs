@@ -80,6 +80,41 @@ public partial class MainWindow
     // 記住上次定寬嘅全闊，反向嗰陣沿用，內容永遠全闊滑出入。
     private readonly Dictionary<ColumnDefinition, double> _colFrozenFullWidth = new();
 
+    // ---------- 主清單重排節流（欄寬動畫／拉窗期間） ----------
+    // 欄寬逐幀變，主清單每幀全寬重排：虛擬化快取 0.5 版上下
+    // 令已實現行約係可見兩倍（清單約 30 行），快取嗰半睇唔到
+    // 都照逐幀量度文字截斷／星號欄分配。動畫期間暫時將可見
+    // 主清單快取縮到 0，逐幀淨重排可見行；完咗還原 0.5 版，
+    // 捲動手感不變。背景漂移同時暫停相位（全窗層逐幀重合成
+    // 唔同清單重排爭幀）。左右欄同時動畫／拉窗疊加用計數，
+    // 最後一個完先還原。
+    private int _mainListThrottleCount;
+    private readonly List<ListBox> _throttledMainLists = new();
+
+    private void BeginMainListLayoutThrottle()
+    {
+        if (_mainListThrottleCount++ > 0) return;
+        foreach (var list in new[] { TrackList, AlbumList })
+        {
+            if (list.Visibility != Visibility.Visible) continue;
+            VirtualizingPanel.SetCacheLength(list,
+                new VirtualizationCacheLength(0));
+            _throttledMainLists.Add(list);
+        }
+        BackgroundDrift.Hold();
+    }
+
+    private void EndMainListLayoutThrottle()
+    {
+        if (_mainListThrottleCount <= 0) return;
+        if (--_mainListThrottleCount > 0) return;
+        foreach (var list in _throttledMainLists)
+            VirtualizingPanel.SetCacheLength(list,
+                new VirtualizationCacheLength(0.5, 0.5));
+        _throttledMainLists.Clear();
+        BackgroundDrift.Release();
+    }
+
     // 直接定欄寬（轉 UI／收起側欄唔動畫）前取消進行中動畫：
     // 唔取消嘅話逐幀 handler 會覆寫返新闊度，定寬裁剪
     // （child 固定 Width + ClipToBounds）亦會留低唔還原。
@@ -150,9 +185,16 @@ public partial class MainWindow
                 _colFrozenFullWidth[col] = fullWidth;
             }
         }
+        BeginMainListLayoutThrottle();
+        bool throttleHeld = true;
         void Cleanup()
         {
             _colFrozenFullWidth.Remove(col);
+            if (throttleHeld)
+            {
+                throttleHeld = false;
+                EndMainListLayoutThrottle();
+            }
             if (!frozeChild || child == null || panel == null) return;
             frozeChild = false;
             child.Width = double.NaN;
@@ -240,8 +282,31 @@ public partial class MainWindow
         _lastListScrollMs > 0
         && Environment.TickCount64 - _lastListScrollMs < 180;
 
+    private bool _resizeThrottled;
+    private System.Windows.Threading.DispatcherTimer? _resizeThrottleTimer;
+
     private void InitSmoothScroll()
     {
+        // 拉窗改大細同欄寬動畫同一病：主清單逐幀全寬重排，
+        // 快取行白量度。拉緊嗰陣節流，停低 180ms 先還原快取
+        // （還原嗰下實現返快取行，唔好喺拉緊中途做）。
+        RootGrid.SizeChanged += (_, _) =>
+        {
+            if (!_resizeThrottled)
+            {
+                _resizeThrottled = true;
+                BeginMainListLayoutThrottle();
+            }
+            _resizeThrottleTimer ??=
+                new System.Windows.Threading.DispatcherTimer
+                {
+                    Interval = TimeSpan.FromMilliseconds(180),
+                };
+            _resizeThrottleTimer.Tick -= ResizeThrottleTimer_Tick;
+            _resizeThrottleTimer.Tick += ResizeThrottleTimer_Tick;
+            _resizeThrottleTimer.Stop();
+            _resizeThrottleTimer.Start();
+        };
         foreach (var list in new ListBox[]
                  { AlbumList, TrackList, AlbumNavList, FsQueueList, QueueList })
         {
@@ -252,6 +317,14 @@ public partial class MainWindow
             list.Loaded += (_, _) =>
                 HookScrollStamp(FindScrollViewer(list));
         }
+    }
+
+    private void ResizeThrottleTimer_Tick(object? sender, EventArgs e)
+    {
+        _resizeThrottleTimer?.Stop();
+        if (!_resizeThrottled) return;
+        _resizeThrottled = false;
+        EndMainListLayoutThrottle();
     }
 
     private void HookScrollStamp(ScrollViewer? sv)

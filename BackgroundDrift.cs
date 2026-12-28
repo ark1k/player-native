@@ -35,6 +35,16 @@ public static class BackgroundDrift
     private static double _phase; // 1 = 100% 速度下行完一程（26 秒）
     private static bool _wasEnabled;
     private static TimeSpan? _lastTime;
+    // 欄寬動畫期間暫停相位（UiV19 BeginMainListLayoutThrottle）：
+    // 全窗背景層逐幀 transform 重合成，同主清單逐幀重排疊埋
+    // 就係收起左右欄 lag 嘅其中一截。暫停 320ms 肉眼唔覺，
+    // 相位唔推進、唔跳位，放行後接返原姿勢繼續漂。
+    private static int _holdCount;
+    public static void Hold() => _holdCount++;
+    public static void Release()
+    {
+        if (_holdCount > 0) _holdCount--;
+    }
 
     // 「動畫背景」開關（預設開，跟設定頁 SettingCheck def 一致）。
     public static bool Enabled => AppSettings.Get("animatedBg") != "0";
@@ -95,6 +105,7 @@ public static class BackgroundDrift
             ? (args.RenderingTime - _lastTime.Value).TotalSeconds
             : 0;
         _lastTime = args.RenderingTime;
+        if (_holdCount > 0) return; // 相位停喺原地，唔寫 transform
         if (dt < 0) dt = 0;
         if (dt > 0.1) dt = 0.1;
         // 背景速度照舊版：100% = 26 秒一程，300% ≈ 8.7 秒，

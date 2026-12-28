@@ -285,6 +285,41 @@ public partial class MainWindow
     }
 
     // ---------- 迷你播放器 ----------
+    // 迷你窗歌詞區開住：主窗右欄收起都要載入歌詞，唔好
+    // LoadLyricsAsync 因為面板收起就淨記 pending，迷你窗
+    // 展開咗都冇詞。還原主窗嗰陣熄返，唔好之後切歌仲
+    // 白載；再開迷你窗跟返佢記住嘅開關狀態。
+    private bool _miniLyricsWanted;
+
+    public void SetMiniLyricsWanted(bool wanted)
+    {
+        _miniLyricsWanted = wanted;
+        if (wanted && _current != null
+            && _lyricLinesTrackPath != _current.Path)
+            _ = LoadLyricsAsync(_current);
+    }
+
+    // 迷你窗共用主窗同一份同步歌詞清單同高亮行，唔自己
+    // 再搵一次；清單換咗 reference 迷你窗同步嗰陣跟返。
+    public System.Collections.Generic.IReadOnlyList<LyricLine>
+        MiniLyricLines => _lyricLines;
+
+    public int MiniActiveLyricIndex => _activeLyricIndex;
+
+    public void CenterMiniLyric(
+        System.Windows.Controls.ListBox list, int idx,
+        bool instant = false)
+    {
+        if (idx < 0)
+        {
+            // 未唱到第一行（前奏）：捲返頂，唔好停喺上一首位置
+            var sv = FindScrollViewer(list);
+            sv?.ScrollToVerticalOffset(0);
+            return;
+        }
+        CenterLyricLine(list, idx, instant: instant);
+    }
+
     private void MiniButton_Click(object sender, RoutedEventArgs e) => OpenMini();
 
     private void OpenMini()
@@ -294,6 +329,7 @@ public partial class MainWindow
             _mini = new MiniWindow(this);
             _mini.Loaded += (_, _) => HookAppCommand(_mini);
         }
+        SetMiniLyricsWanted(_mini.LyricsOpen);
         _mini.SyncFromMain();
         _mini.Show();
         _mini.Activate();
@@ -302,6 +338,7 @@ public partial class MainWindow
 
     public void RestoreFromMini()
     {
+        _miniLyricsWanted = false;
         _mini?.Hide();
         Show();
         Activate();

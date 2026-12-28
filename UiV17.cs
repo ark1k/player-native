@@ -192,7 +192,16 @@ public partial class MainWindow
         double target = (_sidebarCollapsed || !_lyricsVisible) ? 220 : 180;
         int gen = ++_albumCoverAnimGen;
         double from = _albumCoverSize;
-        double ms = animate ? Motion.DurationMs(320) : 0;
+        // 清單檢視（或全螢幕蓋住主區）嗰陣專輯清單收起咗，
+        // 封面放大根本睇唔到；之前照逐幀改晒百幾張專輯區塊
+        // CoverSize（每張三個 PropertyChanged，隱藏容器綁定
+        // 跟住失效），同清單逐幀重排疊埋——用戶回報清單收起
+        // 左右欄 lag、專輯分組冇事，正係呢截多出嚟嘅白做。
+        // 睇唔到就即時到位，切返專輯分組已經係啱尺寸。
+        bool albumVisible = AlbumList.Visibility == Visibility.Visible
+            && !_fullscreen;
+        double ms = animate && albumVisible
+            ? Motion.DurationMs(320) : 0;
         if (!IsLoaded || ms <= 0 || Math.Abs(from - target) < 0.5)
         {
             SetAlbumCoverSize(target);
@@ -230,6 +239,9 @@ public partial class MainWindow
 
     private void SetAlbumCoverSize(double size)
     {
+        // 同一整數尺寸唔重寫百幾張區塊（動畫頭尾幾幀 eased
+        // 值四捨五入後不變，之前照逐張通知）。
+        if (Math.Abs(_albumCoverSize - size) < 0.01) return;
         _albumCoverSize = size;
         foreach (var b in _albumBlocks) b.CoverSize = size;
     }

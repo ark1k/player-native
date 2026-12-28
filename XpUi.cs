@@ -693,15 +693,12 @@ public partial class MainWindow
         {
             PlayButton.Background = MetalPlay();
             PlayIcon.Fill = B("#17365D");
-            PauseIcon.Fill = B("#17365D");
         }
         else
         {
             PlayButton.SetResourceReference(
                 Button.BackgroundProperty, "PlayerAccentBrush");
             PlayIcon.SetResourceReference(
-                System.Windows.Shapes.Shape.FillProperty, "PlayerOnAccentBrush");
-            PauseIcon.SetResourceReference(
                 System.Windows.Shapes.Shape.FillProperty, "PlayerOnAccentBrush");
         }
     }

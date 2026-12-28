@@ -176,18 +176,13 @@ public partial class MainWindow
     private void UpdateMuteIcon()
     {
         bool muted = VolumeSlider.Value <= 0;
-        // 靜音圖示交叉淡化；拖音量期間重複叫、狀態冇變唔重播
+        // 靜音圖示 shape morph：聲波弧線變交叉/交叉彎返聲波；
+        // 第一次同步即時定形，拖音量期間重複叫、狀態冇變唔重播
         if (_muteIconState == null)
-        {
-            MuteVolIcon.Visibility = muted ? Visibility.Collapsed : Visibility.Visible;
-            MuteOffIcon.Visibility = muted ? Visibility.Visible : Visibility.Collapsed;
-        }
+            Motion.MorphMute(MuteMorphPath, MuteIcon, muted,
+                immediate: true);
         else if (_muteIconState != muted)
-        {
-            Motion.CrossfadeIcons(
-                muted ? MuteOffIcon : MuteVolIcon,
-                muted ? MuteVolIcon : MuteOffIcon);
-        }
+            Motion.MorphMute(MuteMorphPath, MuteIcon, muted);
         _muteIconState = muted;
         MuteButton.ToolTip = muted ? "取消靜音" : "靜音";
     }

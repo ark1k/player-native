@@ -284,6 +284,10 @@ public partial class MainWindow : Window
         _theme = Themes.LoadSaved();
         Themes.Apply(_theme, save: false);
         InitializeComponent();
+        // 播放掣 shape morph 圖示喺 code 起 geometry，開機未播
+        // 歌嗰陣 SyncPlayState 未行過，先定播放三角免空白掣。
+        Motion.MorphPlayPause(PlayIcon, playing: false, immediate: true);
+        _playIconState = false;
         ThemeButtonText.Text = $"主題：{_theme.Name}";
         // 注意：InitializeComponent 期間 XAML Value="80" 會觸發 ValueChanged，
         // 舊版即刻將 80 寫入設定檔覆寫存低嘅音量，之後讀返嚟永遠係 80，
@@ -1627,19 +1631,11 @@ endlessNewRound = false;
     {
         IsPlayingState = playing;
         if (_current != null) _current.IsPlayingNow = playing;
-        // 播放/暫停圖示交叉淡化＋輕放大，唔硬跳；狀態冇變
-        // （切歌重入）唔重播動畫，第一次直接定狀態。
-        if (_playIconState == null)
-        {
-            PlayIcon.Visibility = playing ? Visibility.Collapsed : Visibility.Visible;
-            PauseIcon.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
-        }
-        else if (_playIconState != playing)
-        {
-            Motion.CrossfadeIcons(
-                playing ? PauseIcon : PlayIcon,
-                playing ? PlayIcon : PauseIcon);
-        }
+        // 播放/暫停圖示 shape morph：三角形頂點逐格行成兩條
+        // 暫停柱（反之亦然），唔係兩張圖交叉淡化。狀態冇變
+        // （切歌重入）唔重播動畫。
+        if (_playIconState != playing)
+            Motion.MorphPlayPause(PlayIcon, playing);
         _playIconState = playing;
         UpdateKeepScreenOn();
         UpdateCoverRotation();

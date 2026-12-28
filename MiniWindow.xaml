@@ -1,69 +1,146 @@
 <Window x:Class="MusicPlayerNative.MiniWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Music Player Native" Icon="app.ico" Width="420" Height="104"
-        MinWidth="340" MinHeight="104" MaxHeight="104"
-        WindowStyle="None" ResizeMode="CanResizeWithGrip"
-        Background="{DynamicResource SideBrush}"
-        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-    <Grid Margin="14,10">
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="64"/>
-            <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <Border Width="56" Height="56" CornerRadius="{DynamicResource CoverCornerRadius}" VerticalAlignment="Center"
-                Background="{DynamicResource SelectedBrush}">
-            <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="24" Height="24" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="MiniCover" Stretch="UniformToFill"/></Grid>
-        </Border>
-        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0">
-            <TextBlock x:Name="MiniTitle" Text="未播放" FontSize="14" FontWeight="SemiBold"
-                       Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
-            <TextBlock x:Name="MiniArtist" Text="" FontSize="12" Margin="0,2,0,6"
-                       Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-            <Grid>
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="Music Player Native" Icon="app.ico" Width="440" Height="104"
+        MinWidth="380" MinHeight="104" MaxHeight="104"
+        WindowStyle="None" ResizeMode="CanResize"
+        Background="{DynamicResource BaseBrush}"
+        FontFamily="Segoe UI Variable Text, Microsoft JhengHei UI, Segoe UI"
+        TextOptions.TextFormattingMode="Ideal"
+        UseLayoutRounding="True">
+    <!-- 無邊框圓角跟主窗：CornerRadius 寫 24 先係實際半徑 12
+         （WPF 當直徑用），內容填滿去視窗區域邊，唔再疊 clip
+         弧，免四角露底色。CaptionHeight 0：拖窗靠 code
+         DragMove，掣唔使 IsHitTestVisibleInChrome。 -->
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="6"
+                      GlassFrameThickness="0" CornerRadius="24"
+                      UseAeroCaptionButtons="False"/>
+    </shell:WindowChrome.WindowChrome>
+    <Grid x:Name="MiniRoot">
+        <!-- 背景跟全螢幕：封面模糊放大 + 暗罩。模糊喺 code
+             用預焗細圖（Appearance.MakeBlurredBitmap），
+             唔掛即時 BlurEffect 食 RAM。 -->
+        <Image x:Name="MiniBgImage" Stretch="UniformToFill" Opacity="0.55"
+               IsHitTestVisible="False"/>
+        <Border Background="{DynamicResource BaseBrush}" Opacity="0.45"
+                IsHitTestVisible="False"/>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="104"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <!-- 橫條本體：封面、歌名歌手、進度時間、工具 -->
+            <Grid Margin="14,10">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="64"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="MiniTimeCur" Text="0:00" FontSize="11" Width="34" TextAlignment="Right"
-                           Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
-                <Grid Grid.Column="1" x:Name="MiniSeekBar" Margin="8,0" Height="16" Background="Transparent"
-                      MouseLeftButtonDown="MiniSeek_MouseDown" MouseMove="MiniSeek_MouseMove"
-                      MouseLeftButtonUp="MiniSeek_MouseUp">
-                    <Border Height="3" CornerRadius="2" Background="{DynamicResource TrackBrush}" VerticalAlignment="Center"/>
-                    <Border x:Name="MiniSeekFill" Height="3" CornerRadius="2" HorizontalAlignment="Stretch"
-                            Background="{DynamicResource AccentBrush}" VerticalAlignment="Center" RenderTransformOrigin="0,0.5">
-                        <Border.RenderTransform><ScaleTransform x:Name="MiniSeekFillScale" ScaleX="0"/></Border.RenderTransform>
-                    </Border>
-                </Grid>
-                <TextBlock Grid.Column="2" x:Name="MiniTimeDur" Text="0:00" FontSize="11" Width="34"
-                           Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
-            </Grid>
-        </StackPanel>
-        <StackPanel Grid.Column="2" VerticalAlignment="Center">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button x:Name="MiniPinButton" Width="30" Height="28"
-                        Click="MiniPin_Click"><Path Data="M12 17v5M9 3h6l1 7 3 3H5l3-3Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="16" Height="16" Stretch="Uniform"/></Button>
-                <Button Width="30" Height="28" Margin="4,0,0,0"
-                        Click="MiniExpand_Click"><Path Data="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="16" Height="16" Stretch="Uniform"/></Button>
-                <Button Width="30" Height="28" Margin="4,0,0,0"
-                        Click="MiniExpand_Click"><Path Data="M6 6l12 12M18 6L6 18" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="14" Height="14" Stretch="Uniform"/></Button>
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                <Button Width="34" Height="34" Click="MiniPrev_Click"><Path Data="M6 5v14M18 5l-9 7 9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="18" Height="18" Stretch="Uniform"/></Button>
-                <Button x:Name="MiniPlayButton" Width="38" Height="38" Margin="4,0"
-                        Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentBrush}"
-                        Click="MiniPlay_Click">
+                <Border Width="56" Height="56" CornerRadius="{DynamicResource CoverCornerRadius}" VerticalAlignment="Center"
+                        Background="{DynamicResource SelectedBrush}">
+                    <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="24" Height="24" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="MiniCover" Stretch="UniformToFill"/></Grid>
+                </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0">
+                    <TextBlock x:Name="MiniTitle" Text="未播放" FontSize="14" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="MiniArtist" Text="" FontSize="12" Margin="0,2,0,6"
+                               Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                     <Grid>
-                        <Path x:Name="MiniPlayIcon" Data="M8 5.5v13l11-6.5Z" Fill="{DynamicResource OnAccentBrush}" Width="18" Height="18" Stretch="Uniform" Margin="2,0,0,0"/>
-                        <Path x:Name="MiniPauseIcon" Data="M7 5h3.5v14H7Z M13.5 5H17v14h-3.5Z" Fill="{DynamicResource OnAccentBrush}" Width="18" Height="18" Stretch="Uniform" Visibility="Collapsed"/>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="MiniTimeCur" Text="0:00" FontSize="11" Width="34" TextAlignment="Right"
+                                   Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+                        <Grid Grid.Column="1" x:Name="MiniSeekBar" Margin="8,0" Height="16" Background="Transparent"
+                              MouseLeftButtonDown="MiniSeek_MouseDown" MouseMove="MiniSeek_MouseMove"
+                              MouseLeftButtonUp="MiniSeek_MouseUp">
+                            <Border Height="3" CornerRadius="2" Background="{DynamicResource TrackBrush}" VerticalAlignment="Center"/>
+                            <Border x:Name="MiniSeekFill" Height="3" CornerRadius="2" HorizontalAlignment="Stretch"
+                                    Background="{DynamicResource AccentBrush}" VerticalAlignment="Center" RenderTransformOrigin="0,0.5">
+                                <Border.RenderTransform><ScaleTransform x:Name="MiniSeekFillScale" ScaleX="0"/></Border.RenderTransform>
+                            </Border>
+                        </Grid>
+                        <TextBlock Grid.Column="2" x:Name="MiniTimeDur" Text="0:00" FontSize="11" Width="34"
+                                   Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
                     </Grid>
-                </Button>
-                <Button Width="34" Height="34" Click="MiniNext_Click"><Path Data="M18 5v14M6 5l9 7-9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="18" Height="18" Stretch="Uniform"/></Button>
-            </StackPanel>
-            <Slider x:Name="MiniVolume" Style="{StaticResource FlatSliderMuted}" Minimum="0" Maximum="100"
-                    Width="118" Margin="0,4,0,0" IsMoveToPointEnabled="True"
-                    ValueChanged="MiniVolume_ValueChanged"/>
-        </StackPanel>
+                </StackPanel>
+                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <!-- 歌詞掣同主窗底欄同一個咪高峰圖示；
+                             開住嗰陣 code 著主色底。撳落視窗向下
+                             展開歌詞區（transition 喺 code），
+                             唔加底時間膠囊、唔寫格式字。 -->
+                        <Button x:Name="MiniLyricsButton" Width="30" Height="28"
+                                Click="MiniLyrics_Click"><Path Data="M12,2 A3,3 0 0 0 9,5 L9,12 A3,3 0 0 0 15,12 L15,5 A3,3 0 0 0 12,2 M19,10 L19,12 A7,7 0 0 1 5,12 L5,10 M12,19 L12,22" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" Width="16" Height="16" Stretch="Uniform"/></Button>
+                        <Button x:Name="MiniPinButton" Width="30" Height="28" Margin="4,0,0,0"
+                                Click="MiniPin_Click"><Path Data="M12 17v5M9 3h6l1 7 3 3H5l3-3Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="16" Height="16" Stretch="Uniform"/></Button>
+                        <Button Width="30" Height="28" Margin="4,0,0,0"
+                                Click="MiniExpand_Click"><Path Data="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="16" Height="16" Stretch="Uniform"/></Button>
+                        <Button Width="30" Height="28" Margin="4,0,0,0"
+                                Click="MiniExpand_Click"><Path Data="M6 6l12 12M18 6L6 18" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="14" Height="14" Stretch="Uniform"/></Button>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                        <Button Width="34" Height="34" Click="MiniPrev_Click"><Path Data="M6 5v14M18 5l-9 7 9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="18" Height="18" Stretch="Uniform"/></Button>
+                        <Button x:Name="MiniPlayButton" Width="38" Height="38" Margin="4,0"
+                                Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentBrush}"
+                                Click="MiniPlay_Click">
+                            <!-- 同主窗一樣 shape morph，Data 喺 code 度起 -->
+                            <Path x:Name="MiniPlayIcon" Fill="{DynamicResource OnAccentBrush}" Width="18" Height="18" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Button>
+                        <Button Width="34" Height="34" Click="MiniNext_Click"><Path Data="M18 5v14M6 5l9 7-9 7Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="18" Height="18" Stretch="Uniform"/></Button>
+                    </StackPanel>
+                    <Slider x:Name="MiniVolume" Style="{StaticResource FlatSliderMuted}" Minimum="0" Maximum="100"
+                            Width="124" Margin="0,4,0,0" HorizontalAlignment="Right" IsMoveToPointEnabled="True"
+                            ValueChanged="MiniVolume_ValueChanged"/>
+                </StackPanel>
+            </Grid>
+            <!-- 歌詞區：固定高度內容，視窗高度動畫向下展開
+                 露出嚟，內容同時向下滑入淡入。收起嗰陣成格
+                 Collapsed，橫條版面同之前一模一樣。 -->
+            <Grid x:Name="MiniLyricsInner" Grid.Row="1" Height="172"
+                  Margin="14,0,14,12" VerticalAlignment="Top"
+                  Visibility="Collapsed" Opacity="0">
+                <Grid.RenderTransform>
+                    <TranslateTransform x:Name="MiniLyricsShift" Y="-18"/>
+                </Grid.RenderTransform>
+                <Border BorderBrush="{DynamicResource BorderBrush}"
+                        BorderThickness="0,1,0,0" Opacity="0.7"
+                        VerticalAlignment="Top" IsHitTestVisible="False"/>
+                <ListBox x:Name="MiniLyricsList" Background="Transparent" BorderThickness="0"
+                         Margin="0,6,0,0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.VerticalScrollBarVisibility="Hidden"
+                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                         VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="0.5,0.5" VirtualizingPanel.CacheLengthUnit="Page">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Focusable" Value="False"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <ContentPresenter/>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock x:Name="LineText" Text="{Binding Text}" FontSize="{Binding FontSize}" LineHeight="{Binding LineHeight}" LineStackingStrategy="BlockLineHeight"
+                                       TextWrapping="Wrap" TextAlignment="Center" Padding="10,6" Margin="0,2"
+                                       Foreground="{DynamicResource MutedBrush}"/>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                    <Setter TargetName="LineText" Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
+                                    <Setter TargetName="LineText" Property="FontWeight" Value="SemiBold"/>
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
+        </Grid>
     </Grid>
 </Window>
