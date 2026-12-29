@@ -1307,12 +1307,32 @@ public static class OnlineLyrics
 
     // 剝 emoji 核心歌名（查詢用）：emoji/變體選擇符/ZWJ/膚色修飾
     // 剝走，文字標點保留，空格收斂；顯示歌名唔變。
+    // 例外：❓❗呢類 emoji 標點唔可以成個剝走，要轉返全形
+    // 文字標點「？！」。實例診斷對照：冇 emoji 版歌名本身係
+    // 全形「？！」，淨歌名查詢保留標點，LRCLIB 返 10 個候選
+    // 入面有同步版；有 emoji 版嗰兩個係 ❓❗，之前當符號剝
+    // 走，清潔名變冇標點，同一查詢返 0 個候選，成條鏈之後
+    // 每步都係 0，永遠搵唔到。轉返全形之後，有 emoji 版嘅
+    // 清潔名查詢同冇 emoji 版搵到嗰次一模一樣。
     private static string StripEmojiTitle(string? title)
     {
         var sb = new StringBuilder();
         foreach (Rune rune in (title ?? "").EnumerateRunes())
         {
             int v = rune.Value;
+            string? punct = v switch
+            {
+                0x2753 or 0x2754 => "？", // ❓❔
+                0x2755 or 0x2757 or 0x2763 => "！", // ❕❗❣
+                0x203C => "！！", // ‼
+                0x2049 => "？！", // ⁉
+                _ => null,
+            };
+            if (punct != null)
+            {
+                sb.Append(punct);
+                continue;
+            }
             if (IsEmojiRune(rune) || v == 0xFE0F || v == 0x200D
                 || v is >= 0x1F3FB and <= 0x1F3FF || v == 0x20E3)
                 continue;
