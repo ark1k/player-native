@@ -368,10 +368,9 @@ public partial class MainWindow
         AppSettings.Set("customIcon", "");
         AppSettings.Set("iconPath", "");
         AppSettings.Flush(); // 即刻落檔，唔等去抖/關閉先存
-        // 狀態列等捷徑真係寫完先報結果，唔預先話「即時更新」。
-        StatusText.Text = "程式圖標還原中，正在更新桌面捷徑…";
-        ApplyAppearanceSettings(result => Dispatcher.BeginInvoke(
-            () => StatusText.Text = result.Message));
+        // 捷徑更新過程/結果係診斷（設定→診斷有桌面捷徑圖示
+        // 一行），唔寫狀態列。回呼要保留：非空先強制重寫捷徑。
+        ApplyAppearanceSettings(_ => { });
         RefreshAppIconChoice();
     }
 

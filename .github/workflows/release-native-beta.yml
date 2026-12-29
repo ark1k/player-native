@@ -1,9 +1,10 @@
-name: Release native beta
+name: Release native
 
 on:
   push:
     tags:
       - "native-beta*"
+      - "native-v*"
 
 permissions:
   contents: write
@@ -17,6 +18,32 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+
+      # Tag 決定版本：native-v1.0.1 = 正式版 1.0.1（非 prerelease）；
+      # native-beta1.58 = 試用版 0.1.58-beta1（prerelease，舊慣例）。
+      - name: Resolve version from tag
+        id: vars
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -like "native-v*") {
+            $version = $tag.Substring("native-v".Length)
+            $prerelease = "false"
+            $name = "Music Player Native v$version"
+            $setup = "Music-Player-Native-v$version-Setup.exe"
+          } elseif ($tag -match "^native-beta1\.(\d+)$") {
+            $version = "0.1.$($Matches[1])-beta1"
+            $prerelease = "true"
+            $name = "Music Player Native 原生試用版 beta1.$($Matches[1])"
+            $setup = "Music-Player-Native-beta1.$($Matches[1])-Setup.exe"
+          } else {
+            throw "Unrecognised tag: $tag"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
+          "name=$name" >> $env:GITHUB_OUTPUT
+          "setup=$setup" >> $env:GITHUB_OUTPUT
+          Write-Host "tag=$tag version=$version prerelease=$prerelease setup=$setup"
 
       - name: Publish (self-contained win-x64)
         run: >
@@ -36,28 +63,28 @@ jobs:
       - name: Pack installer
         shell: pwsh
         run: |
-          $version = "0.1.58-beta1"
+          $version = "${{ steps.vars.outputs.version }}"
           vpk pack --packId MusicPlayerNative --packVersion $version `
             --packDir publish --mainExe MusicPlayerNative.exe `
             --packTitle "Music Player Native" --icon src/app.ico --outputDir releases
           $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe not produced" }
-          Copy-Item $setup.FullName "Music-Player-Native-beta1.58-Setup.exe"
+          Copy-Item $setup.FullName "${{ steps.vars.outputs.setup }}"
           Remove-Item $setup.FullName
           Get-ChildItem releases
 
-      - name: Create prerelease
+      - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Music Player Native 原生試用版 beta1.58
-          prerelease: true
+          name: ${{ steps.vars.outputs.name }}
+          prerelease: ${{ steps.vars.outputs.prerelease }}
           body: |
-            WPF 原生試用版（beta1.58），與現有版分開安裝、互不覆蓋。
-            首次開啟會將現有音樂庫搬移至原生版資料夾，不用重新加歌。
-            包含：歌曲清單（虛擬化、封面縮圖）、搜尋（歌名/歌手/專輯）、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界、五套主題配色、自動更新、本地歌詞（中央/同名/內嵌，同步高亮）、播放清單、讚好、隨機/循環、接下來播放、設定（EQ/無縫/淡入淡出/正常化/輸出裝置）。
-            beta1.58 更新：音樂庫定格搬移。
+            ${{ steps.vars.outputs.name }}。
+            首次開啟會將現有音樂庫搬移至原生版資料夾，不用重新加歌，設定請重新調整。
+            包含：歌曲清單（虛擬化、封面縮圖）、搜尋（歌名/歌手/專輯）、播放控制、進度條、音量、CUE 分曲、主題配色、自動更新、本地及線上歌詞（同步高亮）、播放清單、讚好、隨機/循環、接下來播放、設定（EQ/無縫/淡入淡出/正常化/輸出裝置）。
+            更新：音樂庫定格搬移、狀態列整理。
             視覺效果為自寫 preset，不使用第三方 preset 檔或原始碼。
           files: |
-            Music-Player-Native-beta1.58-Setup.exe
+            ${{ steps.vars.outputs.setup }}
             releases/*

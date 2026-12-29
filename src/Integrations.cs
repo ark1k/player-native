@@ -90,10 +90,10 @@ public partial class MainWindow
         _smtcOk = smtcOk;
         // 唔用全域鍵盤 hook 搶媒體鍵：背景交俾 Windows SMTC 按
         // 目前播放工作階段分派，工作階段淨係播放中先啟用
-        // （見 SmtcControls），唔會搶其他程式嘅媒體鍵。
-        StatusText.Text = smtcOk
-            ? "媒體鍵：由系統分派，播放中才回應"
-            : $"媒體鍵：{_smtc.LastError}";
+        // （見 SmtcControls），唔會搶其他程式嘅媒體鍵。註冊
+        // 結果/失敗原因只入設定→診斷，唔寫狀態列蓋住首數
+        // （InitIntegrations 延後背景做，寫狀態列會贏過載入
+        // 完成嗰下嘅首數）。
         // WM_APPCOMMAND 只送去前景視窗：用戶正用緊本程式嗰陣先收到，
         // 唔係全域搶鍵；同 SMTC 同時觸發靠 HandleMediaKey 去重。
         HookAppCommand(this);
@@ -151,9 +151,9 @@ public partial class MainWindow
             "next" => "下一首", "previous" => "上一首", "stop" => "停止",
             _ => action,
         };
-        // 診斷：狀態列顯示最近媒體鍵事件，截圖可判斷邊條路觸發。
+        // 診斷：最近媒體鍵事件只入設定→診斷，截圖可判斷邊條
+        // 路觸發；唔寫狀態列，撳鍵本身已有播放動作做回饋。
         _lastMediaKeyDiag = $"{label}（{source}）{now:HH:mm:ss}";
-        StatusText.Text = $"媒體鍵：{_lastMediaKeyDiag}";
 
         switch (action)
         {

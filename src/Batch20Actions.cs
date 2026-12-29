@@ -676,9 +676,13 @@ public partial class MainWindow
         }
         if (added.Count == 0)
         {
-            StatusText.Text = skippedRoots > 0
-                ? "沒有新歌曲加入（部分資料夾無法讀取，已略過）"
-                : "沒有新歌曲加入（已在音樂庫中或已移除）";
+            // respectRemoved = 背景自動掃描（開程式/重新整理）：
+            // 冇新歌唔出聲，唔好蓋住首數/搬移提示；重新整理
+            // 之後有自己嘅結果訊息。用戶親手加入照舊即時回饋。
+            if (!respectRemoved)
+                StatusText.Text = skippedRoots > 0
+                    ? "沒有新歌曲加入（部分資料夾無法讀取，已略過）"
+                    : "沒有新歌曲加入（已在音樂庫中或已移除）";
             return;
         }
         if (!respectRemoved)
@@ -2072,11 +2076,9 @@ public partial class MainWindow
         AppSettings.Set("customIcon", "");
         AppSettings.Set("iconPath", "");
         AppSettings.Flush();
-        // 狀態列等捷徑真係寫完先報結果，唔預先話「即時更新」：
-        // 之前桌面冇轉都顯示成功，用戶唔知衰乜。
-        StatusText.Text = "自訂圖標套用中，正在更新桌面捷徑…";
-        ApplyAppearanceSettings(result => Dispatcher.BeginInvoke(
-            () => StatusText.Text = result.Message));
+        // 捷徑更新過程/結果入設定→診斷（桌面捷徑圖示一行），
+        // 唔寫狀態列。回呼保留：非空先強制重寫捷徑。
+        ApplyAppearanceSettings(_ => { });
         RefreshAppIconChoice();
     }
 
@@ -2102,9 +2104,11 @@ public partial class MainWindow
                 {
                     _bgDecodePending = false;
                     ApplyAppearanceSettings();
-                    // 解碼失敗要出聲（失敗 key 已記低，唔會再
-                    // 無限重試循環，呢度顯示一次就夠）
-                    if (error.Length > 0) StatusText.Text = error;
+                    // 解碼失敗原因留喺 Appearance.LastError，
+                    // 設定→診斷「外觀錯誤」一行睇到；唔寫狀態列，
+                    // 免開程式背景解碼失敗蓋住首數。用戶親手揀圖
+                    // 嗰下嘅即時結果照舊喺 PickBackgroundImage 顯示。
+                    _ = error;
                 });
             });
         }

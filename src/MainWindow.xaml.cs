@@ -259,6 +259,8 @@ public partial class MainWindow : Window
     private double _seekFraction;
     private DateTime _seekSuppressUntil = DateTime.MinValue;
     private string _lastSeekRoute = "";
+    // 右鍵嗰首嘅封面來源診斷（設定→診斷顯示，唔寫狀態列）。
+    private Track? _lastCoverDiagTrack;
     private int _playbackGen; // 背景 seek 預備世代，過期結果丟棄
     private bool _seekPreparing; // 背景預備緊 seek 管線
     private bool _pendingAutoplay; // 預備期間用戶撳播放/暫停嘅意願
@@ -836,9 +838,7 @@ public partial class MainWindow : Window
         int missing = _visible.Count(t => t.IsMissing);
         StatusText.Text = missing > 0
             ? $"{_visible.Count} 首歌曲（{missing} 首檔案不存在）"
-            : _albumView && _uiVersion == 1
-                ? $"大封面 · 按專輯排列 · {_visible.Count} 首歌曲"
-                : $"{_visible.Count} 首歌曲";
+            : $"{_visible.Count} 首歌曲";
         SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         PreloadCoversAround(0);
         RefreshMainView();
@@ -2727,7 +2727,9 @@ public partial class MainWindow : Window
                 SetSelectionAnchor(t);
                 SyncMultiSelectedVisual();
             }
-            StatusText.Text = $"{t.Title}：{t.CoverDiag}";
+            // 封面來源係純診斷：記低俾設定→診斷顯示（讀返
+            // CoverDiag 現值，重試完自動更新），唔寫狀態列。
+            _lastCoverDiagTrack = t;
             RetryCover(t); // 右鍵即強制重試（刪 thumb 重掃來源）
         }
         else if (e.OriginalSource is FrameworkElement afe
@@ -3241,9 +3243,14 @@ public partial class MainWindow : Window
                 $"計時器 tick：平均 {(_tickCount > 0 ? _tickTotalMs / _tickCount : 0):0.0} ms，最長 {_tickMaxMs:0.0} ms\n" +
                 $"封面載入中：{CoverLoadingCount}，可見歌曲：{_visible.Count}，音樂庫：{_all.Count}\n" +
                 MemoryDiagLine() + "\n" +
-                $"媒體鍵：系統分派 {(_smtcOk ? "已註冊" : "未註冊")}（播放中才回應，無全域 hook），最近 {_lastMediaKeyDiag}\n" +
+                $"媒體鍵：系統分派 {(_smtcOk ? "已註冊" : "未註冊")}（播放中才回應，無全域 hook），最近 {_lastMediaKeyDiag}" +
+                (!_smtcOk && _smtc.LastError.Length > 0
+                    ? $"，失敗原因：{_smtc.LastError}" : "") + "\n" +
+                $"最近封面：{(_lastCoverDiagTrack == null ? "未右鍵查看" : $"{_lastCoverDiagTrack.Title}：{_lastCoverDiagTrack.CoverDiag}")}\n" +
                 $"Discord 封面：{_discord.CoverDiag}\n" +
                 $"淡入淡出：{_lastCrossfadeDiag}\n" +
+                $"跳轉路線：{(_lastSeekRoute.Length > 0 ? _lastSeekRoute : "未跳轉")}\n" +
+                $"外觀錯誤：{(Appearance.LastError.Length > 0 ? Appearance.LastError : "無")}\n" +
                 $"桌面捷徑圖示：{(ShortcutIcon.LastResult.Length > 0 ? ShortcutIcon.LastResult : "未更新")}";
         }
     }
@@ -3732,8 +3739,11 @@ public partial class MainWindow : Window
         _updateChecking = true;
         try
         {
+            // 正式版 channel：prerelease=false，只認正式 release，
+            // 唔會俾之後嘅 beta prerelease 拉走。beta 版碼係 true
+            // （prerelease 亦會考慮正式版），所以 beta 用戶會更新到正式版。
             var mgr = new UpdateManager(new GithubSource(
-                "https://github.com/ark1k/player-native", null, true));
+                "https://github.com/ark1k/player-native", null, false));
             if (!mgr.IsInstalled)
             {
                 if (manual) UpdateStatusText.Text = "開發版不支援自動更新";
