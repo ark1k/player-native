@@ -338,12 +338,12 @@ public partial class MainWindow : Window
     private Track? _instantUpcomingFor;
     // 循環熄返嗰陣先 hold 住畫面顯示緊嗰份序列，唔即刻重抽
     // 成份打散佢：_instantUpcoming 嗰陣存嘅係循環 playlist
-    // 目前位置之後嘅次序（繞返頭）。再隨機要等用戶撳多一次
-    // 隨機掣（即刻重抽序列，隨機照開），或者撳下一首（嗰刻
-    // 即時抽新一首、切歌後成份序列重新抽）。自然播完就沿
-    // hold 住嗰份嘅第一首接（預載 deck 要提早定下一首），
-    // 切咗歌之後同樣重新抽。其他切歌（揀歌/上一首去到另一
-    // 首）都係切歌後重新抽，唔留住舊序列對住新歌。
+    // 目前位置之後嘅次序（繞返頭）。再隨機就撳下一首（嗰刻
+    // 即時抽新一首、切歌後成份序列重新抽）；撳隨機掣永遠係
+    // 直接熄隨機，唔可以先重抽一次。自然播完就沿 hold 住
+    // 嗰份嘅第一首接（預載 deck 要提早定下一首），切咗歌
+    // 之後同樣重新抽。其他切歌（揀歌/上一首去到另一首）
+    // 都係切歌後重新抽，唔留住舊序列對住新歌。
     private bool _holdShuffleSequence;
     private int _repeatMode; // 0=關 1=全部 2=單首
     private readonly Random _rng = new();
@@ -2242,20 +2242,8 @@ public partial class MainWindow : Window
 
     private void ShuffleButton_Click(object sender, RoutedEventArgs e)
     {
-        // hold 住序列嗰陣撳多一次隨機掣係再隨機：隨機照開，
-        // 成份序列即刻重新抽過，唔係熄隨機。要熄隨機就喺
-        // 唔 hold 嗰陣撳（重抽完再撳一次就熄）。
-        if (_shuffle && _holdShuffleSequence && _repeatMode == 0)
-        {
-            InvalidateGaplessPreload(); // 下一首跟新序列，舊預載唔啱用
-            ClearInstantUpcoming(); // 同時完結 hold
-            EnsureInstantUpcoming(forTrack: DisplayTrack ?? _current);
-            UpdateShuffleRepeatButtons();
-            if (ShuffleButton.Content is FrameworkElement holdIcon)
-                Motion.Pop(holdIcon, 1.18);
-            SetRightPanel("queue"); // 即刻睇到重新抽嘅序列
-            return;
-        }
+        // 隨機掣永遠只做開/關切換。循環熄返 hold 住序列嗰陣
+        // 都係一撳直接熄隨機，唔先重抽序列，免要撳多一下先熄到。
         _shuffle = !_shuffle;
         AppSettings.Set("shuffle", _shuffle ? "1" : "0");
         InvalidateGaplessPreload(); // 下一首跟新次序，舊預載唔啱用
@@ -2378,8 +2366,8 @@ public partial class MainWindow : Window
                 // 熄返循環先 hold 住當前序列，唔即刻重抽成份
                 // 打散佢：影低 playlist 目前位置之後嘅次序
                 // （繞返頭，同熄之前面板顯示一致，手動佇列
-                // 嗰啲唔重複入序列），再隨機等撳多一次隨機
-                // 掣或者撳下一首先發生。
+                // 嗰啲唔重複入序列）。再隨機等撳下一首先發生；
+                // 撳隨機掣就直接熄隨機，唔會先 random 多一下。
                 var holdOwner = DisplayTrack ?? _current;
                 int holdIdx = holdOwner != null
                     ? _shuffleQueue.IndexOf(holdOwner) : -1;
@@ -2929,7 +2917,7 @@ public partial class MainWindow : Window
                 : _shuffle && _repeatMode == 1
                     ? "隨機播放清單（全部循環）"
                 : _holdShuffleSequence
-                    ? "隨機播放（保留目前序列）"
+                    ? "隨機播放"
                 : _shuffle ? "隨機播放（下一首撳嗰刻即時抽）"
                 : "清單佇列")
             + $" · {order.Count:N0} 首";

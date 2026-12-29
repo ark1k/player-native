@@ -132,9 +132,58 @@ public partial class App : Application
             return;
         }
         StartActivationPipeServer();
+        DeleteInstallRootStub();
         RoundedCoverClip.Register();
         base.OnStartup(e);
         ShowMainWindowWithSafeMode();
+    }
+
+
+    // 出面嗰個啟動器唔要：Velopack 1.2 安裝/更新會喺安裝根
+    // 目錄放「Music Player Native.exe」，捷徑照舊開 current
+    // 入面主 exe，根目錄嗰個淨係礙眼。啟動嗰陣背景刪走佢；
+    // 更新再放返出嚟，下次啟動再刪。只認 Velopack 佈局
+    // （主 exe 喺 current 子資料夾、根目錄有 Update.exe），
+    // 其他位置運行（開發/便攜）唔郁任何檔。啱啱經佢啟動嗰陣
+    // 個檔可能仲俾啟動器程序鎖住，重試幾次等佢退出。
+    private static void DeleteInstallRootStub()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                string exeDir = AppContext.BaseDirectory
+                    .TrimEnd(Path.DirectorySeparatorChar,
+                        Path.AltDirectorySeparatorChar);
+                if (!string.Equals(Path.GetFileName(exeDir),
+                        "current", StringComparison.OrdinalIgnoreCase))
+                    return;
+                string root = Path.GetDirectoryName(exeDir) ?? "";
+                if (root.Length == 0
+                    || !File.Exists(Path.Combine(root, "Update.exe")))
+                    return;
+                string[] stubs =
+                {
+                    Path.Combine(root, "Music Player Native.exe"),
+                    Path.Combine(root, "MusicPlayerNative.exe"),
+                };
+                for (int attempt = 0; attempt < 10; attempt++)
+                {
+                    bool anyLeft = false;
+                    foreach (string stub in stubs)
+                    {
+                        try
+                        {
+                            if (File.Exists(stub)) File.Delete(stub);
+                        }
+                        catch { anyLeft = true; }
+                    }
+                    if (!anyLeft) return;
+                    await Task.Delay(1000);
+                }
+            }
+            catch { /* 刪唔到唔阻啟動，下次再試 */ }
+        });
     }
 
     // 開主視窗（唔再用 StartupUri，失敗先有得接）：

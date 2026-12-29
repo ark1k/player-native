@@ -818,12 +818,17 @@ public static class ShortcutIcon
                 // exe 照舊開 current 入面嗰個，唔開安裝根目錄
                 // 出面嗰個：之前俾改指根目錄嘅捷徑改返指主 exe。
                 bool retargeted = false;
-                string stub = installRoot.Length > 0
-                    ? Path.Combine(installRoot,
-                        "MusicPlayerNative.exe") : "";
-                if (stub.Length > 0
-                    && string.Equals(targetPath, stub,
-                        StringComparison.OrdinalIgnoreCase)
+                // 出面嗰個啟動器實際檔名係「Music Player
+                // Native.exe」（連空格），之前淨認冇空格嗰個名，
+                // 捷徑改指一直冇觸發。兩個名都認。
+                bool targetIsStub = installRoot.Length > 0
+                    && (string.Equals(targetPath, Path.Combine(
+                            installRoot, "Music Player Native.exe"),
+                            StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(targetPath, Path.Combine(
+                            installRoot, "MusicPlayerNative.exe"),
+                            StringComparison.OrdinalIgnoreCase));
+                if (targetIsStub
                     && !string.Equals(targetPath, exePath,
                         StringComparison.OrdinalIgnoreCase))
                 {
@@ -1063,8 +1068,8 @@ public static class ShortcutIcon
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr hIcon);
 
-    // 桌面冇本程式捷徑嗰陣補建一個（目標指 Velopack 根目錄
-    // stub，更新後路徑不變），並即套新圖。
+    // 桌面冇本程式捷徑嗰陣補建一個（目標指 current 入面
+    // 主 exe），並即套新圖。
     private static (bool Ok, string Note) CreateDesktopShortcut(
         string exePath, string? iconFile)
     {
@@ -1074,11 +1079,8 @@ public static class ShortcutIcon
                 Environment.SpecialFolder.DesktopDirectory);
             if (desktop.Length == 0 || !Directory.Exists(desktop))
                 return (false, "desktop shortcut missing, no desktop dir");
-            string installRoot = Path.GetDirectoryName(
-                Path.GetDirectoryName(exePath) ?? "") ?? "";
-            string stub = Path.Combine(installRoot,
-                "MusicPlayerNative.exe");
-            string target = File.Exists(stub) ? stub : exePath;
+            // 捷徑照舊開 current 入面主 exe，唔開出面嗰個。
+            string target = exePath;
             string lnk = Path.Combine(desktop,
                 "Music Player Native.lnk");
             // 同名捷徑已存在但唔係本程式嘅（上面掃描冇認到）：

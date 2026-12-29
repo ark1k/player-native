@@ -99,7 +99,19 @@ public static class OnlineLyrics
                 $"專輯「{ctx.Track.Album}」時長 {(ctx.Duration > 0 ? ctx.Duration.ToString("0.0", CultureInfo.InvariantCulture) + "s" : "未知")}");
 
         // 1) 歌名 + 歌手（無歌手即淨歌名，過時長把關）
-        if (await LrclibStepAsync(ctx, "LRCLIB 歌名+歌手", title, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
+        //    完整歌名查一次：有 emoji 照帶 emoji 查，emoji 計埋
+        //    唔係剝走就算。
+        if (await LrclibStepAsync(ctx, "LRCLIB 完整歌名+歌手", title, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
+
+        // 1.1) 冇 emoji 歌名再查一次：同一首歌可以一邊登記帶
+        //    emoji、一邊冇，完整名查唔到嗰陣冇 emoji 名先召回
+        //    到。冇 emoji（同原名一樣）就跳過，唔重複查。
+        string noEmojiTitle = StripEmojiTitle(title);
+        if (noEmojiTitle.Length > 0
+            && !noEmojiTitle.Equals(title, StringComparison.OrdinalIgnoreCase))
+        {
+            if (await LrclibStepAsync(ctx, "LRCLIB 冇emoji歌名+歌手", noEmojiTitle, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
+        }
 
         // 1.5) 清潔核心名淨查（延後模式）：同步版好多時以乾淨歌名
         //    +另一種文字系統嘅歌手名登記（主歌手原文名、同步版
@@ -396,6 +408,12 @@ public static class OnlineLyrics
                || (s.TitleRatio >= 0.999 && dd <= 5
                    && s.Coverage is >= 0.85
                    && (s.FeatBothSides || s.RomajiArtistEvidence))
+               // 九成似就係同一首：冇 emoji 名搵到嘅同步版，
+               // 歌名九成似、時長差 ≤5 秒、覆蓋 ≥85%，就用
+               // 動態，唔再因為歌手寫法唔同（原文/拼音/feat.
+               // 互換）卡住出純文字。
+               || (s.TitleRatio >= 0.90 && dd <= 5
+                   && s.Coverage is >= 0.85)
                || (s.ArtistState == "partial" && s.TitleRatio >= 0.999
                    && dd <= 5)
                || (s.ArtistState == "unknown" && s.TitleRatio >= 0.999
@@ -701,7 +719,7 @@ public static class OnlineLyrics
         public bool HasStrongBeatingSynced =>
             _deferredPlain != null
             && _deferredSynced is { CanBeatPlain: true } s
-            && s.TitleRatio >= 0.999
+            && s.TitleRatio >= 0.90
             && s.Dd is <= 5
             && s.Coverage is >= 0.85;
         private (string Text, string Source, double Quality, bool Cacheable)? _deferredPlain;
