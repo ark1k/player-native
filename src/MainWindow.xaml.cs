@@ -976,6 +976,17 @@ public partial class MainWindow : Window
             // 留住上一輪嗰行亮住；timer 會由頭高亮。
             ClearActiveLyricHighlight();
         }
+        // 換入完成先係新歌真正開始嗰刻：歌詞已經載好就即刻
+        // 按新歌實際位置 force 對位（前奏/純文字捲返頂、第一
+        // 行已唱就置中第一行），唔受跟隨同步開關影響。舊版
+        // 淨靠載入完成嗰下對位：詞載得快過換入嗰陣用舊歌
+        // 時間置中去中段，換入後 timer 見 idx=-1 又唔捲頂，
+        // 就停喺中段唔跳返開始。同一首由頭重播/單首循環/
+        // seek 返開頭（位置近 0）一樣對位；seek 去中段唔
+        // force，照 timer 跟隨平滑置中，唔搶用戶捲動。
+        if (_lyricLinesTrackPath == track.Path
+            && (!sameTrack || CurrentRelSecs() <= 1.0))
+            UpdateActiveLyric(force: true);
         SyncPlayState(autoplay);
         if (_fxFront != null)
             ScheduleTrailingSilenceScan(track, _fxFront);
@@ -2786,7 +2797,7 @@ public partial class MainWindow : Window
         if (_queueVisible) RefreshQueuePanel(scrollToCurrent: true);
         if (_lyricsVisible)
         {
-            if (_lyricsPendingTrack != null && _lyricsPendingTrack == _current)
+            if (_lyricsPendingTrack != null && _lyricsPendingTrack == DisplayTrack)
                 _ = LoadLyricsAsync(_lyricsPendingTrack);
             else
                 UpdateActiveLyric(force: true);

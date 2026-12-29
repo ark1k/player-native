@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MusicPlayerNative</AssemblyName>
     <RootNamespace>MusicPlayerNative</RootNamespace>
-    <Version>0.1.53-beta1</Version>
+    <Version>0.1.54-beta1</Version>
     <Product>Music Player Native</Product>
     <Company>Music Player</Company>
     <!-- 靚 default icon：exe/捷徑/工作列唔再空白藍格 -->

@@ -500,8 +500,10 @@ public partial class MainWindow
             // v2 轉分頁唔行 motion（淡入閃），即時切換。
             ResetXpPanelMotion(NowPanel);
             SyncNowPlayingPanel(animate: false);
-            if (_current != null)
-                _ = LoadLyricsAsync(_current);
+            // 切歌預備期間入嚟：載畫面顯示緊嗰首新歌，唔好
+            // 載返舊歌取消咗新歌嗰次載入，之後停喺舊位置。
+            if (DisplayTrack is { } shown)
+                _ = LoadLyricsAsync(shown);
         }
     }
 

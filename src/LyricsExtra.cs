@@ -1179,6 +1179,15 @@ public partial class MainWindow
     private CancellationTokenSource? _lyricsPreloadCts;
     private int _lyricsPreloadGeneration;
 
+    // 目前歌線上搜尋開始嗰陣取消預載搜尋：兩條鏈同時衝
+    // LRCLIB 請求會俾限流，決定性查詢俾 429 就出純文字。
+    // 世代一齊升，取消咗嘅預載返嚟唔好填返入槽。
+    internal void CancelLyricsPreload()
+    {
+        _lyricsPreloadCts?.Cancel();
+        _lyricsPreloadGeneration++;
+    }
+
     public async Task PreloadNextLyricsAsync(
         Track? next, CancellationToken cancellationToken = default)
     {
@@ -1191,10 +1200,16 @@ public partial class MainWindow
             LyricsExtra.ClearPreloadedLyrics();
             return;
         }
-        if (LyricsExtra.PreloadedTrackPath == next.Path)
+        if (LyricsExtra.PreloadedTrackPath == next.Path
+            && LyricsExtra.TryGetPreloadedLyrics(next, out string? slot, out _)
+            && (HasSyncedTimestamps(slot)
+                || _plainCacheUpgradeTried.Contains(next.Path)
+                || AppSettings.Get("onlineLyrics") == "0"))
         {
             // 已預載好都唔可以直接 return：之前為另一首開嘅預載
             // 可能仲跑緊，唔取消佢完成嗰陣會覆蓋呢首嘅預載槽。
+            // 槽入面得純文字又未試升級就唔 return，落去背景
+            // 升級，唔好等切到嗰首先由零搜。
             _lyricsPreloadCts?.Cancel();
             _lyricsPreloadGeneration++;
             return;
@@ -1206,17 +1221,30 @@ public partial class MainWindow
         string? pendingCache = null;
         try
         {
-            string? text = await Task.Run(
-                () => ReadLyricsText(next), cts.Token).ConfigureAwait(false);
+            var (text, hasEdited) = await Task.Run(
+                () => (ReadLyricsText(next),
+                    LyricsExtra.TryReadEditedLyrics(next) != null),
+                cts.Token).ConfigureAwait(false);
             string source = "本地歌詞";
-            if (string.IsNullOrWhiteSpace(text)
-                && AppSettings.Get("onlineLyrics") != "0")
+            // 本地得純文字都背景升級（同目前歌同一規則：編輯版
+            // 唔掂、每 session 試一次）；但目前歌搜尋進行中就
+            // 唔上網，請求唔重疊俾限流，切到嗰首先搜都未遲。
+            bool localPlainOnly = !string.IsNullOrWhiteSpace(text)
+                && !HasSyncedTimestamps(text);
+            bool wantOnline = AppSettings.Get("onlineLyrics") != "0"
+                && _lyricsOnlineSearchCount == 0
+                && (string.IsNullOrWhiteSpace(text)
+                    || (localPlainOnly && !hasEdited
+                        && !_plainCacheUpgradeTried.Contains(next.Path)));
+            if (wantOnline)
             {
                 var (online, onlineSource, _, cacheable, rateLimited) =
                     await OnlineLyrics
                     .SearchWithDiagnosticsAsync(next, cts.Token)
                     .ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(online))
+                if (!string.IsNullOrWhiteSpace(online)
+                    && (string.IsNullOrWhiteSpace(text)
+                        || HasSyncedTimestamps(online)))
                 {
                     text = online;
                     source = onlineSource;
@@ -1232,6 +1260,10 @@ public partial class MainWindow
                         && AppSettings.Get("lyricsCache") != "0"
                         ? online : null;
                 }
+                else if (!rateLimited)
+                    // 行完得純文字/冇結果：今個 session 唔再自動
+                    // 搜同一首（限流未行完唔記）。
+                    _plainCacheUpgradeTried.Add(next.Path);
             }
             // 期間已切去第二首／再預載過：過期結果唔入槽，免覆蓋新預載。
             if (generation != _lyricsPreloadGeneration

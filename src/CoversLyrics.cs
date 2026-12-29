@@ -1215,6 +1215,13 @@ public partial class MainWindow
     // XP 歌詞條要核對先用亮起行，唔好顯示上一首行。
     private string? _lyricLinesTrackPath;
     private bool _lyricsVisible;
+    // 右欄歌詞清單實際見唔見到：ui_V1 右欄展開，或者 ui_V2
+    // 正在播放分頁（NowPanel 搬去中央，_lyricsVisible 仍然係
+    // 右欄開關、可以係 false）。淨睇 _lyricsVisible 嗰陣 XP
+    // 正在播放頁明明見到歌詞，載入俾當面板收起記 pending、
+    // 切歌又唔捲返開始，要等開關右欄先郁。
+    private bool LyricsPanelVisible => _lyricsVisible
+        || (_uiVersion == 2 && _xpNowTab && _xpPane != "visualizer");
     private int _activeLyricIndex = -1;
     private readonly Dictionary<ListBox, int> _lyricScrollGen = new();
 
@@ -1253,6 +1260,9 @@ public partial class MainWindow
     // 每首每 session 試一次，搵唔到同步唔好每次播都再搜。
     private readonly HashSet<string> _plainCacheUpgradeTried =
         new(StringComparer.OrdinalIgnoreCase);
+    // 目前歌線上搜尋進行中數量：預載下一首唔好同時上網衝
+    // 請求俾 LRCLIB 限流，決定性查詢一俾 429 就出純文字。
+    private int _lyricsOnlineSearchCount;
     private System.Threading.CancellationTokenSource? _lyricsLoadCts;
 
     // 取消進行中線上搜尋（切歌/清除/新載入）：舊搜尋唔好繼續
@@ -1289,12 +1299,29 @@ public partial class MainWindow
         // 開住），唔好淨記 pending 將 force 旗標吞咗，之後開
         // 面板變返普通載入、本地純文字就永遠唔上網。
         if (!forceOnlineSearch
-            && !_lyricsVisible && !_fullscreen && !_miniLyricsWanted)
+            && !LyricsPanelVisible && !_fullscreen && !_miniLyricsWanted)
         {
             _lyricsPendingTrack = track;
             return;
         }
         _lyricsPendingTrack = null;
+        // 換咗另一首歌嘅歌詞：載入一開始就清高亮兼將右欄同
+        // 全螢幕清單捲返頂（取消進行中平滑捲動/置中重試），
+        // 唔等載入完成先郁。舊版淨係載入完成嗰下 force 對位：
+        // 本地/預載詞載得快過音訊換入嗰陣，_current 仲係舊歌，
+        // 對位用舊歌播到邊嘅時間計新歌歌詞，將新詞置中去
+        // 中段；換入完成又冇再對位，之後 timer 見未唱到第一
+        // 行（idx=-1）非 force 唔捲頂，跟隨同步熄咗又唔置中，
+        // 就停喺舊位置唔跳返開始——「有時」唔跳就係呢個競態。
+        // 同一首重新搜尋/升級唔重置，唔好唱到中段跳返開頭。
+        bool newLyricsTrack = !string.Equals(
+            _lyricLinesTrackPath, track.Path,
+            StringComparison.OrdinalIgnoreCase);
+        if (newLyricsTrack)
+        {
+            ClearActiveLyricHighlight();
+            ResetLyricsScrollToStart();
+        }
         int loadGen = ++_lyricsLoadGen;
         // 用戶清除過呢首歌詞：唔自動載入本地、唔線上搜尋，
         // 切歌返嚟/開面板/重開都照顯示找不到；親手重新搜尋、
@@ -1311,6 +1338,7 @@ public partial class MainWindow
             ApplyLyricsFontSize();
             LyricsList.ItemsSource = _lyricLines;
             FsLyricsList.ItemsSource = _lyricLines;
+            ResetLyricsScrollToStart();
             UpdateFormatPill();
             return;
         }
@@ -1356,6 +1384,8 @@ public partial class MainWindow
         if (DisplayTrack != track || loadGen != _lyricsLoadGen) return;
         // 親手重新搜尋：本地已有同步詞（可能係錯詞）都照上網，
         // 唔好 no-op；編輯版優先保留，唔搜尋唔覆蓋。
+        bool searchRateLimited = false;
+        bool searchFoundSynced = false;
         if ((string.IsNullOrWhiteSpace(text)
                 || upgradePlainCache
                 || (forceOnlineSearch && !hasEdited))
@@ -1375,6 +1405,9 @@ public partial class MainWindow
                 _lyricLinesTrackPath = track.Path;
                 LyricsList.ItemsSource = _lyricLines;
                 FsLyricsList.ItemsSource = _lyricLines;
+                // 換清單嗰下虛擬化 extent 變，offset 可能俾夾返
+                // 去舊位；新歌中途顯示純文字都要由開始出。
+                if (newLyricsTrack) ResetLyricsScrollToStart();
             }
             else
             {
@@ -1383,14 +1416,30 @@ public partial class MainWindow
                 _lyricLinesTrackPath = null;
                 LyricsList.ItemsSource = _lyricLines;
                 FsLyricsList.ItemsSource = _lyricLines;
+                if (newLyricsTrack) ResetLyricsScrollToStart();
             }
+            // 目前歌搜尋優先：取消預載下一首嘅線上搜尋，唔好
+            // 兩條鏈一齊衝請求俾限流；搜尋完下面會再預載返。
+            CancelLyricsPreload();
+            _lyricsOnlineSearchCount++;
             try
             {
                 var (online, source, _, cacheable, rateLimited) =
                     await OnlineLyrics.SearchWithDiagnosticsAsync(
                         track, loadCts.Token);
+                searchRateLimited = rateLimited;
+                searchFoundSynced = HasSyncedTimestamps(online);
                 if (DisplayTrack != track || loadGen != _lyricsLoadGen
-                    || loadCts.IsCancellationRequested) return;
+                    || loadCts.IsCancellationRequested)
+                {
+                    // 已切歌唔顯示，但搵到嘅同步版照寫快取，
+                    // 唔好成份結果丟棄，下次播又由零搜過。
+                    if (searchFoundSynced && cacheable
+                        && AppSettings.Get("lyricsCache") != "0")
+                        _ = System.Threading.Tasks.Task.Run(
+                            () => CacheOnlineLyrics(track, online!));
+                    return;
+                }
                 // 本地已有純文字嗰陣，線上搵到同步先換；本地已有
                 // 同步而親手重搜，線上同步先換（唔降級做純文字）；
                 // 線上都係純文字就保留本地嗰份，唔寫快取遮住佢。
@@ -1424,6 +1473,15 @@ public partial class MainWindow
             }
             catch (OperationCanceledException) { return; }
             catch { /* 線上失敗照顯示找不到 */ }
+            finally
+            {
+                _lyricsOnlineSearchCount--;
+                // 目前歌搜尋完先預載下一首，請求唔重疊。
+                if (_lyricsOnlineSearchCount == 0
+                    && DisplayTrack == track)
+                    _ = PreloadNextLyricsAsync(
+                        PeekNext(auto: true, out _));
+            }
         }
         if (DisplayTrack != track || loadGen != _lyricsLoadGen) return;
         _currentLyricsRaw = text;
@@ -1444,13 +1502,33 @@ public partial class MainWindow
         ApplyLyricsFontSize();
         LyricsList.ItemsSource = _lyricLines;
             FsLyricsList.ItemsSource = _lyricLines;
-        // 唔好先捲去第一行：未載入過嘅歌詞（線上搜尋等幾秒）
-        // 載入完成嗰陣首歌已經唱到中段，先跳返開頭再置中，
-        // 置中嗰步一俾虛擬化估算／舊捲動動畫干擾就停喺開頭。
-        // 直接 force 對目前行；未唱到第一行／純文字歌詞就
-        // UpdateActiveLyric 入面捲返頂（右欄同全螢幕一致）。
-        UpdateActiveLyric(force: true);
+        // 載入完成對位要分清楚邊首播緊：
+        // - 已經係目前歌（載得慢、線上搜尋等幾秒，首歌唱到
+        //   中段先有詞）：直接 force 對目前行，唔好先捲去
+        //   第一行再置中，置中一俾虛擬化估算/舊動畫干擾就
+        //   停喺開頭；未唱到第一行/純文字就捲返頂。
+        // - 仲預備緊未換入（本地/預載載得快）：_current 仲係
+        //   舊歌，唔可以用舊歌時間計新歌歌詞置中去中段；
+        //   先捲返頂清高亮，換入完成 FinishStartPlayback
+        //   再按新歌實際位置 force 對位。
+        if (_current == track)
+            UpdateActiveLyric(force: true);
+        else
+        {
+            ClearActiveLyricHighlight();
+            ResetLyricsScrollToStart();
+        }
         UpdateFormatPill();
+        // 親手重新搜尋要有結果回覆，唔好狀態列永久停喺
+        // 「重新搜尋歌詞中…」，用戶唔知搜完未、點解仲純文字。
+        if (forceOnlineSearch && DisplayTrack == track)
+            StatusText.Text = searchFoundSynced
+                ? "已找到同步歌詞"
+                : searchRateLimited
+                    ? "歌詞來源限流，未搜完，稍後再重新搜尋"
+                    : HasSyncedTimestamps(text)
+                        ? "未找到更好版本，保留目前同步歌詞"
+                        : "未找到同步歌詞，保留純文字";
     }
 
     // 線上快取寫入同讀取共用 LyricsExtra 檔名/標記規則：
@@ -1597,6 +1675,14 @@ public partial class MainWindow
     private void UpdateActiveLyric(bool force = false)
     {
         if (_lyricLines.Count == 0 || _current == null) return;
+        // 清單唔屬於目前播緊嗰首（新歌詞載好但音訊未換入，
+        // 或者換入咗但新詞未載好）：唔可以用目前歌時間計
+        // 另一首嘅歌詞行，唔係新歌一開始就俾置中去中段、
+        // 或者舊詞俾新歌時間亂亮。等載入/換入完成再對位。
+        if (_lyricLinesTrackPath != null
+            && !string.Equals(_lyricLinesTrackPath, _current.Path,
+                StringComparison.OrdinalIgnoreCase))
+            return;
         double pos = CurrentRelSecs() + LyricsExtra.GetLyricsOffset(_current);
         // 二分搜尋，唔好每 100ms 由頭線性掃成首歌詞
         int idx = -1, lo = 0, hi = _lyricLines.Count - 1;
@@ -1631,7 +1717,7 @@ public partial class MainWindow
             // 跟隨捲動熄咗都一樣，開面板要見到當前行。
             if (force || LyricsFollowSetting)
             {
-                if (_lyricsVisible)
+                if (LyricsPanelVisible)
                     CenterLyricLine(LyricsList, idx, instant: force,
                         respectFollow: !force);
                 if (_fullscreen)
@@ -1642,11 +1728,18 @@ public partial class MainWindow
         else if (force)
         {
             // 未唱到第一行／純文字歌詞冇目前行：捲返頂。
-            // 舊版淨係右欄載入嗰陣 ScrollIntoView 第一行，
-            // 全螢幕清單保留上一首捲到邊就停喺邊。
-            if (_lyricsVisible) ScrollLyricsToTop(LyricsList);
-            if (_fullscreen) ScrollLyricsToTop(FsLyricsList);
+            // 兩張清單一齊捲（包括而家收起嗰張）：淨捲見到
+            // 嗰張嘅話，之後開另一張又見返上一首停低嘅位置。
+            ResetLyricsScrollToStart();
         }
+    }
+
+    // 右欄同全螢幕歌詞清單一齊捲返開始（迷你窗自己嗰張
+    // 經 CenterMiniLyric 捲頂，見 Integrations）。
+    private void ResetLyricsScrollToStart()
+    {
+        ScrollLyricsToTop(LyricsList);
+        ScrollLyricsToTop(FsLyricsList);
     }
 
     private void ScrollLyricsToTop(ListBox list)

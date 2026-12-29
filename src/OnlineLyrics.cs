@@ -11,9 +11,9 @@ namespace MusicPlayerNative;
 // 唔好喺度自行放寬配對——舊版每一道把關都係入錯詞之後先加返嚟嘅。
 //
 // 來源次序（完整歌名搵到即停，唔多發請求，唔俾原版搶走已啱嘅詞）：
-//   LRCLIB：1 歌名+歌手 → 1.5 清潔核心名淨查（延後模式，見下）
-//           → 2 拆歌手逐段（只喺完整查詢失敗後）
-//           → 2.5 剝 emoji 核心歌名+歌手（查詢召回唔靠伺服器點處理 emoji）
+//   LRCLIB：1 完整歌名+歌手（有 emoji 照帶）→ 1.1 清潔核心名淨查
+//           （延後模式，見下；冇 emoji 核心名嗰次查詢就係呢步）
+//           → 1.5 冇 emoji 歌名+歌手 → 2 拆歌手逐段（完整查詢失敗後）
 //           → 3 淨歌名
 //           → 4 剝括號歌名 → 5 清潔後綴歌名（空格/黐住 cover 名、Ver、feat.，
 //             只喺清楚可分先剝）→ 5.5 清潔歌名+feat. 歌手（同步版可能
@@ -123,17 +123,7 @@ public static class OnlineLyrics
         //    唔係剝走就算。
         if (await LrclibStepAsync(ctx, "LRCLIB 完整歌名+歌手", title, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
 
-        // 1.1) 冇 emoji 歌名再查一次：同一首歌可以一邊登記帶
-        //    emoji、一邊冇，完整名查唔到嗰陣冇 emoji 名先召回
-        //    到。冇 emoji（同原名一樣）就跳過，唔重複查。
-        string noEmojiTitle = StripEmojiTitle(title);
-        if (noEmojiTitle.Length > 0
-            && !noEmojiTitle.Equals(title, StringComparison.OrdinalIgnoreCase))
-        {
-            if (await LrclibStepAsync(ctx, "LRCLIB 冇emoji歌名+歌手", noEmojiTitle, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
-        }
-
-        // 1.5) 清潔核心名淨查（延後模式）：同步版好多時以乾淨歌名
+        // 1.1) 清潔核心名淨查（延後模式）：同步版好多時以乾淨歌名
         //    +另一種文字系統嘅歌手名登記（主歌手原文名、同步版
         //    拼音名，feat. 名亦係另一種寫法），帶歌手嘅查詢全部
         //    只召回純文字版，要去到成條鏈第八個查詢（清潔淨查）
@@ -152,6 +142,16 @@ public static class OnlineLyrics
             if (await LrclibStepAsync(ctx, "LRCLIB 清潔歌名淨查(提早)", cleaned, "", durationGate: true, ct, deferOnly: true).ConfigureAwait(false)) return;
         }
 
+        // 1.5) 冇 emoji 歌名再查一次：同一首歌可以一邊登記帶
+        //    emoji、一邊冇，完整名查唔到嗰陣冇 emoji 名先召回
+        //    到。冇 emoji（同原名一樣）就跳過，唔重複查。
+        string noEmojiTitle = StripEmojiTitle(title);
+        if (noEmojiTitle.Length > 0
+            && !noEmojiTitle.Equals(title, StringComparison.OrdinalIgnoreCase))
+        {
+            if (await LrclibStepAsync(ctx, "LRCLIB 冇emoji歌名+歌手", noEmojiTitle, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
+        }
+
         // 2) 歌手標籤合併兩種寫法（原文名 / 拼音名等）：完整查詢失敗先逐段查，
         //    段數 <2 跳過；候選配對本身已接受任何一段對得上。
         var segs = ArtistSegments(artist);
@@ -161,17 +161,6 @@ public static class OnlineLyrics
             {
                 if (await LrclibStepAsync(ctx, "LRCLIB 拆歌手", title, seg, durationGate: false, ct).ConfigureAwait(false)) return;
             }
-        }
-
-        // 2.5) 剝 emoji 核心歌名 + 歌手：候選評分本身剝走 emoji（核心名
-        //    相同即 100%），但查詢嗰邊之前保留原 emoji，資料庫點處理
-        //    emoji 查詢冇保證，召回唔穩陣。核心名帶歌手查，歌手把關
-        //    照舊，唔放寬入錯詞；同原歌名一樣（冇 emoji）就跳過。
-        string emojiCore = StripEmojiTitle(title);
-        if (emojiCore.Length > 0
-            && !emojiCore.Equals(title, StringComparison.OrdinalIgnoreCase))
-        {
-            if (await LrclibStepAsync(ctx, "LRCLIB 剝emoji核心歌名", emojiCore, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
         }
 
         // 3) 淨歌名（cover 歌手標籤同原作者唔同）：時長把關 ±5 秒。
@@ -981,7 +970,14 @@ public static class OnlineLyrics
             if (titleState == "mismatch" && artistState != "match") continue;
             if (artistState == "mismatch")
             {
-                if (ambiguousTitle) continue;
+                // 同名歧義一律拒歌手唔啱，唯獨同步候選歌名九成似
+                // +時長差 ≤5 秒先入池（覆蓋門檻喺 CanBeatPlain
+                // 再把關）：同步版以另一歌手名登記嗰陣，歧義拒絕
+                // 會將唯一一份動態詞殺走，永久出純文字。
+                if (ambiguousTitle
+                    && !(x.SyncedLyrics.Length > 0
+                         && titleRatio >= 0.90 && ddEarly is <= 5))
+                    continue;
                 if (ddEarly is > 5) continue;
             }
             // 百分比跟長度收緊：75–85% 只做延後後備，要歌手+專輯+

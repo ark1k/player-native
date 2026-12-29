@@ -199,8 +199,9 @@ public partial class MainWindow
             FsLyricsList.ItemsSource = _lyricLines;
             FsQueueList.ItemsSource = _queueItems;
             SyncNowPlayingPanel(animate: false);
-            if (_current != null && _lyricsPendingTrack == _current)
-                _ = LoadLyricsAsync(_current);
+            if (_lyricsPendingTrack != null
+                && _lyricsPendingTrack == DisplayTrack)
+                _ = LoadLyricsAsync(_lyricsPendingTrack);
             else
                 UpdateActiveLyric(force: true);
             bool reopening = FullscreenPanel.Visibility

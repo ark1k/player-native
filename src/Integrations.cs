@@ -376,9 +376,9 @@ public partial class MainWindow
     public void SetMiniLyricsWanted(bool wanted)
     {
         _miniLyricsWanted = wanted;
-        if (wanted && _current != null
-            && _lyricLinesTrackPath != _current.Path)
-            _ = LoadLyricsAsync(_current);
+        if (wanted && DisplayTrack is { } shown
+            && _lyricLinesTrackPath != shown.Path)
+            _ = LoadLyricsAsync(shown);
     }
 
     // 迷你窗共用主窗同一份同步歌詞清單同高亮行，唔自己
@@ -394,9 +394,10 @@ public partial class MainWindow
     {
         if (idx < 0)
         {
-            // 未唱到第一行（前奏）：捲返頂，唔好停喺上一首位置
-            var sv = FindScrollViewer(list);
-            sv?.ScrollToVerticalOffset(0);
+            // 未唱到第一行（前奏）：捲返頂，唔好停喺上一首位置；
+            // 經 ScrollLyricsToTop 升世代取消進行中平滑捲動/
+            // 置中重試，唔好捲頂之後俾舊動畫拉返去舊位置。
+            ScrollLyricsToTop(list);
             return;
         }
         CenterLyricLine(list, idx, instant: instant);

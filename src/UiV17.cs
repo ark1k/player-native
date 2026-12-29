@@ -1887,8 +1887,9 @@ public partial class MainWindow
             // 取消同步掣字跟設定開關（開機嗰陣設定可能已經係熄，
             // XAML 預設字未必啱，入頁先對一次）。
             RefreshLyricsSyncButton();
-            if (_current != null && _lyricsPendingTrack == _current)
-                _ = LoadLyricsAsync(_current);
+            if (_lyricsPendingTrack != null
+                && _lyricsPendingTrack == DisplayTrack)
+                _ = LoadLyricsAsync(_lyricsPendingTrack);
             else
                 UpdateActiveLyric(force: true);
         }

@@ -330,9 +330,11 @@ public partial class MainWindow
         ClearActiveLyricHighlight();
         _lyricLines = new List<LyricLine>
             { new() { Text = "找不到歌詞" } };
+        _lyricLinesTrackPath = _current.Path;
         ApplyLyricsFontSize();
         LyricsList.ItemsSource = _lyricLines;
         FsLyricsList.ItemsSource = _lyricLines;
+        ResetLyricsScrollToStart();
         UpdateFormatPill();
         StatusText.Text = "歌詞已清除，不會再自動搜尋";
     }
