@@ -1411,10 +1411,6 @@ public partial class MainWindow
             && !forceOnlineSearch
             && AppSettings.Get("onlineLyrics") != "0"
             && !_plainCacheUpgradeTried.Contains(track.Path);
-        if (localPlainOnly && hasEdited && !forceOnlineSearch)
-            OnlineLyrics.NoteDiagnostics(
-                $"「{track.Title}」目前係編輯版純文字歌詞，編輯版優先，"
-                + "唔自動上網升級做同步版；要搵同步版請先處理編輯版。");
         if (DisplayTrack != track || loadGen != _lyricsLoadGen) return;
         // 親手重新搜尋：本地已有同步詞（可能係錯詞）都照上網，
         // 唔好 no-op；編輯版優先保留，唔搜尋唔覆蓋。
@@ -1458,9 +1454,8 @@ public partial class MainWindow
             _lyricsOnlineSearchCount++;
             try
             {
-                var (online, source, _, cacheable, rateLimited) =
-                    await OnlineLyrics.SearchWithDiagnosticsAsync(
-                        track, loadCts.Token);
+                var (online, source, cacheable, rateLimited) =
+                    await OnlineLyrics.SearchAsync(track, loadCts.Token);
                 searchRateLimited = rateLimited;
                 searchFoundSynced = HasSyncedTimestamps(online);
                 if (DisplayTrack != track || loadGen != _lyricsLoadGen

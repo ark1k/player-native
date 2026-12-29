@@ -182,7 +182,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.56" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.57" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -980,9 +980,6 @@
                                 <TextBlock Text="效能數據同重置" FontSize="12.5" Margin="0,3,0,4" Foreground="{DynamicResource MutedBrush}"/>
                                 <TextBlock x:Name="PerfDiagText" FontSize="13" Margin="0,12,0,0" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
                                            Text="效能診斷載入中…"/>
-                                <TextBlock Text="最近一次線上歌詞搜尋" FontSize="14" FontWeight="SemiBold" Margin="0,16,0,0" Foreground="{DynamicResource TextBrush}"/>
-                                <TextBlock x:Name="LyricsDiagText" FontSize="12.5" Margin="0,6,0,0" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
-                                           Text="未搜尋"/>
                                 <Button Content="重置效能統計" HorizontalAlignment="Left" Height="36" Padding="14,0" FontSize="13" Margin="0,12,0,0"
                                         Click="PerfReset_Click"/>
                                 <StackPanel x:Name="SettingsExtraDiagnostics"/>

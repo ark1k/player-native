@@ -3188,7 +3188,6 @@ public partial class MainWindow : Window
                 $"Discord 封面：{_discord.CoverDiag}\n" +
                 $"淡入淡出：{_lastCrossfadeDiag}\n" +
                 $"桌面捷徑圖示：{(ShortcutIcon.LastResult.Length > 0 ? ShortcutIcon.LastResult : "未更新")}";
-            LyricsDiagText.Text = OnlineLyrics.LastDiagnostics;
         }
     }
 

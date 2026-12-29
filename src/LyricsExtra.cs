@@ -1238,10 +1238,8 @@ public partial class MainWindow
                         && !_plainCacheUpgradeTried.Contains(next.Path)));
             if (wantOnline)
             {
-                var (online, onlineSource, _, cacheable, rateLimited) =
-                    await OnlineLyrics
-                    .SearchWithDiagnosticsAsync(next, cts.Token,
-                        updateDiagnostics: false)
+                var (online, onlineSource, cacheable, rateLimited) =
+                    await OnlineLyrics.SearchAsync(next, cts.Token)
                     .ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(online)
                     && (string.IsNullOrWhiteSpace(text)

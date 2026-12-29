@@ -34,9 +34,7 @@ namespace MusicPlayerNative;
 //     CJK 歌成首羅馬拼音/成首英文詞拒絕，但稀疏/部分拼音/原文混雜寬鬆接受；
 //     標籤全拉丁而搵到完整拼音版先延後搵原文版，真係冇先用拼音做最後後備。
 //
-// 用法：var text = await OnlineLyrics.SearchAsync(track, ct);
-//       要診斷（設定頁顯示/截圖）用 SearchWithDiagnosticsAsync 嘅回傳，
-//       LastDiagnostics 只係最近一次搜尋嘅副本，並發搜尋會互相覆蓋。
+// 用法：var result = await OnlineLyrics.SearchAsync(track, ct);
 public static class OnlineLyrics
 {
     private static readonly HttpClient Http = CreateHttp();
@@ -46,18 +44,6 @@ public static class OnlineLyrics
         var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("MusicPlayerNative/1.0 (online lyrics)");
         return http;
-    }
-
-    /// <summary>最近一次搜尋嘅逐步診斷（並發時以 SearchWithDiagnosticsAsync 回傳為準）。</summary>
-    public static string LastDiagnostics { get; private set; } = "未搜尋";
-    private static int _diagnosticsGen;
-
-    /// <summary>冇真正上網搜尋嗰陣（例如編輯版純文字唔自動升級）
-    /// 寫明原因入診斷，唔好留返上一首嘅舊診斷俾人誤判。</summary>
-    public static void NoteDiagnostics(string note)
-    {
-        System.Threading.Interlocked.Increment(ref _diagnosticsGen);
-        LastDiagnostics = note;
     }
 
     // LRCLIB 請求節流：實測連續即刻發查詢會俾 HTTP 429，
@@ -71,43 +57,18 @@ public static class OnlineLyrics
     private static DateTimeOffset _lastLrclibRequest =
         DateTimeOffset.MinValue;
 
-    /// <summary>搜尋線上歌詞，回 LRC（同步）或純文字；搵唔到/全部被把關拒絕回 null。</summary>
-    public static async Task<string?> SearchAsync(Track track, CancellationToken cancellationToken = default)
-    {
-        var (text, _, _, _, _) = await SearchWithDiagnosticsAsync(track, cancellationToken).ConfigureAwait(false);
-        return text;
-    }
-
-    /// <summary>同 SearchAsync，另回來源名（LRCLIB 在線歌詞 / lrc.cx 在線歌詞 /
-    /// lyrics.ovh 在線歌詞（純文字））、逐步診斷文字，同 Cacheable：
+    /// <summary>搜尋線上歌詞，回 LRC（同步）或純文字、來源名（LRCLIB 在線歌詞 /
+    /// lrc.cx 在線歌詞 / lyrics.ovh 在線歌詞（純文字）），同 Cacheable：
     /// 弱證據後備（配對欠佳延後、lrc.cx 無標籤、lyrics.ovh 淨語言
     /// 把關、CanBeatPlain 唔過嘅延後同步）照顯示但唔可以寫快取，
     /// 唔係入錯一次就永久毒快取。RateLimited：LRCLIB 429 重試後
     /// 仍失敗、搜尋未行完，呼叫方唔好當「試過搵唔到」記低。</summary>
-    public static async Task<(string? Text, string Source, string Diagnostics, bool Cacheable, bool RateLimited)> SearchWithDiagnosticsAsync(
-        Track track, CancellationToken cancellationToken = default,
-        bool updateDiagnostics = true)
+    public static async Task<(string? Text, string Source, bool Cacheable, bool RateLimited)> SearchAsync(
+        Track track, CancellationToken cancellationToken = default)
     {
         var ctx = new SearchContext(track);
-        // 預載下一首唔寫診斷：之前預載搜尋遲開始就覆寫目前歌
-        // 診斷，用戶截設定頁睇到嘅係下一首嘅搜尋，查唔到目前
-        // 首點解出純文字。診斷淨留目前歌/親手重新搜尋嗰次。
-        int diagGen = updateDiagnostics
-            ? System.Threading.Interlocked.Increment(
-                ref _diagnosticsGen)
-            : -1;
-        try
-        {
-            await RunChainAsync(ctx, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (updateDiagnostics
-                && diagGen == System.Threading.Volatile.Read(
-                    ref _diagnosticsGen))
-                LastDiagnostics = ctx.DiagnosticsText();
-        }
-        return (ctx.AcceptedText, ctx.AcceptedSource, ctx.DiagnosticsText(),
+        await RunChainAsync(ctx, cancellationToken).ConfigureAwait(false);
+        return (ctx.AcceptedText, ctx.AcceptedSource,
             ctx.AcceptedCacheable, ctx.LrclibRateLimited);
     }
 
@@ -116,18 +77,12 @@ public static class OnlineLyrics
     private static async Task RunChainAsync(SearchContext ctx, CancellationToken ct)
     {
         string title = ctx.Title, artist = ctx.Artist;
-        if (title.Length == 0)
-        {
-            ctx.Log("歌名為空，跳過線上搜尋");
-            return;
-        }
-        ctx.Log($"開始：歌名「{title}」歌手「{(artist.Length == 0 ? "(無/未知)" : artist)}」" +
-                $"專輯「{ctx.Track.Album}」時長 {(ctx.Duration > 0 ? ctx.Duration.ToString("0.0", CultureInfo.InvariantCulture) + "s" : "未知")}");
+        if (title.Length == 0) return;
 
         // 1) 歌名 + 歌手（無歌手即淨歌名，過時長把關）
         //    完整歌名查一次：有 emoji 照帶 emoji 查，emoji 計埋
         //    唔係剝走就算。
-        if (await LrclibStepAsync(ctx, "LRCLIB 完整歌名+歌手", title, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
+        if (await LrclibStepAsync(ctx, title, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
 
         // 1.1) 清潔核心名淨查（延後模式）：同步版好多時以乾淨歌名
         //    +另一種文字系統嘅歌手名登記（主歌手原文名、同步版
@@ -145,7 +100,7 @@ public static class OnlineLyrics
         if (artist.Length > 0 && cleaned.Length > 0
             && !cleaned.Equals(title, StringComparison.OrdinalIgnoreCase))
         {
-            if (await LrclibStepAsync(ctx, "LRCLIB 清潔歌名淨查(提早)", cleaned, "", durationGate: true, ct, deferOnly: true, decisive: true).ConfigureAwait(false)) return;
+            if (await LrclibStepAsync(ctx, cleaned, "", durationGate: true, ct, deferOnly: true, decisive: true).ConfigureAwait(false)) return;
         }
 
         // 1.5) 冇 emoji 歌名再查一次：同一首歌可以一邊登記帶
@@ -155,7 +110,7 @@ public static class OnlineLyrics
         if (noEmojiTitle.Length > 0
             && !noEmojiTitle.Equals(title, StringComparison.OrdinalIgnoreCase))
         {
-            if (await LrclibStepAsync(ctx, "LRCLIB 冇emoji歌名+歌手", noEmojiTitle, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
+            if (await LrclibStepAsync(ctx, noEmojiTitle, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
         }
 
         // 1.6) 羅馬拼音歌手 + 清潔歌名（舊版決定性一步，提早行）：
@@ -174,7 +129,7 @@ public static class OnlineLyrics
         string romajiArtistEarly = RomajiArtistName(artist);
         if (romajiArtistEarly.Length > 0 && cleaned.Length > 0)
         {
-            if (await LrclibStepAsync(ctx, "LRCLIB 拼音歌手(提早)", cleaned, romajiArtistEarly, durationGate: true, ct, deferOnly: true, decisive: true).ConfigureAwait(false)) return;
+            if (await LrclibStepAsync(ctx, cleaned, romajiArtistEarly, durationGate: true, ct, deferOnly: true, decisive: true).ConfigureAwait(false)) return;
         }
 
         // 2) 歌手標籤合併兩種寫法（原文名 / 拼音名等）：完整查詢失敗先逐段查，
@@ -184,7 +139,7 @@ public static class OnlineLyrics
         {
             foreach (string seg in segs)
             {
-                if (await LrclibStepAsync(ctx, "LRCLIB 拆歌手", title, seg, durationGate: false, ct).ConfigureAwait(false)) return;
+                if (await LrclibStepAsync(ctx, title, seg, durationGate: false, ct).ConfigureAwait(false)) return;
             }
         }
 
@@ -192,14 +147,14 @@ public static class OnlineLyrics
         //    無歌手時第一步已經係淨歌名+把關，唔重複查。
         if (artist.Length > 0)
         {
-            if (await LrclibStepAsync(ctx, "LRCLIB 淨歌名", title, "", durationGate: true, ct).ConfigureAwait(false)) return;
+            if (await LrclibStepAsync(ctx, title, "", durationGate: true, ct).ConfigureAwait(false)) return;
         }
 
         // 4) 剝括號歌名 ((feat. …)、[48-24]、(EP)、【…】)：有歌手唔使把關，無歌手要。
         string stripped = StripBracketTitle(title);
         if (stripped.Length > 0 && !stripped.Equals(title, StringComparison.OrdinalIgnoreCase))
         {
-            if (await LrclibStepAsync(ctx, "LRCLIB 剝括號歌名", stripped, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
+            if (await LrclibStepAsync(ctx, stripped, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
         }
 
         // 5) 清潔後綴歌名（空格/黐住 cover 名、Ver 標記、feat.）：一律時長把關，
@@ -208,7 +163,7 @@ public static class OnlineLyrics
             && !cleaned.Equals(title, StringComparison.OrdinalIgnoreCase)
             && !cleaned.Equals(stripped, StringComparison.OrdinalIgnoreCase))
         {
-            if (await LrclibStepAsync(ctx, "LRCLIB 清潔歌名", cleaned, artist, durationGate: true, ct).ConfigureAwait(false)) return;
+            if (await LrclibStepAsync(ctx, cleaned, artist, durationGate: true, ct).ConfigureAwait(false)) return;
         }
 
         // 5.5) 清潔歌名 + feat. 歌手：同步版好多時以 feat. 歌手做
@@ -227,12 +182,12 @@ public static class OnlineLyrics
             foreach (string featName in ExtractFeatNames(title))
             {
                 if (!triedArtists.Add(NormMatchName(featName))) continue;
-                if (await LrclibStepAsync(ctx, "LRCLIB 清潔歌名+feat歌手", cleaned, featName, durationGate: true, ct, gateSeconds: 10).ConfigureAwait(false)) return;
+                if (await LrclibStepAsync(ctx, cleaned, featName, durationGate: true, ct, gateSeconds: 10).ConfigureAwait(false)) return;
                 // 登記寫法可以係「主歌手 feat. X」/「X feat. 主歌手」
                 // 或者歌名帶官方 emoji：track_name/artist_name
                 // 分欄查召回唔到嗰陣，自由搜尋 q= 再試一次，
                 // 評分/證據把關照舊。
-                if (await LrclibStepAsync(ctx, "LRCLIB 自由搜尋+feat歌手", cleaned, featName, durationGate: true, ct, gateSeconds: 10, freeQuery: true).ConfigureAwait(false)) return;
+                if (await LrclibStepAsync(ctx, cleaned, featName, durationGate: true, ct, gateSeconds: 10, freeQuery: true).ConfigureAwait(false)) return;
             }
         }
 
@@ -246,7 +201,7 @@ public static class OnlineLyrics
         if (cleaned.Length > 0
             && !cleaned.Equals(title, StringComparison.OrdinalIgnoreCase))
         {
-            if (await LrclibStepAsync(ctx, "LRCLIB 清潔歌名淨查", cleaned, "", durationGate: true, ct).ConfigureAwait(false)) return;
+            if (await LrclibStepAsync(ctx, cleaned, "", durationGate: true, ct).ConfigureAwait(false)) return;
         }
 
         // 6) 「歌名 + 歌名」合併、歌手未知：逐段淨歌名查，時長把關
@@ -259,7 +214,7 @@ public static class OnlineLyrics
             {
                 foreach (string part in parts)
                 {
-                    if (await LrclibStepAsync(ctx, "LRCLIB 合併歌名逐段", part, "", durationGate: true, ct).ConfigureAwait(false)) return;
+                    if (await LrclibStepAsync(ctx, part, "", durationGate: true, ct).ConfigureAwait(false)) return;
                 }
             }
         }
@@ -268,7 +223,7 @@ public static class OnlineLyrics
         string romajiTitle = KanaToRomaji(CleanSearchTitle(title, artist));
         if (romajiTitle.Length > 0 && !romajiTitle.Equals(title, StringComparison.OrdinalIgnoreCase))
         {
-            if (await LrclibStepAsync(ctx, "LRCLIB 拼音歌名", romajiTitle, "", durationGate: true, ct).ConfigureAwait(false)) return;
+            if (await LrclibStepAsync(ctx, romajiTitle, "", durationGate: true, ct).ConfigureAwait(false)) return;
         }
 
         // 8) 羅馬拼音歌手（第一位歌手假名轉拼音；漢字名唔轉）：配清潔歌名，
@@ -283,7 +238,7 @@ public static class OnlineLyrics
                 tries.Add(rTitle);
             foreach (string t in tries)
             {
-                if (await LrclibStepAsync(ctx, "LRCLIB 拼音歌手", t, romajiArtist, durationGate: true, ct, decisive: true).ConfigureAwait(false)) return;
+                if (await LrclibStepAsync(ctx, t, romajiArtist, durationGate: true, ct, decisive: true).ConfigureAwait(false)) return;
             }
         }
 
@@ -298,7 +253,7 @@ public static class OnlineLyrics
     }
 
     private static async Task<bool> LrclibStepAsync(
-        SearchContext ctx, string step, string trackName, string artistName, bool durationGate, CancellationToken ct,
+        SearchContext ctx, string trackName, string artistName, bool durationGate, CancellationToken ct,
         double gateSeconds = 5, bool freeQuery = false,
         bool deferOnly = false, bool decisive = false)
     {
@@ -308,17 +263,7 @@ public static class OnlineLyrics
         // 每步照試，限流過咗後面步就成功。而家非決定性步
         // 限流後跳過（唔轟炸），決定性步（清潔名淨查、拼音
         // 歌手）照試一次，節流隊列同 429 退避照舊把關。
-        if (ctx.LrclibRateLimited && !decisive)
-        {
-            if (!ctx.LrclibRateLimitLogged)
-            {
-                ctx.LrclibRateLimitLogged = true;
-                ctx.Log("LRCLIB 已限流（429 重試後仍失敗），非決定性步驟跳過，決定性後備照試");
-            }
-            return false;
-        }
-        if (ctx.LrclibRateLimited && decisive)
-            ctx.Log($"{step}：之前已限流，決定性後備照試一次");
+        if (ctx.LrclibRateLimited && !decisive) return false;
         // 同一查詢成功過唔重複發（提早延後查過嘅淨查、拼音步
         // 重複試法等）：請求越少，俾 429 限流嘅機會越細。
         // 標記要成功先記：之前發請求之前就標記，提早決定性
@@ -328,11 +273,7 @@ public static class OnlineLyrics
             + trackName + "|" + artistName + "|"
             + (durationGate ? gateSeconds.ToString(
                 CultureInfo.InvariantCulture) : "nogate");
-        if (ctx.IsQueryDone(queryKey))
-        {
-            ctx.Log($"{step}「{trackName}」：同一查詢已成功查過，跳過");
-            return false;
-        }
+        if (ctx.IsQueryDone(queryKey)) return false;
         string url = freeQuery
             ? "https://lrclib.net/api/search?q="
                 + Uri.EscapeDataString(trackName + " " + artistName)
@@ -344,8 +285,7 @@ public static class OnlineLyrics
             // 每步 10 秒限時：延後後備要行晒成條鏈先顯示，任何一步吊住
             // 後備就永遠唔套用；失敗去下一步。LRCLIB 請求經節流
             // 隊列，429 退避重試同一查詢（見 GetLrclibStringAsync）。
-            string json = await GetLrclibStringAsync(url, ct,
-                msg => ctx.Log($"{step}：{msg}")).ConfigureAwait(false);
+            string json = await GetLrclibStringAsync(url, ct).ConfigureAwait(false);
             results = ParseLrclibResults(json);
             ctx.MarkQueryDone(queryKey);
         }
@@ -355,10 +295,8 @@ public static class OnlineLyrics
             if (ex is HttpRequestException
                 { StatusCode: System.Net.HttpStatusCode.TooManyRequests })
                 ctx.LrclibRateLimited = true;
-            ctx.Log($"{step}「{trackName}」{(artistName.Length > 0 ? " / " + artistName : "")}：失敗（{DescribeError(ex)}），去下一步");
             return false;
         }
-        ctx.Log($"{step}「{trackName}」{(artistName.Length > 0 ? " / " + artistName : "")}{(durationGate ? $"（時長把關±{gateSeconds:0}s）" : "")}：{results.Count} 個候選");
         bool accepted = ApplyBest(ctx, results, durationGate,
             trackName, gateSeconds, deferOnly);
         if (accepted) return true;
@@ -369,7 +307,6 @@ public static class OnlineLyrics
         // 弱證據後備照舊行晒成條鏈搵更好版本。
         if (ctx.HasStrongBeatingSynced)
         {
-            ctx.Log("  → 延後同步證據夠強，即刻採用，唔再行餘下查詢");
             ctx.FinishWithDeferred();
             return ctx.AcceptedText != null;
         }
@@ -413,17 +350,7 @@ public static class OnlineLyrics
             queryTitle, gateSeconds, out bool ambiguous,
             out var bestSynced, out var bestPlain);
         if (ambiguous) ctx.AmbiguousTitle = true;
-        if (best == null)
-        {
-            ctx.Log("  → 沒有候選通過審核");
-            return false;
-        }
-        ctx.Log($"  → 最佳「{best.TrackName}」/「{best.ArtistName}」專輯「{best.AlbumName}」" +
-                $"分數 {best.Score.ToString("0", CultureInfo.InvariantCulture)} 歌手配對 {best.ArtistState}" +
-                (best.DurationDiff is double dd0 ? $" 時長差 {dd0.ToString("0.0", CultureInfo.InvariantCulture)}s" : "") +
-                (best.Coverage is double cov0 ? $" 覆蓋 {cov0.ToString("0%", CultureInfo.InvariantCulture)}" : "") +
-                (best.SyncedLyrics.Length > 0 ? " 同步" : " 純文字") +
-                (best.FullRomaji ? " 完整拼音" : "") + (best.PoorMatch ? " 配對欠佳" : ""));
+        if (best == null) return false;
 
         // 同一步嘅第二名都要入後備池：之前淨係處置最佳嗰個，純文字
         // 正確版（歌手/專輯全啱）分數贏咗，同一批入面嘅同步版
@@ -505,19 +432,6 @@ public static class OnlineLyrics
             ctx.DeferPlain(p.PlainLyrics, "LRCLIB 在線歌詞", p.Score,
                 cacheable: !p.PoorMatch);
         }
-        void LogRunnerUp()
-        {
-            if (bestSynced != null && bestSynced != best)
-                ctx.Log($"  → 同步第二名「{bestSynced.TrackName}」/「{bestSynced.ArtistName}」" +
-                        $"分數 {bestSynced.Score.ToString("0", CultureInfo.InvariantCulture)}" +
-                        $" 歌名比 {bestSynced.TitleRatio.ToString("0.00", CultureInfo.InvariantCulture)}" +
-                        $" 歌手 {bestSynced.ArtistState} feat證據 {bestSynced.FeatEvidence}" +
-                        (bestSynced.DurationDiff is double sdd
-                            ? $" 時長差 {sdd.ToString("0.0", CultureInfo.InvariantCulture)}s" : " 時長未知") +
-                        (bestSynced.Coverage is double scov
-                            ? $" 覆蓋 {scov.ToString("0%", CultureInfo.InvariantCulture)}" : "") +
-                        $" 贏純文字 {CanBeatPlain(bestSynced)} 一併延後做後備");
-        }
 
         // 歌手明確唔啱但未到歧義拒絕程度（例如翻唱搵原版）：先延後行晒條鏈，
         // 搵到歌手對得上嘅先用，冇先用返呢個後備。
@@ -534,9 +448,7 @@ public static class OnlineLyrics
                 DeferPlainCandidate(best);
                 DeferSyncedCandidate(bestSynced);
                 DeferBeatingSyncedCandidates();
-                LogRunnerUp();
             }
-            ctx.Log("  → 配對欠佳，延後作為後備，繼續尋找");
             return false;
         }
         if (best.SyncedLyrics.Length > 0)
@@ -548,8 +460,6 @@ public static class OnlineLyrics
                 DeferSyncedCandidate(bestSynced);
                 DeferBeatingSyncedCandidates();
                 DeferPlainCandidate(bestPlain);
-                LogRunnerUp();
-                ctx.Log("  → 完整拼音版，延後作為最後後備，繼續尋找原文版");
                 return false;
             }
             bool badVersion = (best.DurationDiff is double dd && dd > 18)
@@ -562,8 +472,6 @@ public static class OnlineLyrics
                 DeferSyncedCandidate(best);
                 DeferBeatingSyncedCandidates();
                 DeferPlainCandidate(bestPlain);
-                LogRunnerUp();
-                ctx.Log("  → 同步版入後備池（提早召回，延後決定），繼續尋找");
                 return false;
             }
             if (badVersion)
@@ -571,7 +479,6 @@ public static class OnlineLyrics
                 DeferSyncedCandidate(best);
                 DeferBeatingSyncedCandidates();
                 DeferPlainCandidate(bestPlain ?? best);
-                ctx.Log("  → 同步版版本可疑（時長差>18s 或覆蓋<70%），延後作為後備，繼續尋找");
                 return false;
             }
             return ctx.Accept(best.SyncedLyrics, "LRCLIB 在線歌詞");
@@ -581,8 +488,6 @@ public static class OnlineLyrics
         DeferPlainCandidate(best);
         DeferSyncedCandidate(bestSynced);
         DeferBeatingSyncedCandidates();
-        LogRunnerUp();
-        ctx.Log("  → 純文字，延後作為後備，繼續尋找同步版");
         return false;
     }
 
@@ -613,11 +518,7 @@ public static class OnlineLyrics
         // 一定要有歌名 + 歌手先查（未知歌手已當無歌手，跳過）；查詢清潔化：
         // 歌名剝括號/feat./後綴、歌手只取第一個、唔傳 album（會令模糊配對更亂）。
         string qTitle = CleanSearchTitle(ctx.Title, ctx.Artist);
-        if (ctx.Title.Length == 0 || qArtist.Length == 0)
-        {
-            ctx.Log("lrc.cx：無歌手，跳過");
-            return false;
-        }
+        if (ctx.Title.Length == 0 || qArtist.Length == 0) return false;
         string url = "https://api.lrc.cx/lyrics?title=" + Uri.EscapeDataString(qTitle)
             + "&artist=" + Uri.EscapeDataString(qArtist);
         string text;
@@ -626,30 +527,21 @@ public static class OnlineLyrics
             text = await GetStringAsync(url, TimeSpan.FromSeconds(8), acceptJson: false, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex)
-        {
-            ctx.Log($"lrc.cx「{qTitle}」/「{qArtist}」：失敗（{DescribeError(ex)}），去 lyrics.ovh");
-            return false;
-        }
+        catch (Exception) { return false; }
         // 純文字結果開頭 [!text] 係來源標記，唔係歌詞。
         text = Regex.Replace(text, @"^\s*\[!text\]\s*\r?\n?", "", RegexOptions.IgnoreCase);
         if (!LrcCxAcceptable(ctx, text, qTitle, qArtist,
                 out bool hasMatchingTag))
-        {
-            ctx.Log($"lrc.cx「{qTitle}」/「{qArtist}」：結果未通過審核（長度／標籤／語言／覆蓋），改用 lyrics.ovh");
             return false;
-        }
         bool synced = ParseLrcTimes(text).Count >= 2;
         if (synced && IsFullRomajiLyrics(ctx, text))
         {
             ctx.DeferRomaji(text, "lrc.cx 在線歌詞", 10,
                 cacheable: hasMatchingTag);
-            ctx.Log("lrc.cx：完整拼音版，延後作為最後後備，改用 lyrics.ovh");
             return false;
         }
         if (synced)
         {
-            ctx.Log("lrc.cx：同步歌詞過把關");
             // 無 [ti:]/[ar:] 標籤對得上：身份淨靠查詢+覆蓋/
             // 語言，照顯示唔寫快取。
             return ctx.Accept(text, "lrc.cx 在線歌詞",
@@ -658,7 +550,6 @@ public static class OnlineLyrics
         // 純文字延後：繼續行完條鏈，最後冇同步版先用返。
         ctx.DeferPlain(text, "lrc.cx 在線歌詞", 10,
             cacheable: hasMatchingTag);
-        ctx.Log("lrc.cx：純文字，延後做後備，去 lyrics.ovh");
         return false;
     }
 
@@ -666,11 +557,7 @@ public static class OnlineLyrics
     {
         string qArtist = CleanSearchArtist(ctx.Artist);
         string qTitle = CleanSearchTitle(ctx.Title, ctx.Artist);
-        if (ctx.Title.Length == 0 || qArtist.Length == 0)
-        {
-            ctx.Log("lyrics.ovh：無歌手，跳過");
-            return;
-        }
+        if (ctx.Title.Length == 0 || qArtist.Length == 0) return;
         string url = "https://api.lyrics.ovh/v1/" + Uri.EscapeDataString(qArtist)
             + "/" + Uri.EscapeDataString(qTitle);
         try
@@ -685,18 +572,10 @@ public static class OnlineLyrics
                 // 照顯示做最後後備，唔寫快取。
                 ctx.DeferPlain(lyrics, "lyrics.ovh 在線歌詞（純文字）", 0,
                     cacheable: false);
-                ctx.Log($"lyrics.ovh「{qTitle}」/「{qArtist}」：純文字入後備池");
-            }
-            else
-            {
-                ctx.Log($"lyrics.ovh「{qTitle}」/「{qArtist}」：沒有結果或語言不符");
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex)
-        {
-            ctx.Log($"lyrics.ovh「{qTitle}」/「{qArtist}」：失敗（{DescribeError(ex)}）");
-        }
+        catch (Exception) { /* 來源失敗，保留其他後備 */ }
     }
 
     private static async Task<string> GetStringAsync(string url, TimeSpan timeout, bool acceptJson, CancellationToken ct)
@@ -716,7 +595,7 @@ public static class OnlineLyrics
     // 連續即刻發，第三個（召回同步版嗰個）俾 429 就成條鏈
     // 之後每步都係 429，最後出純文字，評分再啱都冇用。
     private static async Task<string> GetLrclibStringAsync(
-        string url, CancellationToken ct, Action<string> log)
+        string url, CancellationToken ct)
     {
         await LrclibGate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -750,7 +629,6 @@ public static class OnlineLyrics
                         wait = TimeSpan.FromSeconds(1);
                     if (wait > TimeSpan.FromSeconds(15))
                         wait = TimeSpan.FromSeconds(15);
-                    log($"HTTP 429 限流，等 {wait.TotalSeconds:0} 秒重試同一查詢（第 {attempt + 1} 次）");
                     await Task.Delay(wait, ct).ConfigureAwait(false);
                     continue;
                 }
@@ -765,15 +643,6 @@ public static class OnlineLyrics
             LrclibGate.Release();
         }
     }
-
-    private static string DescribeError(Exception ex) => ex switch
-    {
-        OperationCanceledException => "逾時",
-        HttpRequestException h when h.StatusCode is { } code => $"HTTP {(int)code}",
-        HttpRequestException => "網絡錯誤",
-        JsonException => "回應格式錯誤",
-        _ => ex.GetType().Name,
-    };
 
     // ---------- 搜尋狀態 / 延後後備 ----------
 
@@ -816,7 +685,6 @@ public static class OnlineLyrics
         // LRCLIB 429 重試後仍失敗：餘下 LRCLIB 步跳過，
         // 唔好繼續發請求令限流更耐（lrc.cx/ovh 另一主機照行）。
         public bool LrclibRateLimited { get; set; }
-        public bool LrclibRateLimitLogged { get; set; }
         public string? AcceptedText { get; private set; }
         public string AcceptedSource { get; private set; } = "";
         public bool AcceptedCacheable { get; private set; }
@@ -843,25 +711,15 @@ public static class OnlineLyrics
             && s.Coverage is >= 0.85;
         private (string Text, string Source, double Quality, bool Cacheable)? _deferredPlain;
         private (string Text, string Source, double Quality, bool Cacheable)? _deferredRomaji;
-        private readonly List<string> _log = new();
-
-        public void Log(string line) => _log.Add(line);
-        public string DiagnosticsText() => string.Join("\n", _log);
-
         // 套用前最後把關（舊版 applyOnlineLyrics）：成首拼音/成首英文入錯
         // CJK 歌、外文錯配，一律唔用，去下一個來源/後備。
         public bool Accept(string text, string source, bool cacheable = true)
         {
             if (string.IsNullOrWhiteSpace(text)) return false;
-            if (IsRomajiLyrics(this, text))
-            {
-                Log($"  → 「{source}」結果為完整拼音／英文錯配或外文錯配，已拒絕");
-                return false;
-            }
+            if (IsRomajiLyrics(this, text)) return false;
             AcceptedText = text;
             AcceptedSource = source;
             AcceptedCacheable = cacheable;
-            Log($"採用：{source}");
             return true;
         }
 
@@ -918,7 +776,6 @@ public static class OnlineLyrics
                 && Accept(s.Text, s.Source, s.Cacheable)) return;
             if (_deferredRomaji is { } r
                 && Accept(r.Text, r.Source, r.Cacheable)) return;
-            Log("找不到歌詞（全部來源均沒有結果或未通過審核）");
         }
     }
 
