@@ -1367,12 +1367,33 @@ public partial class MainWindow
         _ => FsCoverMeta,
     };
 
+    // 封面＋下面 meta 嘅共同容器：歌詞/接下來播放係左欄
+    // StackPanel（封面 Border 同 meta 上下疊、闊度同為 320
+    // 左對齊），封面頁成頁就係嗰個 StackPanel。transition
+    // 嗰陣容器唔橫移，淨係 fade out/fade in（見 ApplyFrame），
+    // meta 全程留喺自己版面 area，唔俾右邊邊界切邊。
+    private FrameworkElement FsLeftStackElement(string pane) =>
+        pane switch
+        {
+            "lyrics" => FsLyricsLeft,
+            "queue" => FsQueueLeft,
+            _ => FsCoverPane,
+        };
+
     private FrameworkElement? FsSideElement(string pane) => pane switch
     {
         "lyrics" => FsLyricsList,
         "queue" => FsQueueList,
         _ => null,
     };
+
+    // 歌詞頁啲掣成組（工具掣行＋偏移膠囊）一齊由左至右
+    // 移出嚟，唔逐粒彈：入歌詞頁嗰陣等封面移動差唔多完，
+    // 成組由目的地左邊少少滑入原位兼淡入。接下來播放下面
+    // 冇掣所以冇呢個問題；歌名/歌手照舊跟左欄一齊淡入。
+    private FrameworkElement[] FsLyricsToolUnits() =>
+        new FrameworkElement[]
+            { FsLyricsToolsGrid, FsLyricsOffsetCapsule };
 
     private Image FsCoverImageElement(string pane) => pane switch
     {
@@ -1438,13 +1459,15 @@ public partial class MainWindow
             ResetFsElement(el);
             ResetFsElement(FsCoverBorderElement(name));
             ResetFsElement(FsMetaElement(name));
+            ResetFsElement(FsLeftStackElement(name));
             ResetFsElement(FsSideElement(name));
             Panel.SetZIndex(el, 0);
-            if (FsMetaElement(name).Parent is UIElement metaParent)
-                Panel.SetZIndex(metaParent, 0);
+            Panel.SetZIndex(FsLeftStackElement(name), 0);
             if (FsSideElement(name) is UIElement side)
                 Panel.SetZIndex(side, 0);
         }
+        foreach (var unit in FsLyricsToolUnits())
+            ResetFsElement(unit);
         Panel.SetZIndex(FsTransitionCover, 0);
     }
 
@@ -1492,6 +1515,8 @@ public partial class MainWindow
         var incomingPane = FsPaneElement(pane);
         var outgoingMeta = FsMetaElement(prevPane);
         var incomingMeta = FsMetaElement(pane);
+        var outgoingStack = FsLeftStackElement(prevPane);
+        var incomingStack = FsLeftStackElement(pane);
         var outgoingSide = FsSideElement(prevPane);
         var incomingSide = FsSideElement(pane);
         bool wasTransitioning = _fsPaneTransitioning;
@@ -1503,19 +1528,33 @@ public partial class MainWindow
         // 中途改去另一頁：內容由當刻透明度/位置接住，唔好
         // 先 reset 再由頭淡入，嗰下會閃。未顯示過嗰頁先用
         // preview 嘅入場起點（右邊內容由分頁方向滑入）。
-        var outgoingMetaFrom = CaptureFsState(outgoingMeta);
+        // 淡入淡出而家落喺成個左欄容器度（封面 Border 本身
+        // 已經 opacity 0、由共用封面代演），快速連撳嗰陣由
+        // 容器當刻透明度接住，唔好由 meta 本身讀——meta 唔再
+        // 自己揹 transform/opacity。
+        double outgoingStackOpacityFrom =
+            CaptureFsState(outgoingStack).Opacity;
         var outgoingSideFrom = CaptureFsState(outgoingSide);
-        // 下面歌名/工具唔再自己橫移滑入：之前細幅滑入都好，
-        // 封面移緊過去嗰陣下面已經喺目的地等，兩邊唔同步，
-        // 左邊望落俾切走一截。而家下面跟封面同一條路移
-        // （見 ApplyFrame 跟 rect 計位），只保留淡入淡出。
-        double incomingMetaOpacityFrom = incomingWasVisible
-            ? CaptureFsState(incomingMeta).Opacity : 0;
+        // 下面歌名/工具唔橫移：出場原位 fade out、入場喺
+        // 目的地原位 fade in（見 ApplyFrame），唔伸入右邊
+        // area 俾邊界切邊。
+        double incomingStackOpacityFrom = incomingWasVisible
+            ? CaptureFsState(incomingStack).Opacity : 0;
         var incomingSideFrom = incomingWasVisible
             ? CaptureFsState(incomingSide)
             : new FsElementState(0, dir * 46, 0);
         var outgoingSideTo = new FsElementState(0, -dir * 46, 0);
         var incomingTo = new FsElementState(1, 0, 0);
+        // 入歌詞頁啲掣成組由左至右移出嚟（見 ApplyFrame）：
+        // 中途改返入嚟嗰陣由當刻位置/有效透明度接住，唔好
+        // 閃返去起點；未顯示過就由目的地左邊 32px、透明開始。
+        var toolUnits = pane == "lyrics"
+            ? FsLyricsToolUnits() : Array.Empty<FrameworkElement>();
+        var toolFrom = toolUnits.Select(unit => incomingWasVisible
+            ? new FsElementState(
+                incomingStackOpacityFrom * unit.Opacity,
+                CaptureFsState(unit).X, 0)
+            : new FsElementState(0, -32, 0)).ToArray();
 
         int gen = ++_fsPaneTransitionGen;
         if (_fsPaneTransitionHandler != null)
@@ -1531,24 +1570,25 @@ public partial class MainWindow
                 ? Visibility.Visible : Visibility.Collapsed;
             ResetFsElement(el);
             ResetFsElement(FsMetaElement(name));
+            ResetFsElement(FsLeftStackElement(name));
             ResetFsElement(FsSideElement(name));
             var cover = FsCoverBorderElement(name);
             ResetFsElement(cover);
             if (name == prevPane || name == pane)
                 cover.Opacity = 0;
         }
-        // meta 跟封面移入右邊內容區嗰陣要喺歌詞/序列文字
-        // 上面，唔係俾 ListBox 蓋住望落 cut 邊：入場 pane
+        foreach (var unit in FsLyricsToolUnits())
+            ResetFsElement(unit);
+        // 入場 pane 要喺出場 pane 上面，fade in 嗰陣唔俾
+        // 出場內容蓋住：入場 pane
         // 最高、出場次之，pane 入面 meta 父層蓋過 ListBox，
         // 共用封面再喺全部上面。Finish 全部還原 0。
         Panel.SetZIndex(outgoingPane, 1);
         Panel.SetZIndex(incomingPane, 2);
         Panel.SetZIndex(FsTransitionCover, 3);
-        foreach (var meta in new[] { outgoingMeta, incomingMeta })
-            if (meta.Parent is UIElement metaParent
-                && metaParent != outgoingPane
-                && metaParent != incomingPane)
-                Panel.SetZIndex(metaParent, 1);
+        foreach (var stack in new[] { outgoingStack, incomingStack })
+            if (stack != outgoingPane && stack != incomingPane)
+                Panel.SetZIndex(stack, 1);
         outgoingPane.IsHitTestVisible = false;
         // 入場內容未淡到一半之前唔接點擊，免撳中睇唔到嘅
         // 歌詞工具/接下來播放「＋」；分頁掣唔喺呢度，照撳得。
@@ -1562,10 +1602,22 @@ public partial class MainWindow
         FsCoverMeta.MaxWidth = Math.Min(760,
             Math.Max(0, FsPaneHost.ActualWidth));
         FsPaneHost.UpdateLayout();
+        // 目的地 rect 喺呢度量一次就凍結：上面重置迴圈已經
+        // 將所有左欄容器 transform 清零，量到嘅係真版面位。
+        // 之後逐幀淨用呢啲凍結數加共用封面 rect 計容器要移
+        // 幾多，唔再逐幀 TransformToAncestor 重度再扣當刻
+        // transform——量度同 transform 互相引用嗰種計法，
+        // 一有邊個假設唔成立就逐幀累積錯位。transition 得
+        // 460-560ms，中途 resize/轉歌令版面變咗都唔追，
+        // Finish 清零嗰下自然落返真版面位。
         Rect toRect = FsCoverRect(pane);
         Rect outgoingCoverDest = FsCoverRect(prevPane);
+        Rect outgoingMetaDest = FsMetaRect(prevPane);
+        Rect incomingMetaDest = FsMetaRect(pane);
         if (!wasTransitioning) fromRect = FsCoverRect(prevPane);
         if (fromRect.IsEmpty || toRect.IsEmpty
+            || outgoingCoverDest.IsEmpty
+            || outgoingMetaDest.IsEmpty || incomingMetaDest.IsEmpty
             || fromRect.Width <= 0 || fromRect.Height <= 0
             || toRect.Width <= 0 || toRect.Height <= 0)
             return false;
@@ -1652,15 +1704,13 @@ public partial class MainWindow
         void ApplyFrame(double t)
         {
             double coverEase = FsSmootherStep(t);
-            Rect liveTo = FsCoverRect(pane);
-            if (liveTo.IsEmpty) liveTo = toRect;
             var rect = new Rect(
-                fromRect.X + (liveTo.X - fromRect.X) * coverEase,
-                fromRect.Y + (liveTo.Y - fromRect.Y) * coverEase,
+                fromRect.X + (toRect.X - fromRect.X) * coverEase,
+                fromRect.Y + (toRect.Y - fromRect.Y) * coverEase,
                 fromRect.Width
-                    + (liveTo.Width - fromRect.Width) * coverEase,
+                    + (toRect.Width - fromRect.Width) * coverEase,
                 fromRect.Height
-                    + (liveTo.Height - fromRect.Height) * coverEase);
+                    + (toRect.Height - fromRect.Height) * coverEase);
             _fsTransitionCoverRect = rect;
             _fsTransitionCoverScale.ScaleX = rect.Width / fromRect.Width;
             _fsTransitionCoverScale.ScaleY =
@@ -1691,54 +1741,39 @@ public partial class MainWindow
             ApplyFsState(outgoingSide, LerpFsState(
                 outgoingSideFrom, outgoingSideTo, outgoingEase));
             // 右邊內容早少少入，左邊歌名/工具等封面行到
-            // 一半先淡入，照 preview 嗰種先後；位置就全程
-            // 跟封面 rect：置中喺封面下面、保持原本間距，
-            // 同封面一齊移過去，唔喺目的地等、唔俾邊切。
-            // 闊過封面嘅封面頁 meta 移近左邊嗰陣夾返入
-            // FsPaneHost 入面，左右都唔出界 cut 邊。
+            // 一半先淡入，照 preview 嗰種先後。下面 meta
+            // 唔再跟封面橫移：橫移嗰陣成欄會伸入右邊歌詞
+            // area，俾嗰邊版面邊界切走一截，點計位都仲係
+            // cut。改做原位呈現——出場 meta 喺自己版面位
+            // fade out，入場 meta 喺目的地版面位（封面正
+            // 下面、左右同封面對齊）fade in，全程唔離開
+            // 自己 area，冇得俾邊切。共用封面照舊由中間
+            // 縮去左邊／放大返中間，嗰個呈現唔郁。
             double sideEase = FsSmootherStep(
                 (t - (incomingWasVisible ? 0 : 0.12)) / 0.88);
             double metaEase = FsSmootherStep(
                 (t - (incomingWasVisible ? 0 : 0.25)) / 0.75);
             ApplyFsState(incomingSide, LerpFsState(
                 incomingSideFrom, incomingTo, sideEase));
-            void PlaceMetaUnderCover(string metaPane,
-                FrameworkElement meta, Rect coverDest, double opacity)
-            {
-                // 逐幀重度 meta 版面位（扣返當刻 transform），
-                // 唔用開頭凍結 snapshot：轉歌/resize/縮放令
-                // 版面變咗嗰陣，凍結 dest 會令 meta 真移出界。
-                Rect live = FsMetaRect(metaPane);
-                var tt = EnsureFsTranslate(meta);
-                Rect metaDest = live.IsEmpty ? Rect.Empty
-                    : new Rect(live.X - tt.X, live.Y - tt.Y,
-                        live.Width, live.Height);
-                if (metaDest.IsEmpty || coverDest.IsEmpty)
-                {
-                    ApplyFsState(meta,
-                        new FsElementState(opacity, 0, 0));
-                    return;
-                }
-                double gap = metaDest.Y - coverDest.Bottom;
-                double visualX = rect.X
-                    + (rect.Width - metaDest.Width) / 2;
-                double maxX = Math.Max(0,
-                    FsPaneHost.ActualWidth - metaDest.Width);
-                visualX = Math.Clamp(visualX, 0, maxX);
-                double visualY = rect.Bottom + gap;
-                ApplyFsState(meta, new FsElementState(opacity,
-                    visualX - metaDest.X, visualY - metaDest.Y));
-            }
-            Rect liveOutgoingCover = FsCoverRect(prevPane);
-            PlaceMetaUnderCover(prevPane, outgoingMeta,
-                liveOutgoingCover.IsEmpty
-                    ? outgoingCoverDest : liveOutgoingCover,
-                outgoingMetaFrom.Opacity * (1 - outgoingEase));
-            PlaceMetaUnderCover(pane, incomingMeta,
-                liveTo,
-                incomingMetaOpacityFrom
-                    + (1 - incomingMetaOpacityFrom) * metaEase);
-            if (t >= 0.6)
+            ApplyFsState(outgoingStack, new FsElementState(
+                outgoingStackOpacityFrom * (1 - outgoingEase),
+                0, 0));
+            ApplyFsState(incomingStack, new FsElementState(
+                incomingStackOpacityFrom
+                    + (1 - incomingStackOpacityFrom) * metaEase,
+                0, 0));
+            // 歌詞頁啲掣唔跟歌名一齊出，亦唔逐粒彈：等封面
+            // 移動 motion 差唔多完（t=0.62 起），工具掣行同
+            // 偏移膠囊成組一齊由左至右移出嚟——由目的地左邊
+            // 32px 滑入原位兼淡入，t=1 啱啱到齊，唔跳。
+            // 封面移動方式同接下來播放完全一樣。
+            double toolEase = FsSmootherStep((t - 0.62) / 0.38);
+            for (int i = 0; i < toolUnits.Length; i++)
+                ApplyFsState(toolUnits[i], LerpFsState(
+                    toolFrom[i], incomingTo, toolEase));
+            // 歌詞工具未出齊之前唔接點擊，免撳中未 fade in
+            // 完嘅掣；其他頁照舊過半就接。
+            if (t >= (pane == "lyrics" ? 0.95 : 0.6))
             {
                 incomingMeta.IsHitTestVisible = true;
                 if (incomingSide != null)

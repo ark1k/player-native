@@ -1395,7 +1395,7 @@
                     <Button Width="42" Height="42" HorizontalAlignment="Left"
                             Click="FullscreenButton_Click" shell:WindowChrome.IsHitTestVisibleInChrome="True"><Path Data="M6 9l6 6 6-6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="20" Height="20" Stretch="Uniform"/></Button>
                 </Grid>
-                <Grid x:Name="FsPaneHost" Margin="0,16,0,0">
+                <Grid x:Name="FsPaneHost" Margin="0,16,0,0" ClipToBounds="False">
                     <!-- 封面頁 -->
                     <StackPanel x:Name="FsCoverPane" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <!-- 大封面圓角跟右欄少少圓（CoverCornerRadius）；
@@ -1425,8 +1425,8 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <!-- 左欄同接下來播放頁同高 493：封面位置同 size 兩頁完全一致，唔會因歌詞工具高啲而封面高低唔同 -->
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Height="493" Margin="0,0,40,0">
+                        <!-- 左欄同接下來播放頁同高 505（封面320＋下面工具約177，493 唔夠高，偏移膠囊底會俾切）：封面位置同 size 兩頁完全一致，唔會因歌詞工具高啲而封面高低唔同 -->
+                        <StackPanel x:Name="FsLyricsLeft" Grid.Column="0" VerticalAlignment="Center" Height="505" Margin="0,0,36,0" ClipToBounds="False">
                             <Border x:Name="FsLyricsCoverBorder" Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left"
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsLyricsCoverImage" Stretch="UniformToFill"
@@ -1445,7 +1445,9 @@
                                  一條清晰膠囊，唔再淨係透明底文字掣。兩行都用
                                  Grid 填滿封面闊度平均分，左右邊同封面對齊，
                                  唔再一邊長一邊短、亦唔會爆出左欄俾切邊 -->
-                            <Grid Margin="0,18,0,0">
+                            <!-- 工具掣成組入歌詞頁嗰陣由左至右移出嚟
+                                 （UiV17 FsLyricsToolUnits），唔逐粒彈 -->
+                            <Grid x:Name="FsLyricsToolsGrid" Margin="0,18,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
@@ -1467,14 +1469,14 @@
                                         Foreground="{DynamicResource TextBrush}"
                                         Style="{StaticResource PillTabButton}" Click="LyricsSyncButton_Click"/>
                             </Grid>
-                            <Border Margin="0,8,0,0" Width="320" Padding="5"
+                            <Border x:Name="FsLyricsOffsetCapsule" Margin="0,8,0,0" Width="320" Padding="5"
                                     Background="{DynamicResource InputBrush}"
                                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                                     CornerRadius="21" SnapsToDevicePixels="True">
                                 <!-- 固定欄寬加埋啱啱 308（320 減 padding/邊框）：
                                      之前用 MinWidth 加文字實際闊度，成條膠囊
                                      闊過封面，清除歌詞嗰邊俾左欄切走 -->
-                                <Grid>
+                                <Grid x:Name="FsLyricsOffsetGrid">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="58"/><ColumnDefinition Width="60"/>
                                         <ColumnDefinition Width="58"/><ColumnDefinition Width="50"/>
@@ -1558,7 +1560,7 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="360"/><ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Height="493" Margin="0,0,40,0">
+                        <StackPanel x:Name="FsQueueLeft" Grid.Column="0" VerticalAlignment="Center" Height="505" Margin="0,0,36,0" ClipToBounds="False">
                             <Border x:Name="FsQueueCoverBorder" Width="320" Height="320" CornerRadius="{DynamicResource CoverCornerRadius}" HorizontalAlignment="Left"
                                     Background="{DynamicResource SelectedBrush}">
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsQueueCoverImage" Stretch="UniformToFill"
@@ -1568,6 +1570,10 @@
                             <TextBlock x:Name="FsQueueTitleText" Text="未播放" FontSize="24" FontWeight="SemiBold"
                                        Margin="0,20,0,0" Foreground="{DynamicResource TextBrush}"
                                        TextTrimming="CharacterEllipsis"/>
+                            <!-- 接下來播放左邊同歌詞頁一樣出返歌手名，
+                                 唔淨係歌名加模式字 -->
+                            <TextBlock x:Name="FsQueueArtistText" Text="" FontSize="14" Margin="0,5,0,0"
+                                       Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                             <TextBlock x:Name="FsQueueModeText" Text="" FontSize="13" Margin="0,5,0,0"
                                        Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>

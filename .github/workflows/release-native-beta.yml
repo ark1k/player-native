@@ -36,13 +36,13 @@ jobs:
       - name: Pack installer
         shell: pwsh
         run: |
-          $version = "0.1.50-beta1"
+          $version = "0.1.51-beta1"
           vpk pack --packId MusicPlayerNative --packVersion $version `
             --packDir publish --mainExe MusicPlayerNative.exe `
             --packTitle "Music Player Native" --icon src/app.ico --outputDir releases
           $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe not produced" }
-          Copy-Item $setup.FullName "Music-Player-Native-beta1.50-Setup.exe"
+          Copy-Item $setup.FullName "Music-Player-Native-beta1.51-Setup.exe"
           Remove-Item $setup.FullName
           Get-ChildItem releases
 
@@ -50,14 +50,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Music Player Native 原生試用版 beta1.50
+          name: Music Player Native 原生試用版 beta1.51
           prerelease: true
           body: |
-            WPF 原生試用版（beta1.50），與現有版分開安裝、互不覆蓋。
+            WPF 原生試用版（beta1.51），與現有版分開安裝、互不覆蓋。
             讀取現有音樂庫（%APPDATA%\Music Player\library.db，只讀），不用重新加歌。
             包含：歌曲清單（虛擬化、封面縮圖）、搜尋（歌名/歌手/專輯）、雙擊播放、播放/暫停/上一首/下一首、進度條、音量、CUE 分曲邊界、五套主題配色、自動更新、本地歌詞（中央/同名/內嵌，同步高亮）、播放清單、讚好、隨機/循環、接下來播放、設定（EQ/無縫/淡入淡出/正常化/輸出裝置）。
-            beta1.50 更新：同步歌詞快取升級；全螢幕下方層次修正；循環跟隨顯示序列；捷徑改指根目錄程式。
+            beta1.51 更新：同步歌詞搜尋修正；全螢幕下方淡入；接下來播放歌手名；循環保留序列。
             視覺效果為自寫 preset，不使用第三方 preset 檔或原始碼。
           files: |
-            Music-Player-Native-beta1.50-Setup.exe
+            Music-Player-Native-beta1.51-Setup.exe
             releases/*

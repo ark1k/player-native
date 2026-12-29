@@ -200,10 +200,9 @@ public static class LyricsExtra
 
     /// <summary>
     /// 中央快取係咪線上搵返嚟嘅純文字（有 online 標記、標記
-    /// 路徑相符、冇同步時間戳）。呢種快取唔應該鎖死首歌：
-    /// 搜尋邏輯改好之後再播，要自動上網試升級做同步版，
-    /// 搵到先換、搵唔到保留純文字。編輯版/手放檔/同名檔/
-    /// 內嵌純文字唔喺呢度，唔會俾自動升級掂。
+    /// 路徑相符、冇同步時間戳）。自動升級而家唔再淨認呢種
+    /// 快取（所有非編輯純文字來源都試，見 CoversLyrics），
+    /// 呢個函數留返做診斷/分辨來源用。
     /// </summary>
     public static bool HasPlainOnlineCache(Track track)
     {
@@ -1220,6 +1219,11 @@ public partial class MainWindow
                 {
                     text = online;
                     source = onlineSource;
+                    // 預載已經行晒成條鏈得純文字：切到嗰首嗰陣
+                    // 唔好即刻自動再搜一次，今個 session 計已試
+                    // （親手重新搜尋照得）。
+                    if (!HasSyncedTimestamps(online))
+                        _plainCacheUpgradeTried.Add(next.Path);
                     // 快取等世代驗證通過先寫（下面），過期預載
                     // 唔好寫快取遮住用戶之後嘅編輯/清除。
                     pendingCache = cacheable

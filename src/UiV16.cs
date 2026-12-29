@@ -282,6 +282,10 @@ public partial class MainWindow
         FsLyricsTitleText.Text = title;
         FsLyricsArtistText.Text = sub;
         FsQueueTitleText.Text = title;
+        FsQueueArtistText.Text = display?.Artist ?? "";
+        FsQueueArtistText.Visibility =
+            string.IsNullOrWhiteSpace(FsQueueArtistText.Text)
+                ? Visibility.Collapsed : Visibility.Visible;
         if (display == null)
         {
             _largeCoverTrack = null;
@@ -313,6 +317,7 @@ public partial class MainWindow
                 FadeSlideIn(FsLyricsTitleText, fromY: 8);
                 FadeSlideIn(FsLyricsArtistText, fromY: 8);
                 FadeSlideIn(FsQueueTitleText, fromY: 8);
+                FadeSlideIn(FsQueueArtistText, fromY: 8);
             }
         }
         UpdateFormatPill();

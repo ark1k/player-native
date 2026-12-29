@@ -1249,7 +1249,7 @@ public partial class MainWindow
     // 編輯/匯出前要核對路徑，唔係會攞上一首詞覆寫目前首。
     private string? _currentLyricsRawPath;
     private int _lyricsLoadGen; // 清除歌詞後令未返嘅載入失效
-    // 今次開程式已經自動試升級過嘅純文字線上快取（路徑）：
+    // 今次開程式已經試升級過嘅純文字歌詞（路徑，任何來源）：
     // 每首每 session 試一次，搵唔到同步唔好每次播都再搜。
     private readonly HashSet<string> _plainCacheUpgradeTried =
         new(StringComparer.OrdinalIgnoreCase);
@@ -1284,8 +1284,12 @@ public partial class MainWindow
         _lyricsLoadCts = loadCts;
         // 面板收起唔載歌詞（讀檔+解析+逐行入集合都係切歌成本），
         // 開面板嗰陣先載目前嗰首。迷你窗歌詞區開住都算要載，
-        // 唔係主窗收起咗迷你窗展開都冇詞。
-        if (!_lyricsVisible && !_fullscreen && !_miniLyricsWanted)
+        // 唔係主窗收起咗迷你窗展開都冇詞。用戶親手重新搜尋
+        // 例外：面板收起都照搜（設定頁/右鍵選單撳嗰陣面板未必
+        // 開住），唔好淨記 pending 將 force 旗標吞咗，之後開
+        // 面板變返普通載入、本地純文字就永遠唔上網。
+        if (!forceOnlineSearch
+            && !_lyricsVisible && !_fullscreen && !_miniLyricsWanted)
         {
             _lyricsPendingTrack = track;
             return;
@@ -1312,6 +1316,11 @@ public partial class MainWindow
         }
         ClearActiveLyricHighlight();
         RefreshLyricsOffsetLabel();
+        // 親手重新搜尋唔用預載槽：槽入面可能係之前搜尋留低嘅
+        // 純文字，中央快取已經有同步版都俾佢遮住，搜尋失敗/
+        // 取消嗰陣又顯示返舊純文字。
+        if (forceOnlineSearch)
+            LyricsExtra.ClearPreloadedLyrics(track);
         string? localText;
         if (LyricsExtra.TryGetPreloadedLyrics(track, out string? pre, out _))
             localText = pre;
@@ -1323,15 +1332,19 @@ public partial class MainWindow
         bool localPlainOnly = !string.IsNullOrWhiteSpace(text)
             && !HasSyncedTimestamps(text);
         bool hasEdited = LyricsExtra.TryReadEditedLyrics(track) != null;
-        // 純文字線上快取自動升級：之前搜尋邏輯搵唔到同步版
-        // 寫低嘅純文字快取，唔好令首歌永久出純文字——再播
-        // 嗰陣自動上網試一次（每 session 一次），搵到同步先
-        // 換、搵唔到保留純文字。編輯版唔掂。
+        // 純文字自動升級：本地得純文字嗰陣唔好鎖死首歌——
+        // 無論純文字嚟自線上快取、中央無標記檔、同名檔、DB
+        // 定內嵌，之前淨認線上快取標記嗰陣，其餘來源永遠唔
+        // 上網，同步版明明搵得到都永久出純文字。而家再播嗰
+        // 陣自動上網試一次（每 session 一次，背景行，先顯示
+        // 本地純文字），搵到同步先換、搵唔到保留純文字，
+        // 本地檔本身唔改寫（同步版入線上快取，讀取次序優先）。
+        // 編輯版係用戶親手改嘅，唔掂；線上歌詞熄咗唔試，
+        // 亦唔好食咗今次 session 嘅一次機會。
         bool upgradePlainCache = localPlainOnly && !hasEdited
             && !forceOnlineSearch
-            && _plainCacheUpgradeTried.Add(track.Path)
-            && await System.Threading.Tasks.Task.Run(
-                () => LyricsExtra.HasPlainOnlineCache(track));
+            && AppSettings.Get("onlineLyrics") != "0"
+            && _plainCacheUpgradeTried.Add(track.Path);
         if (DisplayTrack != track || loadGen != _lyricsLoadGen) return;
         // 親手重新搜尋：本地已有同步詞（可能係錯詞）都照上網，
         // 唔好 no-op；編輯版優先保留，唔搜尋唔覆蓋。
@@ -1378,6 +1391,15 @@ public partial class MainWindow
                         || HasSyncedTimestamps(online)))
                 {
                     text = online;
+                    // 預載槽同步更新：唔更新嘅話切歌返嚟讀返槽
+                    // 入面舊純文字，啱啱搵到嘅同步版又唔見咗。
+                    if (HasSyncedTimestamps(online))
+                        LyricsExtra.SetPreloadedLyrics(
+                            track, online, source);
+                    else
+                        // 今次搜尋得純文字：今個 session 唔好
+                        // 自動再搜同一首（親手重新搜尋照得）。
+                        _plainCacheUpgradeTried.Add(track.Path);
                     // 線上歌詞快取開關（預設開）：熄咗唔寫中央資料夾，
                     // 舊版呢度無條件寫，開關得個擺字。
                     // 弱證據後備照顯示唔寫快取，免毒快取
@@ -1385,6 +1407,11 @@ public partial class MainWindow
                         _ = System.Threading.Tasks.Task.Run(
                             () => CacheOnlineLyrics(track, online));
                 }
+                else if (!HasSyncedTimestamps(online))
+                    // 線上得純文字/冇結果而保留本地：今個
+                    // session 唔好自動再搜同一首轟炸來源，
+                    // 親手重新搜尋仍然照搜。
+                    _plainCacheUpgradeTried.Add(track.Path);
             }
             catch (OperationCanceledException) { return; }
             catch { /* 線上失敗照顯示找不到 */ }
