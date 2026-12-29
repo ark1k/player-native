@@ -1452,6 +1452,16 @@ public partial class MainWindow
                 border.ActualWidth, border.ActualHeight));
     }
 
+    private Rect FsMetaRect(string pane)
+    {
+        var meta = FsMetaElement(pane);
+        if (meta.ActualWidth <= 0 || meta.ActualHeight <= 0)
+            return Rect.Empty;
+        return meta.TransformToAncestor(FsPaneHost)
+            .TransformBounds(new Rect(0, 0,
+                meta.ActualWidth, meta.ActualHeight));
+    }
+
     private static double FsSmootherStep(double t)
     {
         t = Math.Clamp(t, 0, 1);
@@ -1489,23 +1499,15 @@ public partial class MainWindow
         // preview 嘅入場起點（右邊內容由分頁方向滑入）。
         var outgoingMetaFrom = CaptureFsState(outgoingMeta);
         var outgoingSideFrom = CaptureFsState(outgoingSide);
-        // 下面歌名/工具只細幅滑入加淡入：之前橫移 120px，
-        // 封面下面成行字（尤其偏移膠囊）會伸入右邊歌詞區、
-        // 右邊望落俾切走一截。封面本身先係主 motion，
-        // 文字跟方向輕輕入就夠，唔好同封面搶。
-        var incomingMetaFrom = incomingWasVisible
-            ? CaptureFsState(incomingMeta)
-            : new FsElementState(0,
-                pane == "cover" ? -28
-                : prevPane == "cover" ? 28 : dir * 18,
-                8);
+        // 下面歌名/工具唔再自己橫移滑入：之前細幅滑入都好，
+        // 封面移緊過去嗰陣下面已經喺目的地等，兩邊唔同步，
+        // 左邊望落俾切走一截。而家下面跟封面同一條路移
+        // （見 ApplyFrame 跟 rect 計位），只保留淡入淡出。
+        double incomingMetaOpacityFrom = incomingWasVisible
+            ? CaptureFsState(incomingMeta).Opacity : 0;
         var incomingSideFrom = incomingWasVisible
             ? CaptureFsState(incomingSide)
             : new FsElementState(0, dir * 46, 0);
-        var outgoingMetaTo = new FsElementState(0,
-            prevPane == "cover" ? -28
-            : pane == "cover" ? 28 : -dir * 18,
-            6);
         var outgoingSideTo = new FsElementState(0, -dir * 46, 0);
         var incomingTo = new FsElementState(1, 0, 0);
 
@@ -1534,13 +1536,14 @@ public partial class MainWindow
         // 歌詞工具/接下來播放「＋」；分頁掣唔喺呢度，照撳得。
         incomingMeta.IsHitTestVisible = false;
         if (incomingSide != null) incomingSide.IsHitTestVisible = false;
-        ApplyFsState(outgoingMeta, outgoingMetaFrom);
         ApplyFsState(outgoingSide, outgoingSideFrom);
-        ApplyFsState(incomingMeta, incomingMetaFrom);
         ApplyFsState(incomingSide, incomingSideFrom);
 
         FsPaneHost.UpdateLayout();
         Rect toRect = FsCoverRect(pane);
+        Rect outgoingCoverDest = FsCoverRect(prevPane);
+        Rect outgoingMetaDest = FsMetaRect(prevPane);
+        Rect incomingMetaDest = FsMetaRect(pane);
         if (!wasTransitioning) fromRect = FsCoverRect(prevPane);
         if (fromRect.IsEmpty || toRect.IsEmpty
             || fromRect.Width <= 0 || fromRect.Height <= 0
@@ -1665,20 +1668,46 @@ public partial class MainWindow
             }
 
             double outgoingEase = FsSmootherStep(t / 0.48);
-            ApplyFsState(outgoingMeta, LerpFsState(
-                outgoingMetaFrom, outgoingMetaTo, outgoingEase));
             ApplyFsState(outgoingSide, LerpFsState(
                 outgoingSideFrom, outgoingSideTo, outgoingEase));
             // 右邊內容早少少入，左邊歌名/工具等封面行到
-            // 一半先跟住入，照 preview 嗰種先後。
+            // 一半先淡入，照 preview 嗰種先後；位置就全程
+            // 跟封面 rect：置中喺封面下面、保持原本間距，
+            // 同封面一齊移過去，唔喺目的地等、唔俾邊切。
+            // 闊過封面嘅封面頁 meta 移近左邊嗰陣夾返入
+            // FsPaneHost 入面，左右都唔出界 cut 邊。
             double sideEase = FsSmootherStep(
                 (t - (incomingWasVisible ? 0 : 0.12)) / 0.88);
             double metaEase = FsSmootherStep(
                 (t - (incomingWasVisible ? 0 : 0.25)) / 0.75);
             ApplyFsState(incomingSide, LerpFsState(
                 incomingSideFrom, incomingTo, sideEase));
-            ApplyFsState(incomingMeta, LerpFsState(
-                incomingMetaFrom, incomingTo, metaEase));
+            void PlaceMetaUnderCover(FrameworkElement meta,
+                Rect metaDest, Rect coverDest, double opacity)
+            {
+                if (metaDest.IsEmpty || coverDest.IsEmpty)
+                {
+                    ApplyFsState(meta,
+                        new FsElementState(opacity, 0, 0));
+                    return;
+                }
+                double gap = metaDest.Y - coverDest.Bottom;
+                double visualX = rect.X
+                    + (rect.Width - metaDest.Width) / 2;
+                double maxX = Math.Max(0,
+                    FsPaneHost.ActualWidth - metaDest.Width);
+                visualX = Math.Clamp(visualX, 0, maxX);
+                double visualY = rect.Bottom + gap;
+                ApplyFsState(meta, new FsElementState(opacity,
+                    visualX - metaDest.X, visualY - metaDest.Y));
+            }
+            PlaceMetaUnderCover(outgoingMeta, outgoingMetaDest,
+                outgoingCoverDest,
+                outgoingMetaFrom.Opacity * (1 - outgoingEase));
+            PlaceMetaUnderCover(incomingMeta, incomingMetaDest,
+                toRect,
+                incomingMetaOpacityFrom
+                    + (1 - incomingMetaOpacityFrom) * metaEase);
             if (t >= 0.6)
             {
                 incomingMeta.IsHitTestVisible = true;

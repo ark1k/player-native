@@ -168,7 +168,7 @@ public partial class MainWindow
         double? remainingOpt = RemainingSourceSecs(out double speed, out _);
         // PeekNext 同實際自動下一首同一邏輯：手動佇列優先、單首
         // 循環返自己、即時隨機用抽定嗰首（預載對照唔會重抽）、
-        // 全部循環+隨機沿已洗好 playlist 行、伴奏略過全部跟佢。
+        // 循環+隨機沿已洗好 playlist 行、伴奏略過全部跟佢。
         var next = PeekNext(auto: true, out _);
         if (next == null || (next == _current && _repeatMode != 2))
         {

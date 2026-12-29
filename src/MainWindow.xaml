@@ -182,7 +182,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.47" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="原生試用版 beta1.48" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
@@ -1435,7 +1435,7 @@
                             <!-- 寬度跟封面一樣 320：下面歌名/工具/偏移膠囊
                                  全部喺封面闊度入面排，唔再俾內容實際闊度
                                  撐出左欄、右邊俾切走（自訂字體闊啲都一樣） -->
-                            <StackPanel x:Name="FsLyricsMeta" Width="320">
+                            <StackPanel x:Name="FsLyricsMeta" Width="320" HorizontalAlignment="Left">
                             <TextBlock x:Name="FsLyricsTitleText" Text="未播放" FontSize="24" FontWeight="SemiBold"
                                        Margin="0,20,0,0" Foreground="{DynamicResource TextBrush}"
                                        TextTrimming="CharacterEllipsis"/>
@@ -1564,7 +1564,7 @@
                                 <Grid><Path Data="M9 18.5a3 3 0 1 1-2-2.83V5l12-2v12.83a3 3 0 1 1-2-2.83V6.4L9 7.73Z" Fill="{DynamicResource FaintBrush}" Width="90" Height="90" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/><Image x:Name="FsQueueCoverImage" Stretch="UniformToFill"
                                        RenderOptions.BitmapScalingMode="HighQuality"/></Grid>
                             </Border>
-                            <StackPanel x:Name="FsQueueMeta" Width="320">
+                            <StackPanel x:Name="FsQueueMeta" Width="320" HorizontalAlignment="Left">
                             <TextBlock x:Name="FsQueueTitleText" Text="未播放" FontSize="24" FontWeight="SemiBold"
                                        Margin="0,20,0,0" Foreground="{DynamicResource TextBrush}"
                                        TextTrimming="CharacterEllipsis"/>

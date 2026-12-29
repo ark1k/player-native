@@ -96,7 +96,7 @@ public partial class MainWindow
         menu.Items.Add(Item("播放", ts => PlayFromVisible(ts[0])));
         menu.Items.Add(Item("新增至佇列（下一首）", ts =>
         {
-            // 全部循環+隨機插入 playlist 目前位置之後，即時
+            // 循環+隨機插入 playlist 目前位置之後，即時
             // 隨機/閂隨機入手動佇列；AddToQueueNext 分流。
             int added = AddToQueueNext(ts);
             StatusText.Text = added == 1

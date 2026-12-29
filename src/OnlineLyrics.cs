@@ -15,7 +15,9 @@ namespace MusicPlayerNative;
 //           → 2.5 剝 emoji 核心歌名+歌手（查詢召回唔靠伺服器點處理 emoji）
 //           → 3 淨歌名
 //           → 4 剝括號歌名 → 5 清潔後綴歌名（空格/黐住 cover 名、Ver、feat.，
-//             只喺清楚可分先剝）→ 6 「 + 」合併歌名逐段（只限無歌手）
+//             只喺清楚可分先剝）→ 5.5 清潔歌名+feat. 歌手（同步版可能
+//             以 feat. 歌手做主歌手登記）→ 5.6 清潔歌名淨查（時長把關）
+//           → 6 「 + 」合併歌名逐段（只限無歌手）
 //           → 7 羅馬拼音歌名 → 8 羅馬拼音歌手
 //   之後先 lrc.cx（同步優先，純文字延後），最後 lyrics.ovh 純文字。
 // 延後後備次序：錯版本同步 > 純文字 > 完整羅馬拼音（行晒成條鏈先用返）。
@@ -142,6 +144,39 @@ public static class OnlineLyrics
             && !cleaned.Equals(stripped, StringComparison.OrdinalIgnoreCase))
         {
             if (await LrclibStepAsync(ctx, "LRCLIB 清潔歌名", cleaned, artist, durationGate: true, ct).ConfigureAwait(false)) return;
+        }
+
+        // 5.5) 清潔歌名 + feat. 歌手：同步版好多時以 feat. 歌手做
+        //    主歌手登記（本曲「歌名 (feat. 雨衣)」/歌手吉本，同步版
+        //    登記「歌名」/歌手雨衣）。之前每一步查詢一係帶主歌手、
+        //    一係帶 emoji+feat. 原名，同步候選根本召回唔到，評分
+        //    認得都冇用，結果 emoji 版出純文字、無 emoji 版（歌手
+        //    啱啱係雨衣）就搵到同步。feat. 名本身係身份證據，拎嚟
+        //    查詢召回；時長把關 ±5 秒，候選評分/CanBeatPlain 照舊，
+        //    唔放寬入錯詞。feat. 名同主歌手一樣就跳過（查過）。
+        if (cleaned.Length > 0)
+        {
+            var triedArtists = new HashSet<string>(
+                ArtistSegments(artist).Select(NormMatchName));
+            triedArtists.Add(NormMatchName(artist));
+            foreach (string featName in ExtractFeatNames(title))
+            {
+                if (!triedArtists.Add(NormMatchName(featName))) continue;
+                if (await LrclibStepAsync(ctx, "LRCLIB 清潔歌名+feat歌手", cleaned, featName, durationGate: true, ct).ConfigureAwait(false)) return;
+            }
+        }
+
+        // 5.6) 清潔歌名淨查：上面淨歌名步（第 3 步）用嘅係原名，
+        //    帶 emoji/feat. 嗰陣伺服器召回唔穩陣；清潔核心名淨查
+        //    先召回得到以乾淨歌名+另一歌手登記嘅同步版。時長把關
+        //    ±5 秒，歌手唔啱又冇 feat./專輯證據嘅同步候選照舊
+        //    過唔到 CanBeatPlain，唔會蓋過正確純文字。清潔名同
+        //    原名一樣（第 3 步查過）就跳過；無歌手第一步已係
+        //    淨歌名，cleaned 同 title 一樣嗰陣一樣跳過。
+        if (cleaned.Length > 0
+            && !cleaned.Equals(title, StringComparison.OrdinalIgnoreCase))
+        {
+            if (await LrclibStepAsync(ctx, "LRCLIB 清潔歌名淨查", cleaned, "", durationGate: true, ct).ConfigureAwait(false)) return;
         }
 
         // 6) 「歌名 + 歌名」合併、歌手未知：逐段淨歌名查，時長把關
