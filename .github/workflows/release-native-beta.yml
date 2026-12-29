@@ -43,6 +43,7 @@ jobs:
           $setup = Get-ChildItem releases -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe not produced" }
           Copy-Item $setup.FullName "Music-Player-Native-beta1.48-Setup.exe"
+          Remove-Item $setup.FullName
           Get-ChildItem releases
 
       - name: Create prerelease
