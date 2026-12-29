@@ -51,10 +51,29 @@ public static class OnlineLyrics
     public static string LastDiagnostics { get; private set; } = "未搜尋";
     private static int _diagnosticsGen;
 
+    /// <summary>冇真正上網搜尋嗰陣（例如編輯版純文字唔自動升級）
+    /// 寫明原因入診斷，唔好留返上一首嘅舊診斷俾人誤判。</summary>
+    public static void NoteDiagnostics(string note)
+    {
+        System.Threading.Interlocked.Increment(ref _diagnosticsGen);
+        LastDiagnostics = note;
+    }
+
+    // LRCLIB 請求節流：實測連續即刻發查詢會俾 HTTP 429，
+    // 決定性嗰步（清潔歌名淨查）一俾限流，成條鏈就出純文字，
+    // 之後每一步再發只會令限流更耐。全部搜尋（目前歌＋預載
+    // 下一首）共用一條隊，請求之間最少隔 600ms；429 就等
+    // Retry-After（冇就退避 2 秒、5 秒）重試同一查詢兩次，
+    // 重試都唔得就停發 LRCLIB 餘下步驟，唔再轟炸。
+    private static readonly System.Threading.SemaphoreSlim LrclibGate =
+        new(1, 1);
+    private static DateTimeOffset _lastLrclibRequest =
+        DateTimeOffset.MinValue;
+
     /// <summary>搜尋線上歌詞，回 LRC（同步）或純文字；搵唔到/全部被把關拒絕回 null。</summary>
     public static async Task<string?> SearchAsync(Track track, CancellationToken cancellationToken = default)
     {
-        var (text, _, _, _) = await SearchWithDiagnosticsAsync(track, cancellationToken).ConfigureAwait(false);
+        var (text, _, _, _, _) = await SearchWithDiagnosticsAsync(track, cancellationToken).ConfigureAwait(false);
         return text;
     }
 
@@ -62,8 +81,9 @@ public static class OnlineLyrics
     /// lyrics.ovh 在線歌詞（純文字））、逐步診斷文字，同 Cacheable：
     /// 弱證據後備（配對欠佳延後、lrc.cx 無標籤、lyrics.ovh 淨語言
     /// 把關、CanBeatPlain 唔過嘅延後同步）照顯示但唔可以寫快取，
-    /// 唔係入錯一次就永久毒快取。</summary>
-    public static async Task<(string? Text, string Source, string Diagnostics, bool Cacheable)> SearchWithDiagnosticsAsync(
+    /// 唔係入錯一次就永久毒快取。RateLimited：LRCLIB 429 重試後
+    /// 仍失敗、搜尋未行完，呼叫方唔好當「試過搵唔到」記低。</summary>
+    public static async Task<(string? Text, string Source, string Diagnostics, bool Cacheable, bool RateLimited)> SearchWithDiagnosticsAsync(
         Track track, CancellationToken cancellationToken = default)
     {
         var ctx = new SearchContext(track);
@@ -82,7 +102,7 @@ public static class OnlineLyrics
                 LastDiagnostics = ctx.DiagnosticsText();
         }
         return (ctx.AcceptedText, ctx.AcceptedSource, ctx.DiagnosticsText(),
-            ctx.AcceptedCacheable);
+            ctx.AcceptedCacheable, ctx.LrclibRateLimited);
     }
 
     // ---------- 搜尋鏈 ----------
@@ -268,12 +288,20 @@ public static class OnlineLyrics
         double gateSeconds = 5, bool freeQuery = false,
         bool deferOnly = false)
     {
+        if (ctx.LrclibRateLimited)
+        {
+            if (!ctx.LrclibRateLimitLogged)
+            {
+                ctx.LrclibRateLimitLogged = true;
+                ctx.Log("LRCLIB 已限流（429 重試後仍失敗），餘下 LRCLIB 步驟跳過，唔再發請求");
+            }
+            return false;
+        }
         // 同一查詢唔重複發（提早延後查過嘅淨查、拼音步重複
-        // 試法等）：請求越少，中途取消/限流丟棄成份結果嘅
-        // 窗口越細。延後模式同正常模式分開計，正常步照舊
-        // 可以即刻採用，唔俾提早步改變採用規則。
+        // 試法等）：請求越少，俾 429 限流嘅機會越細。提早步
+        // 延後入池嘅候選同後面正常步同一查詢結果一樣，後備
+        // 池同每步後嘅強證據收尾已經處理到，唔使再查一次。
         string queryKey = (freeQuery ? "q|" : "f|")
-            + (deferOnly ? "defer|" : "use|")
             + trackName + "|" + artistName + "|"
             + (durationGate ? gateSeconds.ToString(
                 CultureInfo.InvariantCulture) : "nogate");
@@ -291,13 +319,18 @@ public static class OnlineLyrics
         try
         {
             // 每步 10 秒限時：延後後備要行晒成條鏈先顯示，任何一步吊住
-            // 後備就永遠唔套用；失敗去下一步。
-            string json = await GetStringAsync(url, TimeSpan.FromSeconds(10), acceptJson: true, ct).ConfigureAwait(false);
+            // 後備就永遠唔套用；失敗去下一步。LRCLIB 請求經節流
+            // 隊列，429 退避重試同一查詢（見 GetLrclibStringAsync）。
+            string json = await GetLrclibStringAsync(url, ct,
+                msg => ctx.Log($"{step}：{msg}")).ConfigureAwait(false);
             results = ParseLrclibResults(json);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
+            if (ex is HttpRequestException
+                { StatusCode: System.Net.HttpStatusCode.TooManyRequests })
+                ctx.LrclibRateLimited = true;
             ctx.Log($"{step}「{trackName}」{(artistName.Length > 0 ? " / " + artistName : "")}：失敗（{DescribeError(ex)}），去下一步");
             return false;
         }
@@ -653,6 +686,62 @@ public static class OnlineLyrics
         return await resp.Content.ReadAsStringAsync(linked.Token).ConfigureAwait(false);
     }
 
+    // LRCLIB 專用：全域節流（請求間隔最少 600ms，目前歌同
+    // 預載搜尋唔會同一刻一齊衝）＋429 退避重試同一查詢。
+    // 之前冇節流冇重試：完整名、冇 emoji 名、清潔名三個查詢
+    // 連續即刻發，第三個（召回同步版嗰個）俾 429 就成條鏈
+    // 之後每步都係 429，最後出純文字，評分再啱都冇用。
+    private static async Task<string> GetLrclibStringAsync(
+        string url, CancellationToken ct, Action<string> log)
+    {
+        await LrclibGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                TimeSpan sinceLast = DateTimeOffset.UtcNow
+                    - _lastLrclibRequest;
+                if (sinceLast < TimeSpan.FromMilliseconds(600))
+                    await Task.Delay(
+                        TimeSpan.FromMilliseconds(600) - sinceLast, ct)
+                        .ConfigureAwait(false);
+                _lastLrclibRequest = DateTimeOffset.UtcNow;
+                using var linked = CancellationTokenSource
+                    .CreateLinkedTokenSource(ct);
+                linked.CancelAfter(TimeSpan.FromSeconds(10));
+                using var req = new HttpRequestMessage(
+                    HttpMethod.Get, url);
+                req.Headers.Accept.ParseAdd("application/json");
+                using var resp = await Http.SendAsync(req, linked.Token)
+                    .ConfigureAwait(false);
+                if (resp.StatusCode
+                    == System.Net.HttpStatusCode.TooManyRequests
+                    && attempt < 2)
+                {
+                    TimeSpan wait = resp.Headers.RetryAfter?.Delta
+                        ?? (resp.Headers.RetryAfter?.Date is { } date
+                            ? date - DateTimeOffset.UtcNow
+                            : TimeSpan.FromSeconds(attempt == 0 ? 2 : 5));
+                    if (wait < TimeSpan.FromSeconds(1))
+                        wait = TimeSpan.FromSeconds(1);
+                    if (wait > TimeSpan.FromSeconds(15))
+                        wait = TimeSpan.FromSeconds(15);
+                    log($"HTTP 429 限流，等 {wait.TotalSeconds:0} 秒重試同一查詢（第 {attempt + 1} 次）");
+                    await Task.Delay(wait, ct).ConfigureAwait(false);
+                    continue;
+                }
+                resp.EnsureSuccessStatusCode();
+                return await resp.Content
+                    .ReadAsStringAsync(linked.Token)
+                    .ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            LrclibGate.Release();
+        }
+    }
+
     private static string DescribeError(Exception ex) => ex switch
     {
         OperationCanceledException => "逾時",
@@ -700,6 +789,10 @@ public static class OnlineLyrics
         public string Artist { get; }
         public double Duration { get; }
         public bool AmbiguousTitle { get; set; }
+        // LRCLIB 429 重試後仍失敗：餘下 LRCLIB 步跳過，
+        // 唔好繼續發請求令限流更耐（lrc.cx/ovh 另一主機照行）。
+        public bool LrclibRateLimited { get; set; }
+        public bool LrclibRateLimitLogged { get; set; }
         public string? AcceptedText { get; private set; }
         public string AcceptedSource { get; private set; } = "";
         public bool AcceptedCacheable { get; private set; }

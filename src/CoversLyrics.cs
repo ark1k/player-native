@@ -1341,10 +1341,18 @@ public partial class MainWindow
         // 本地檔本身唔改寫（同步版入線上快取，讀取次序優先）。
         // 編輯版係用戶親手改嘅，唔掂；線上歌詞熄咗唔試，
         // 亦唔好食咗今次 session 嘅一次機會。
+        // 「已試」只喺搜尋真正行完（得純文字/冇結果）先記：
+        // 之前喺搜尋開始前就 Add，搜尋中途俾下一次載入取消
+        // （切歌、重複載入同一首）就食咗今個 session 唯一
+        // 一次升級機會，之後再播都唔上網，永久純文字。
         bool upgradePlainCache = localPlainOnly && !hasEdited
             && !forceOnlineSearch
             && AppSettings.Get("onlineLyrics") != "0"
-            && _plainCacheUpgradeTried.Add(track.Path);
+            && !_plainCacheUpgradeTried.Contains(track.Path);
+        if (localPlainOnly && hasEdited && !forceOnlineSearch)
+            OnlineLyrics.NoteDiagnostics(
+                $"「{track.Title}」目前係編輯版純文字歌詞，編輯版優先，"
+                + "唔自動上網升級做同步版；要搵同步版請先處理編輯版。");
         if (DisplayTrack != track || loadGen != _lyricsLoadGen) return;
         // 親手重新搜尋：本地已有同步詞（可能係錯詞）都照上網，
         // 唔好 no-op；編輯版優先保留，唔搜尋唔覆蓋。
@@ -1378,7 +1386,7 @@ public partial class MainWindow
             }
             try
             {
-                var (online, source, _, cacheable) =
+                var (online, source, _, cacheable, rateLimited) =
                     await OnlineLyrics.SearchWithDiagnosticsAsync(
                         track, loadCts.Token);
                 if (DisplayTrack != track || loadGen != _lyricsLoadGen
@@ -1396,9 +1404,10 @@ public partial class MainWindow
                     if (HasSyncedTimestamps(online))
                         LyricsExtra.SetPreloadedLyrics(
                             track, online, source);
-                    else
-                        // 今次搜尋得純文字：今個 session 唔好
+                    else if (!rateLimited)
+                        // 今次搜尋行完得純文字：今個 session 唔好
                         // 自動再搜同一首（親手重新搜尋照得）。
+                        // 限流未行完唔記，下次再播再試。
                         _plainCacheUpgradeTried.Add(track.Path);
                     // 線上歌詞快取開關（預設開）：熄咗唔寫中央資料夾，
                     // 舊版呢度無條件寫，開關得個擺字。
@@ -1407,10 +1416,10 @@ public partial class MainWindow
                         _ = System.Threading.Tasks.Task.Run(
                             () => CacheOnlineLyrics(track, online));
                 }
-                else if (!HasSyncedTimestamps(online))
-                    // 線上得純文字/冇結果而保留本地：今個
+                else if (!HasSyncedTimestamps(online) && !rateLimited)
+                    // 線上行完得純文字/冇結果而保留本地：今個
                     // session 唔好自動再搜同一首轟炸來源，
-                    // 親手重新搜尋仍然照搜。
+                    // 親手重新搜尋仍然照搜。限流未行完唔記。
                     _plainCacheUpgradeTried.Add(track.Path);
             }
             catch (OperationCanceledException) { return; }

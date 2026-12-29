@@ -178,6 +178,8 @@ public partial class MainWindow
     private bool _dragGhostInit;
     private DispatcherTimer? _dragTimer;
     private double _dragGapH = 55;
+    private bool _dragCacheExpanded;
+    private bool _dragJustBegan;
     private Point _dragBeginPos;
     private double _dragBeginOffset;
     private double _dragSrcTopContent;
@@ -467,8 +469,26 @@ public partial class MainWindow
             };
             layer.Add(_dragAdorner);
         }
+        // 虛擬化快取照舊版 virtExpandForRowDrag：舊版拖起嗰陣
+        // 展開成個清單，下面嘅行先有得滑上嚟補位。原生清單
+        // 快取淨半版，拖 25 首嗰陣批下面嘅歌未實現、冇容器
+        // 可以褪上嚟，ghost 下面留一大段空白。拖動期間將快取
+        // 擴到成批首數（封頂免揀幾百首一次實現晒卡死），
+        // 放手還原半版。
+        if (moving.Count > 1)
+        {
+            int cache = Math.Min(moving.Count + 10, 220);
+            VirtualizingPanel.SetCacheLengthUnit(TrackList,
+                VirtualizationCacheLengthUnit.Item);
+            VirtualizingPanel.SetCacheLength(TrackList,
+                new VirtualizationCacheLength(cache, cache));
+            _dragCacheExpanded = true;
+            TrackList.UpdateLayout();
+        }
         UpdateDragTarget(pos);
+        _dragJustBegan = true;
         ApplyDragShifts(animate: true);
+        _dragJustBegan = false;
         _dragTimer ??= new DispatcherTimer(
             TimeSpan.FromMilliseconds(16), DispatcherPriority.Render,
             (_, _) => DragTimer_Tick(), Dispatcher);
@@ -551,7 +571,9 @@ public partial class MainWindow
                 tt = new TranslateTransform();
                 item.RenderTransform = tt;
             }
-            if (animate && continuing && Motion.Enabled
+            // 啱啱拖起嗰下新實現嘅下面行由原位滑上嚟補位
+            // （舊版 transition）；之後捲動新入快取嘅先即時落位。
+            if (animate && (continuing || _dragJustBegan) && Motion.Enabled
                 && Math.Abs(tt.Y - shift) > 0.5)
             {
                 Motion.AnimateDouble(tt, TranslateTransform.YProperty,
@@ -656,6 +678,14 @@ public partial class MainWindow
     private void HideDragAdorner()
     {
         _dragTimer?.Stop();
+        if (_dragCacheExpanded)
+        {
+            _dragCacheExpanded = false;
+            VirtualizingPanel.SetCacheLengthUnit(TrackList,
+                VirtualizationCacheLengthUnit.Page);
+            VirtualizingPanel.SetCacheLength(TrackList,
+                new VirtualizationCacheLength(0.5, 0.5));
+        }
         if (_dragAdorner != null)
         {
             AdornerLayer.GetAdornerLayer(TrackList)?.Remove(_dragAdorner);

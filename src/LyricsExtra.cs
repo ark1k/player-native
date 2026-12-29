@@ -1212,7 +1212,8 @@ public partial class MainWindow
             if (string.IsNullOrWhiteSpace(text)
                 && AppSettings.Get("onlineLyrics") != "0")
             {
-                var (online, onlineSource, _, cacheable) = await OnlineLyrics
+                var (online, onlineSource, _, cacheable, rateLimited) =
+                    await OnlineLyrics
                     .SearchWithDiagnosticsAsync(next, cts.Token)
                     .ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(online))
@@ -1221,8 +1222,9 @@ public partial class MainWindow
                     source = onlineSource;
                     // 預載已經行晒成條鏈得純文字：切到嗰首嗰陣
                     // 唔好即刻自動再搜一次，今個 session 計已試
-                    // （親手重新搜尋照得）。
-                    if (!HasSyncedTimestamps(online))
+                    // （親手重新搜尋照得）。限流未行完唔記，
+                    // 切到嗰首照自動升級再試。
+                    if (!HasSyncedTimestamps(online) && !rateLimited)
                         _plainCacheUpgradeTried.Add(next.Path);
                     // 快取等世代驗證通過先寫（下面），過期預載
                     // 唔好寫快取遮住用戶之後嘅編輯/清除。

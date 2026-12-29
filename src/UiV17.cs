@@ -1389,8 +1389,9 @@ public partial class MainWindow
 
     // 歌詞頁啲掣成組（工具掣行＋偏移膠囊）一齊由左至右
     // 移出嚟，唔逐粒彈：入歌詞頁嗰陣等封面移動差唔多完，
-    // 成組由目的地左邊少少滑入原位兼淡入。接下來播放下面
-    // 冇掣所以冇呢個問題；歌名/歌手照舊跟左欄一齊淡入。
+    // 成組由目的地左邊少少滑入原位兼淡入；撳接下來播放
+    // 就鏡像走返——成組由右至左滑返去左邊兼淡出，唔再
+    // 淨係跟左欄原地淡走。歌名/歌手照舊跟左欄一齊淡入淡出。
     private FrameworkElement[] FsLyricsToolUnits() =>
         new FrameworkElement[]
             { FsLyricsToolsGrid, FsLyricsOffsetCapsule };
@@ -1546,15 +1547,28 @@ public partial class MainWindow
         var outgoingSideTo = new FsElementState(0, -dir * 46, 0);
         var incomingTo = new FsElementState(1, 0, 0);
         // 入歌詞頁啲掣成組由左至右移出嚟（見 ApplyFrame）：
-        // 中途改返入嚟嗰陣由當刻位置/有效透明度接住，唔好
-        // 閃返去起點；未顯示過就由目的地左邊 32px、透明開始。
+        // 中途改返入嚟嗰陣由當刻位置/透明度接住，唔好閃返
+        // 去起點；未顯示過就由目的地左邊 32px、透明開始。
+        // 透明度影原值唔乘左欄嗰份：ApplyFrame 會再乘一次，
+        // 乘定先入嚟中途改向嗰下會暗一截。
         var toolUnits = pane == "lyrics"
             ? FsLyricsToolUnits() : Array.Empty<FrameworkElement>();
         var toolFrom = toolUnits.Select(unit => incomingWasVisible
-            ? new FsElementState(
-                incomingStackOpacityFrom * unit.Opacity,
+            ? new FsElementState(unit.Opacity,
                 CaptureFsState(unit).X, 0)
             : new FsElementState(0, -32, 0)).ToArray();
+        // 歌詞頁撳接下來播放：啲掣右至左走返，成組滑返去
+        // 左邊 32px 兼淡出（見 ApplyFrame），同入場鏡像。
+        // 中途改向（入場未完就撳走、或者走緊又撳返嚟再走）
+        // 由當刻位置/透明度接住；入場未出到嘅掣本身已經喺
+        // 左邊透明，走嗰陣原地唔郁，唔會突然彈出嚟再走。
+        // 去封面頁唔行呢條路，照舊跟左欄淡走。
+        var outgoingToolUnits = prevPane == "lyrics" && pane == "queue"
+            ? FsLyricsToolUnits() : Array.Empty<FrameworkElement>();
+        var outgoingToolFrom = outgoingToolUnits.Select(unit =>
+            new FsElementState(unit.Opacity,
+                CaptureFsState(unit).X, 0)).ToArray();
+        var outgoingToolTo = new FsElementState(0, -32, 0);
 
         int gen = ++_fsPaneTransitionGen;
         if (_fsPaneTransitionHandler != null)
@@ -1758,6 +1772,27 @@ public partial class MainWindow
             ApplyFsState(outgoingStack, new FsElementState(
                 outgoingStackOpacityFrom * (1 - outgoingEase),
                 0, 0));
+            // 歌詞→接下來播放啲掣右至左走返：入場係最後
+            // 38% 由左邊滑入，退場就頭 38% 鏡像滑返去左邊，
+            // 唔等左欄淡晒先郁。淡出故意遲滑動少少先開始：
+            // 左欄本身已經喺度淡緊，掣再同步淡嘅話滑到一半
+            // 就淡到睇唔到，望落變原地淡走唔係右至左走。
+            double outgoingToolSlide = FsSmootherStep(t / 0.38);
+            double outgoingToolFade =
+                FsSmootherStep((t - 0.12) / 0.38);
+            for (int i = 0; i < outgoingToolUnits.Length; i++)
+            {
+                var from = outgoingToolFrom[i];
+                ApplyFsState(outgoingToolUnits[i],
+                    new FsElementState(
+                        from.Opacity
+                            + (outgoingToolTo.Opacity - from.Opacity)
+                                * outgoingToolFade,
+                        from.X
+                            + (outgoingToolTo.X - from.X)
+                                * outgoingToolSlide,
+                        0));
+            }
             ApplyFsState(incomingStack, new FsElementState(
                 incomingStackOpacityFrom
                     + (1 - incomingStackOpacityFrom) * metaEase,

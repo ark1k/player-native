@@ -23,6 +23,14 @@ public partial class MainWindow
     private int _albumDragInsert;
     private int _albumDragFrom;
     private double _albumDragH;
+    // 空位高度照舊版 slotH：淨頂卡一行 + 疊層露出（每層
+    // 26px，最多 3 層），唔係成張專輯高度——預留成張嘅話
+    // 拖 25 首嗰種高專輯，ghost 下面留成千 px 空白，下面
+    // 專輯唔識褪返上嚟貼住疊底。其他專輯滑上補返摺疊
+    // 留空嘅位，落點後淨讓開空位高度，插入線貼空位頂邊。
+    private double _albumDragSlotH = 55;
+    private bool _albumDragCacheExpanded;
+    private bool _albumDragJustBegan;
     private Point _albumDragPos;
     private Point _albumDragGrab;
     private DragInsertAdorner? _albumDragAdorner;
@@ -151,7 +159,7 @@ public partial class MainWindow
             _albumDragRest[restIndex], out int oi) ? oi : restIndex;
         double shift = 0;
         if (original > _albumDragFrom) shift -= _albumDragH;
-        if (restIndex >= _albumDragInsert) shift += _albumDragH;
+        if (restIndex >= _albumDragInsert) shift += _albumDragSlotH;
         return shift;
     }
 
@@ -182,6 +190,8 @@ public partial class MainWindow
         _albumDragDirty = true;
         _albumDragInsert = Math.Clamp(_albumDragFrom, 0, _albumDragRest.Count);
         _albumDragH = AlbumBlockHeight(block);
+        _albumDragSlotH = 55
+            + Math.Min(Math.Max(block.Tracks.Count - 1, 0), 3) * 26;
         _albumDragPos = pos;
         _albumDragHeights.Clear();
         _albumShifted.Clear();
@@ -238,8 +248,19 @@ public partial class MainWindow
             TimeSpan.FromMilliseconds(16), DispatcherPriority.Render,
             (_, _) => AlbumDragTimer_Tick(), Dispatcher);
         _albumDragTimer.Start();
+        // 快取照舊版 virtExpandForAlbumDrag 擴大：下面專輯
+        // 滑上補位要先有容器，半版快取唔夠填返摺疊留空
+        // 嘅位，ghost 下面會留空白。放手還原半版。
+        VirtualizingPanel.SetCacheLengthUnit(AlbumList,
+            VirtualizationCacheLengthUnit.Item);
+        VirtualizingPanel.SetCacheLength(AlbumList,
+            new VirtualizationCacheLength(6, 6));
+        _albumDragCacheExpanded = true;
+        AlbumList.UpdateLayout();
         UpdateAlbumDragTarget(pos);
-        ApplyAlbumDragShifts(animate: false);
+        _albumDragJustBegan = true;
+        ApplyAlbumDragShifts(animate: true);
+        _albumDragJustBegan = false;
     }
 
     // 指標 -> 空位序號：以已實現容器嘅實際位置判斷，唔用
@@ -251,7 +272,7 @@ public partial class MainWindow
         int old = _albumDragInsert;
         double gapTop = AlbumGapTopY();
         if (!double.IsNaN(gapTop) && pos.Y >= gapTop
-            && pos.Y <= gapTop + _albumDragH)
+            && pos.Y <= gapTop + _albumDragSlotH)
             return false;
         int firstRealized = int.MaxValue, lastRealized = -1;
         int insert = -1;
@@ -293,7 +314,7 @@ public partial class MainWindow
             && item.IsLoaded)
         {
             return AlbumLayoutTop(item, AlbumList)
-                + IntendedAlbumShift(_albumDragInsert) - _albumDragH;
+                + IntendedAlbumShift(_albumDragInsert) - _albumDragSlotH;
         }
         if (_albumDragInsert >= _albumDragRest.Count
             && _albumDragRest.Count > 0)
@@ -322,7 +343,7 @@ public partial class MainWindow
                 }
                 for (int j = _albumDragInsert; j < i; j++)
                     y -= AlbumBlockHeight(_albumDragRest[j]);
-                return y - _albumDragH;
+                return y - _albumDragSlotH;
             }
         }
         return double.NaN;
@@ -346,7 +367,8 @@ public partial class MainWindow
             }
             // 新實現/回收容器即時落位，唔由錯位置滑過嚟造成重疊；
             // 只有原本已正確讓位嘅區塊先動畫去新空位。
-            if (animate && continuing && AnimationsEnabled
+            if (animate && (continuing || _albumDragJustBegan)
+                && AnimationsEnabled
                 && Math.Abs(tt.Y - shift) > 0.5)
             {
                 tt.BeginAnimation(TranslateTransform.YProperty,
@@ -461,6 +483,14 @@ public partial class MainWindow
         int insert = _albumDragInsert;
         _albumDragging = false;
         _albumDragTimer?.Stop();
+        if (_albumDragCacheExpanded)
+        {
+            _albumDragCacheExpanded = false;
+            VirtualizingPanel.SetCacheLengthUnit(AlbumList,
+                VirtualizationCacheLengthUnit.Page);
+            VirtualizingPanel.SetCacheLength(AlbumList,
+                new VirtualizationCacheLength(0.5, 0.5));
+        }
         AlbumList.ReleaseMouseCapture();
         if (_albumDragAdorner != null)
         {
