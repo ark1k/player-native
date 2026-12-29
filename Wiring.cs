@@ -337,9 +337,10 @@ public partial class MainWindow
         StatusText.Text = "歌詞已清除，不會再自動搜尋";
     }
 
-    // 重新搜尋要先清呢首嘅線上快取先真係上網搵（舊版設定掣淨係
-    // LoadLyricsAsync，快取命中即返，撳極都係舊詞）。編輯版保留：
-    // 有編輯版嗰陣讀取次序第一位仍然係佢，狀態列講明。
+    // 重新搜尋唔預先清線上快取：forceOnlineSearch 已保證上網，
+    // 搵到同步會覆寫快取，搵唔到/得純文字就保留舊同步詞唔降級。
+    // 之前先刪快取再搜，評分一時搵唔返就永久失去之前嗰份動態詞。
+    // 編輯版保留：有編輯版嗰陣讀取次序第一位仍然係佢，狀態列講明。
     private void ResearchCurrentLyrics()
     {
         if (_current == null) { StatusText.Text = "未播放歌曲"; return; }
@@ -354,10 +355,9 @@ public partial class MainWindow
         // 親手重新搜尋即解除清除記號，之後照常自動載入。
         LyricsExtra.SetLyricsCleared(track, false);
         bool hasEdited = LyricsExtra.TryReadEditedLyrics(track) != null;
-        LyricsExtra.ClearLyricsCacheForTrack(track);
         InvalidateXpLyricCache();
         StatusText.Text = hasEdited
-            ? "已清線上快取；目前顯示編輯版歌詞（優先）"
+            ? "目前顯示編輯版歌詞（優先），未覆蓋"
             : "重新搜尋歌詞中…";
         _ = LoadLyricsAsync(track, forceOnlineSearch: true);
     }

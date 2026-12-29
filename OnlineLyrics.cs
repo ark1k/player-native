@@ -890,6 +890,20 @@ public static class OnlineLyrics
         return featEvidence ? "partial" : state;
     }
 
+    // 剝走候選歌名嘅 feat 部分（括號入面或者尾綴），淨俾歌名
+    // 比對用；其他括號版本標記唔郁。
+    private static string StripFeatTitle(string? title)
+    {
+        string t = title ?? "";
+        t = Regex.Replace(t,
+            @"[\(\（\[][^()（）\[\]]*\b(?:feat\.?|ft\.?|featuring)\b[^()（）\[\]]*[\)\）\]]",
+            " ", RegexOptions.IgnoreCase);
+        t = Regex.Replace(t,
+            @"\s*(?:feat\.?|ft\.?|featuring)\b.*$",
+            "", RegexOptions.IgnoreCase);
+        return Regex.Replace(t, @"\s+", " ").Trim();
+    }
+
     private static List<string> ExtractFeatNames(string? title)
     {
         var names = new List<string>();
@@ -949,28 +963,40 @@ public static class OnlineLyrics
         {
             title, ctx.Title, StripBracketTitle(title), CleanSearchTitle(title, ctx.Artist),
         };
-        string g = NormMatchName(got);
+        // 候選嗰邊都要對稱剝 feat：邊個主唱、邊個 feat 係登記
+        // 差異（本曲「歌名 (feat. 雨衣)」/歌手吉本，同步版登記
+        // 「歌名 (feat. 吉本)」/歌手雨衣），feat 後綴唔剝就變
+        // 長度懲罰，真長度比跌穿 0.85，同步候選俾當唔同歌拒絕，
+        // 明明核心名全等、feat 證據齊都出純文字。只剝 feat，
+        // (Live)/(Remix)/(Instrumental) 等版本標記照計，唔入錯版。
+        // 原始候選名照舊俾 ExtractFeatNames/emoji 簽名用。
+        var gots = new[] { got ?? "", StripFeatTitle(got) };
         ratio = 0;
-        if (g.Length == 0) return "unknown";
         double best = 0;
         foreach (string c in cands)
         {
             string w = NormMatchName(c);
             if (w.Length == 0) continue;
-            double r;
-            if (w == g) r = 1;
-            // 短歌名（核心 ≤4 字）百分比好誤導：一字之差都係 75%，
-            // 包含關係亦唔算數，要核心全等先算 match，唔全等即 mismatch。
-            else if (Math.Min(w.Length, g.Length) <= 4) r = 0;
-            else if (w.Length >= 3 && g.Length >= 3 && (w.Contains(g) || g.Contains(w)))
-                // 真長度比，唔再一律 0.85：短名黐住長名入面
-                // （例如核心 6 字、候選 16 字）實際得 0.375，
-                // 之前當 85% 令唔同歌過到 CanBeatPlain 門檻。
-                r = (double)Math.Min(w.Length, g.Length)
-                    / Math.Max(w.Length, g.Length);
-            else r = EditDistanceRatio(w, g);
-            best = Math.Max(best, r);
+            foreach (string gotVariant in gots)
+            {
+                string g = NormMatchName(gotVariant);
+                if (g.Length == 0) continue;
+                double r;
+                if (w == g) r = 1;
+                // 短歌名（核心 ≤4 字）百分比好誤導：一字之差都係 75%，
+                // 包含關係亦唔算數，要核心全等先算 match，唔全等即 mismatch。
+                else if (Math.Min(w.Length, g.Length) <= 4) r = 0;
+                else if (w.Length >= 3 && g.Length >= 3 && (w.Contains(g) || g.Contains(w)))
+                    // 真長度比，唔再一律 0.85：短名黐住長名入面
+                    // （例如核心 6 字、候選 16 字）實際得 0.375，
+                    // 之前當 85% 令唔同歌過到 CanBeatPlain 門檻。
+                    r = (double)Math.Min(w.Length, g.Length)
+                        / Math.Max(w.Length, g.Length);
+                else r = EditDistanceRatio(w, g);
+                best = Math.Max(best, r);
+            }
         }
+        if (best == 0 && NormMatchName(got).Length == 0) return "unknown";
         ratio = best;
         if (best >= 0.92) return "match";
         if (best >= 0.75) return "partial";

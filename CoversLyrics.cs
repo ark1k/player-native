@@ -523,11 +523,11 @@ public partial class MainWindow
     private void SyncNowCoverThumb(Track track, BitmapImage bmp,
         int coverGen = -1)
     {
-        if (_current != track) return;
+        if (DisplayTrack != track) return;
         _ = Dispatcher.BeginInvoke(() =>
         {
             // 失效世代過期（釘選/取消釘選後舊載入遲到）唔寫 UI
-            if (_current == track
+            if (DisplayTrack == track
                 && (coverGen < 0 || CoverGen(track.Path) == coverGen))
             {
                 NowCoverImage.Source = bmp;
@@ -1314,7 +1314,7 @@ public partial class MainWindow
         else
             localText = await System.Threading.Tasks.Task.Run(
                 () => ReadLyricsText(track));
-        if (_current != track || loadGen != _lyricsLoadGen) return; // 已切歌
+        if (DisplayTrack != track || loadGen != _lyricsLoadGen) return; // 已切歌
         string? text = localText;
         bool localPlainOnly = !string.IsNullOrWhiteSpace(text)
             && !HasSyncedTimestamps(text);
@@ -1338,7 +1338,7 @@ public partial class MainWindow
                 var (online, source, _, cacheable) =
                     await OnlineLyrics.SearchWithDiagnosticsAsync(
                         track, loadCts.Token);
-                if (_current != track || loadGen != _lyricsLoadGen
+                if (DisplayTrack != track || loadGen != _lyricsLoadGen
                     || loadCts.IsCancellationRequested) return;
                 // 本地已有純文字嗰陣，線上搵到同步先換；本地已有
                 // 同步而親手重搜，線上同步先換（唔降級做純文字）；
@@ -1359,13 +1359,13 @@ public partial class MainWindow
             catch (OperationCanceledException) { return; }
             catch { /* 線上失敗照顯示找不到 */ }
         }
-        if (_current != track || loadGen != _lyricsLoadGen) return;
+        if (DisplayTrack != track || loadGen != _lyricsLoadGen) return;
         _currentLyricsRaw = text;
         _currentLyricsRawPath = track.Path;
         // 解析+簡繁轉換背景做，唔喺 UI 線程逐行 Replace 幾千次
         var parsed = await System.Threading.Tasks.Task.Run(
             () => ParseLyrics(text));
-        if (_current != track || loadGen != _lyricsLoadGen) return;
+        if (DisplayTrack != track || loadGen != _lyricsLoadGen) return;
         if (parsed.Count == 0)
             parsed.Add(new LyricLine { Text = "找不到歌詞" });
         // 一次過換清單（虛擬化 ListBox），唔逐行 Add 觸發通知；

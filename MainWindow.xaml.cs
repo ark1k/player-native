@@ -263,6 +263,11 @@ public partial class MainWindow : Window
     private bool _seekPreparing; // 背景預備緊 seek 管線
     private bool _pendingAutoplay; // 預備期間用戶撳播放/暫停嘅意願
     private Track? _preparingTrack; // 背景預備緊邊首（_current 仲係舊嗰首）
+    // 畫面顯示邊首：切歌背景預備期間即刻顯示新歌（底欄/全螢幕/
+    // 接下來播放清單同撳掣同時換），唔等開檔完成先郁；音訊
+    // _current 要等新管線 ready 換入先轉，舊歌播到嗰刻先停，
+    // 撳下一首唔再靜一段等開檔。
+    private Track? DisplayTrack => _preparingTrack ?? _current;
     private double? _pendingSeekSecs; // 預備期間用戶 seek 嘅目標，換入後套用
     private ThemePalette _theme = Themes.All[0];
     private List<string>? _navOrder; // null=全部歌曲；否則按清單本身次序
@@ -302,8 +307,9 @@ public partial class MainWindow : Window
     private List<Track> _queue = new(); // 目前播放所屬清單次序
     private bool _shuffle;
     // 隨機兩種行法（用戶定）：淨開隨機（循環關/單首）下一首
-    // 即時隨機——逐首即時抽成份隨機清單俾用戶睇，實際下一首
-    // 就係清單第一首，播去嗰首尾巴再抽一首補返；開埋全部
+    // 即時隨機——撳下一首嗰刻先即時抽一首，唔跟預先抽定嘅
+    // 清單次序行；成份隨機清單淨係俾用戶睇後面啲歌隨機得
+    // 啱唔啱，每次切歌重新抽過，唔係排好等住跟。開埋全部
     // 循環先播已隨機嘅 playlist——開隨機
     // 嗰刻洗好嗰份固定佇列沿住行、到尾繞返頭同一份次序。
     // _shuffleQueue 就係嗰份已洗好嘅 playlist，即時模式唔用
@@ -319,11 +325,13 @@ public partial class MainWindow : Window
     private readonly HashSet<Track> _manualShuffleTracks = new();
     // 即時隨機嘅成份隨機清單：逐首即時抽（有放回、唔抽返
     // 前一首、有其他歌手避開同一主歌手，隔一首可以再抽返
-    // 播過嘅）預先抽定成份俾用戶睇後面啲歌啱唔啱，實際
-    // 下一首就係清單第一首，播去嗰首就消費佢、尾巴再即時
-    // 抽一首補返，成份清單長度跟隨機跟緊嗰批歌一樣。
-    // 預載 deck/歌詞/封面同佇列面板共用同一份，唔可以
-    // PeekNext 每叫一次就重抽（預載約 100ms 對照一次）。
+    // 播過嘅）成份俾用戶睇後面啲歌隨機得啱唔啱。清單唔係
+    // 播放次序：手動下一首撳嗰刻先即時抽（DrawInstantNextFresh，
+    // 唔用清單第一首），每次切歌成份清單重新抽過，唔好逐首
+    // 消費移位——跟住清單行用戶會覺得下一首唔係隨機，係預先
+    // 排好。自動播完嗰首要用清單第一首：無縫/淡入淡出要提早
+    // 預載 deck，嗰首係目前歌開始嗰陣即時抽定嘅。預載對照
+    // 約 100ms 一次，唔可以 PeekNext 每叫一次就重抽。
     private List<Track> _instantUpcoming = new();
     private Track? _instantUpcomingFor;
     private int _repeatMode; // 0=關 1=全部 2=單首
@@ -819,14 +827,15 @@ public partial class MainWindow : Window
             _retryTrack = null; // 用戶親手揀，提早停照俾重試一次
         }
         // 切歌將已洗好 playlist 位置對準呢首，唔重新洗牌；
-        // 即時隨機清單等 FinishStartPlayback 先消費/補尾，
-        // 全部循環就由 playlist 呢個位置繼續行。唔喺 playlist
-        // 先以佢做起點重新洗牌（AlignShuffleToTrack）。
+        // 即時隨機清單喺 StartPlaybackAsync 撳掣嗰下即刻以
+        // 新歌做頭成份重新抽（ShowTrackImmediately），唔等
+        // 換入完成，呢度唔再重建多次清單。全部循環就由
+        // playlist 呢個位置繼續行。唔喺 playlist 先以佢做
+        // 起點重新洗牌（AlignShuffleToTrack）。
         if (_shuffle) AlignShuffleToTrack(track);
         if (StartPlayback(track, track.CueStartSecs ?? 0, autoplay: true)
             && recordHistory)
             AddHistory(track);
-        if (_shuffle) RefreshQueuePanel();
     }
 
     // 用戶喺目前頁面揀歌：播放次序跟目前清單（播放清單本身次序／讚好／全部）。
@@ -918,7 +927,8 @@ public partial class MainWindow : Window
     }
 
     // 管線已就緒（_reader/_output 已換入）之後嘅 UI 更新，同步/背景共用。
-    private void FinishStartPlayback(Track track, bool autoplay, bool sameTrack)
+    private void FinishStartPlayback(Track track, bool autoplay, bool sameTrack,
+        bool uiAlreadyShown = false)
     {
         if (_current != null && _current != track)
         { _current.IsCurrent = false; _current.IsPlayingNow = false; }
@@ -928,12 +938,20 @@ public partial class MainWindow : Window
         NowTitleText.Text = track.Title;
         NowArtistText.Text = track.Subtitle;
         NowCoverImage.Source = track.CoverThumb;
-        SyncNowPlayingPanel(animate: !sameTrack);
-        UpdateNowHeart();
+        // 撳掣嗰下已即刻顯示新歌/清單（ShowTrackImmediately）：
+        // 換入完成唔再重播入場動畫、唔取消重載歌詞封面。
+        if (!uiAlreadyShown)
+        {
+            SyncNowPlayingPanel(animate: !sameTrack);
+            UpdateNowHeart();
+        }
         if (!sameTrack)
         {
-            _ = EnsureCoverAsync(track);
-            _ = LoadLyricsAsync(track);
+            if (!uiAlreadyShown)
+            {
+                _ = EnsureCoverAsync(track);
+                _ = LoadLyricsAsync(track);
+            }
             var nextForPreload = PeekNext(auto: true, out _);
             _ = PreloadNextLyricsAsync(nextForPreload);
             // 下一首封面一齊預載（入現有封面快取，封頂照舊）：
@@ -959,20 +977,92 @@ public partial class MainWindow : Window
         // 唔自動捲頁/選取下一首，畫面留喺原位，只更新播放中標示同底欄。
     }
 
-    // 背景預備 seek 管線：建立 reader、解碼丟棄到目標、WaveOut Init
-    // 預緩衝全部喺背景線程，UI 唔凍結。預備期間舊管線已停（seek 本身
-    // 都要停），進度條停喺目標位置；用戶再 seek/切歌會令世代過期，
-    // 過期管線直接釋放唔換入。播唔播等換入 UI 線程先 Play，免播完
-    // 事件喺換入之前發生而遺失（seek 去最後幾秒尤其重要）。
+    // 切歌撳掣嗰下即刻顯示新歌：底欄/全螢幕歌名封面、接下來
+    // 播放清單（隨機成份重新抽）同撳下一首同時換，封面歌詞
+    // 即刻開始載，唔等背景開檔完成先郁。音訊舊歌照播到新
+    // 管線 ready 先停（StartPlaybackAsync），冇靜一段嘅 delay。
+    private void ShowTrackImmediately(Track track, bool autoplay)
+    {
+        if (_current != null && _current != track)
+        { _current.IsCurrent = false; _current.IsPlayingNow = false; }
+        track.IsCurrent = true;
+        track.IsPlayingNow = autoplay;
+        NowTitleText.Text = track.Title;
+        NowArtistText.Text = track.Subtitle;
+        NowCoverImage.Source = track.CoverThumb;
+        SyncNowPlayingPanel(animate: true);
+        UpdateNowHeart();
+        _ = EnsureCoverAsync(track);
+        _ = LoadLyricsAsync(track);
+        RefreshQueuePanel();
+        TimeCurText.Text = FsTimeCurText.Text = Track.FormatTime(0);
+        string dur = Track.FormatTime(track.DurationSecs);
+        TimeDurText.Text = FsTimeDurText.Text = dur;
+        SetSeekVisual(0);
+        SyncPlayState(autoplay);
+        if (_mini?.IsVisible == true) _mini.SyncFromMain();
+    }
+
+    // 新歌開唔到：畫面還原返舊歌（清單/歌名/封面/歌詞），
+    // 舊歌冇停過就照播，唔好畫面新歌聲音舊歌對唔上。
+    private void RestoreShownTrack(Track? previous, Track failed)
+    {
+        failed.IsCurrent = false;
+        failed.IsPlayingNow = false;
+        if (previous == null)
+        {
+            RefreshQueuePanel();
+            SyncPlayState(false);
+            return;
+        }
+        bool playing = _output?.PlaybackState == PlaybackState.Playing;
+        previous.IsCurrent = true;
+        previous.IsPlayingNow = playing;
+        NowTitleText.Text = previous.Title;
+        NowArtistText.Text = previous.Subtitle;
+        NowCoverImage.Source = previous.CoverThumb;
+        SyncNowPlayingPanel(animate: false);
+        UpdateNowHeart();
+        _ = EnsureCoverAsync(previous);
+        _ = LoadLyricsAsync(previous);
+        RefreshQueuePanel();
+        SyncPlayState(playing);
+        if (_mini?.IsVisible == true) _mini.SyncFromMain();
+    }
+
+    // 背景預備管線：建立 reader、WaveOut Init 預緩衝全部喺
+    // 背景線程，UI 唔凍結。切去另一首嗰陣畫面/清單即刻換新歌，
+    // 舊歌照播到新管線 ready 先停，撳下一首唔再靜一段等開檔；
+    // 同一首 seek 先停舊管線。用戶再 seek/切歌會令世代過期，
+    // 過期管線直接釋放唔換入。播唔播等換入 UI 線程先 Play，
+    // 免播完事件喺換入之前發生而遺失。
     private async void StartPlaybackAsync(Track track, double startSecs, bool autoplay, bool useSkip)
     {
         bool sameTrack = _current == track;
+        var previousTrack = _current;
+        bool keepOldUntilReady = !sameTrack
+            && _output != null && _reader != null;
+        // 快速連撳：上一首預備中嗰首標示清走，唔好兩首一齊亮。
+        if (_preparingTrack != null && _preparingTrack != track)
+        {
+            _preparingTrack.IsCurrent = false;
+            _preparingTrack.IsPlayingNow = false;
+        }
         int gen = ++_playbackGen;
         _seekPreparing = true;
         _preparingTrack = track;
         _pendingSeekSecs = null; // 新預備取代舊 seek 意願
         _pendingAutoplay = autoplay;
-        StopPlayback(manual: true);
+        if (keepOldUntilReady)
+        {
+            // 舊下一首預載失效、淡出中舊 deck 即停；目前 deck
+            // 增益返 1 照播到換入嗰刻。
+            InvalidateGaplessPreload();
+            StopFadingDeck();
+            if (_fadeGain != null) _fadeGain.Gain = 1;
+        }
+        else StopPlayback(manual: true);
+        if (!sameTrack) ShowTrackImmediately(track, autoplay);
         // 設定喺 UI 線程先拎，背景唔掂 UI 控件
         float volume = (float)(VolumeSlider.Value / 100.0);
         int device = Math.Clamp(AudioSettings.OutputDevice, -1,
@@ -1028,9 +1118,17 @@ public partial class MainWindow : Window
             StatusText.Text = $"播放失敗：{track.Title}（{error?.Message}）";
             try { output?.Dispose(); } catch { }
             try { reader?.Dispose(); } catch { }
-            SyncPlayState(false);
+            // 舊歌冇停過：畫面還原舊歌照播，唔好停低成個播放。
+            if (!sameTrack)
+                RestoreShownTrack(previousTrack, track);
+            else SyncPlayState(false);
             return;
         }
+        var oldOutput = keepOldUntilReady ? _output : null;
+        var oldReader = keepOldUntilReady ? _reader : null;
+        var oldGain = keepOldUntilReady ? _fadeGain : null;
+        if (oldOutput != null)
+            oldOutput.PlaybackStopped -= Output_PlaybackStopped;
         try
         {
         _reader = reader;
@@ -1053,14 +1151,32 @@ public partial class MainWindow : Window
         _output.PlaybackStopped += Output_PlaybackStopped;
         bool play = _pendingAutoplay;
         if (play) _output.Play();
+        // 新歌出聲嗰刻先停舊歌：增益即刻 0 免重疊，釋放背景做。
+        if (oldGain != null) oldGain.Gain = 0;
+        if (oldOutput != null || oldReader != null)
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                try { oldOutput?.Stop(); } catch { }
+                try { oldOutput?.Dispose(); } catch { }
+                try { oldReader?.Dispose(); } catch { }
+            });
         _seekSuppressUntil = DateTime.Now.AddMilliseconds(250);
-        FinishStartPlayback(track, play, sameTrack);
+        FinishStartPlayback(track, play, sameTrack,
+            uiAlreadyShown: !sameTrack);
         }
         catch (Exception ex)
         {
             // 換入中途失敗（Play/Finish 拋例外）：唔好留半換入
             // 狀態俾 dispatcher handler 吞咗之後假播放。清走
             // 管線欄位、停低狀態、顯示失敗，撳播放可以重試 _current。
+            if (oldGain != null) oldGain.Gain = 0;
+            if (oldOutput != null || oldReader != null)
+                _ = System.Threading.Tasks.Task.Run(() =>
+                {
+                    try { oldOutput?.Stop(); } catch { }
+                    try { oldOutput?.Dispose(); } catch { }
+                    try { oldReader?.Dispose(); } catch { }
+                });
             _current = track;
             StopPlayback(manual: true);
             _fxFront = null; _fxBack = null; _norm = null; _eq = null;
@@ -1110,6 +1226,10 @@ public partial class MainWindow : Window
         {
             // 過期 deck 嘅停止事件（用戶已切歌）唔好誤觸自動下一首。
             if (!ReferenceEquals(sender, _output)) return;
+            // 切去新歌預備期間舊歌播完/出事：新歌就嚟換入，
+            // 唔好自動再跳多一首搶走用戶撳嗰首。
+            if (_seekPreparing && _preparingTrack != null
+                && _preparingTrack != _current) return;
             if (e.Exception == null)
             {
                 // 自然 EOF 但啱啱開始就停、離結尾仲遠：唔係播完，
@@ -1326,13 +1446,15 @@ public partial class MainWindow : Window
     // 避開同前一首同一主歌手（跟洗牌相鄰修復同一原則），
     // 唔推後最近播過嘅歌——抽中邊首就邊首，隔一首可以再
     // 抽返之前播過嘅，呢個就係「下一首 keep 住隨機」。
-    // 略過伴奏開住嗰陣抽嗰陣已經避開伴奏，成份清單顯示
-    // 嘅就係實際會播嘅次序，唔會顯示完又俾略過邏輯跳走。
+    // 略過伴奏開住嗰陣抽嗰陣已經避開伴奏，唔會抽中又俾
+    // 略過邏輯跳走。
     private Track? DrawInstantAfter(
-        Track? prev, List<Track> pool, bool multipleArtists)
+        Track? prev, List<Track> pool, bool multipleArtists,
+        Track? exclude = null)
     {
         bool Eligible(Track t)
             => (pool.Count <= 1 || t != prev)
+               && (pool.Count <= 2 || t != exclude)
                && !(CueSkipInstrumentalSetting
                     && IsCueInstrumental(t))
                && !(multipleArtists && prev != null
@@ -1351,51 +1473,76 @@ public partial class MainWindow : Window
             : candidates[_rng.Next(candidates.Count)];
     }
 
-    // 維護成份即時隨機清單：目前歌換咗就消費清單頭（播去
-    // 嗰首）或者剔走同新目前歌撞/同歌手嘅頭，刪走/移出
-    // 嘅歌剔走，尾巴逐首即時抽補返到成份長度（目前歌加
-    // 清單 = 隨機跟緊嗰批歌嘅首數）。全部循環唔經呢度，
-    // 嗰陣沿已洗好 playlist 行。
-    private List<Track> EnsureInstantUpcoming(bool validate = true)
+    // 即時隨機跟緊嗰批歌（有效、未刪走）同係咪多過一位歌手。
+    private List<Track> InstantPool(out bool multipleArtists)
     {
-        if (!IsInstantShuffle) return _instantUpcoming;
-        // 預載約 100ms 對照一次：目前歌冇換、清單頭有效就
-        // 直接用返，唔使成份清單重驗/重砌 pool 集合；面板
-        // 刷新同切歌嗰啲叫法先完整驗證刪走/移出嘅歌。
-        if (!validate
-            && _instantUpcomingFor == _current
-            && _instantUpcoming.Count > 0
-            && !_instantUpcoming[0].IsMissing)
-            return _instantUpcoming;
         SyncShuffleQueue();
         var allSet = new HashSet<Track>(_all);
         var pool = _shuffleBase
             .Where(t => !t.IsMissing && allSet.Contains(t))
             .Distinct().ToList();
+        multipleArtists = pool
+            .Select(t => t.ArtistKey)
+            .Where(a => a.Length > 0)
+            .Distinct().Take(2).Count() > 1;
+        return pool;
+    }
+
+    // 手動下一首真隨機：撳嗰刻先即時抽，唔用預先抽定清單嘅
+    // 第一首（跟清單行就係預先排好，唔係 keep 住隨機），
+    // 連清單第一首都避開，免抽中同一首望落似跟清單。
+    // 快速連撳嗰陣目前歌未換入完成，以預備緊嗰首做前一首，
+    // 唔會抽返啱啱撳去嗰首/同歌手。
+    private Track? DrawInstantNextFresh()
+    {
+        var pool = InstantPool(out bool multipleArtists);
+        if (pool.Count == 0) return null;
+        if (pool.Count == 1) return pool[0];
+        var prev = _preparingTrack ?? _current;
+        var listHead = _instantUpcomingFor == _current
+            && _instantUpcoming.Count > 0
+            ? _instantUpcoming[0] : null;
+        return DrawInstantAfter(prev, pool, multipleArtists,
+            exclude: listHead);
+    }
+
+    // 維護成份即時隨機清單俾用戶睇：目前歌一換，成份清單
+    // 重新逐首即時抽過，唔消費清單頭逐首移位（移位即係跟
+    // 住預先排好嘅次序行）。刪走/移出嘅歌剔走，尾巴逐首
+    // 即時抽補返到成份長度（目前歌加清單 = 隨機跟緊嗰批
+    // 歌嘅首數）。清單第一首淨係自動播完嗰首（預載用），
+    // 手動下一首唔跟佢。全部循環唔經呢度，沿已洗好
+    // playlist 行。
+    private List<Track> EnsureInstantUpcoming(bool validate = true,
+        Track? forTrack = null)
+    {
+        if (!IsInstantShuffle) return _instantUpcoming;
+        // forTrack：切歌預備期間以新歌做清單頭即刻重抽，
+        // 清單同撳掣同時換，唔等音訊換入先郁。
+        var owner = forTrack ?? _current;
+        // 預載約 100ms 對照一次：目前歌冇換、清單頭有效就
+        // 直接用返，唔使成份清單重驗/重砌 pool 集合；面板
+        // 刷新同切歌嗰啲叫法先完整驗證刪走/移出嘅歌。
+        if (!validate
+            && _instantUpcomingFor == owner
+            && _instantUpcoming.Count > 0
+            && !_instantUpcoming[0].IsMissing)
+            return _instantUpcoming;
+        var pool = InstantPool(out bool multipleArtists);
         if (pool.Count <= 1)
         {
             ClearInstantUpcoming();
             return _instantUpcoming;
         }
+        if (_instantUpcomingFor != owner)
+        {
+            // 切咗歌：舊清單成份作廢重新抽，唔留低跟住行。
+            _instantUpcoming.Clear();
+            _instantUpcomingFor = owner;
+        }
         var poolSet = new HashSet<Track>(pool);
         _instantUpcoming.RemoveAll(
             t => t.IsMissing || !poolSet.Contains(t));
-        bool multipleArtists = pool
-            .Select(t => t.ArtistKey)
-            .Where(a => a.Length > 0)
-            .Distinct().Take(2).Count() > 1;
-        if (_instantUpcomingFor != _current)
-        {
-            while (_instantUpcoming.Count > 0
-                   && _current != null
-                   && (_instantUpcoming[0] == _current
-                       || (multipleArtists
-                           && _current.ArtistKey.Length > 0
-                           && _instantUpcoming[0].ArtistKey
-                               == _current.ArtistKey)))
-                _instantUpcoming.RemoveAt(0);
-            _instantUpcomingFor = _current;
-        }
         int target = pool.Count - 1;
         if (_instantUpcoming.Count > target)
             _instantUpcoming.RemoveRange(
@@ -1403,7 +1550,7 @@ public partial class MainWindow : Window
         while (_instantUpcoming.Count < target)
         {
             var prev = _instantUpcoming.Count > 0
-                ? _instantUpcoming[^1] : _current;
+                ? _instantUpcoming[^1] : owner;
             var drawn = DrawInstantAfter(
                 prev, pool, multipleArtists);
             if (drawn == null) break;
@@ -1414,8 +1561,10 @@ public partial class MainWindow : Window
 
     // 下一首（唔郁播放狀態）：crossfade/無縫預載同 PlayRelative
     // 共用同一邏輯，保證序列面板、預載、實際下一首一致。
-    // 即時隨機：成份隨機清單第一首就係下一首，播去嗰首
-    // 之後消費佢、尾巴再即時抽一首補返；全部循環+隨機
+    // 即時隨機自動下一首：清單第一首（目前歌開始嗰陣即時
+    // 抽定，俾預載 deck 用；切歌後成份清單重新抽過）。
+    // 手動下一首唔經呢度定，撳嗰刻 DrawInstantNextFresh
+    // 即時抽。全部循環+隨機
     // 沿已洗好 playlist 行去
     // _shufflePos + 1、到尾繞返頭。endlessNewRound 係舊無限
     // 接輪遺留參數，而家永遠 false，保留俾呼叫方簽名。
@@ -1526,12 +1675,12 @@ public partial class MainWindow : Window
             return;
         }
         // 手動下一首：如果啱啱撳過上一首，下一首先沿歷史向前
-        // 返去啱啱嗰首（撤銷上一首），唔即刻又抽過一首新嘅；
-        // 播到歷史盡頭之後再撳下一首，先跟隨機清單。自動
-        // 播完唔行歷史，照跟隨機清單。全部循環+隨機沿 playlist
-        // 行，位置 +1 自然返去啱啱嗰首，唔使歷史。手動佇列
-        // 有歌嗰陣佢優先，唔俾歷史向前搶。
-        if (!auto && (!_shuffle || IsInstantShuffle)
+        // 返去啱啱嗰首（撤銷上一首）。即時隨機唔行歷史向前：
+        // 下一首 keep 住隨機，撳嗰刻即時抽新一首，唔返去
+        // 啱啱嗰首、唔跟預先抽定清單第一首。全部循環+隨機
+        // 沿 playlist 行，位置 +1 自然返去啱啱嗰首，唔使歷史。
+        // 手動佇列有歌嗰陣佢優先，唔俾歷史/隨機搶。
+        if (!auto && !IsInstantShuffle
             && _manualQueue.Count == 0
             && _historyPos >= 0 && _historyPos < _history.Count - 1)
         {
@@ -1540,7 +1689,10 @@ public partial class MainWindow : Window
                 manualNav: !auto);
             return;
         }
-        var next = PeekNext(auto, out _);
+        var next = !auto && IsInstantShuffle
+                && _manualQueue.Count == 0
+            ? DrawInstantNextFresh() ?? _current
+            : PeekNext(auto, out _);
         if (next == null)
         {
             if (auto) SyncPlayState(false);
@@ -2066,7 +2218,7 @@ public partial class MainWindow : Window
         InvalidateGaplessPreload(); // 循環規則變咗，下一首可能唔同
         // 入/離開全部循環先作廢成份即時隨機清單：入去改沿
         // playlist 行，離開返即時隨機重新抽成份；循環關同
-        // 單首之間切換照用返同一份清單，唔無端端換晒後面。
+        // 單首之間切換唔作廢清單（手動下一首照撳嗰刻即時抽）。
         if (wasRepeatMode == 1 || _repeatMode == 1)
             ClearInstantUpcoming();
         if (_shuffle)
@@ -2304,7 +2456,7 @@ public partial class MainWindow : Window
 
     private void UpdateNowHeart()
     {
-        if (_current?.IsLiked == true)
+        if (DisplayTrack?.IsLiked == true)
         {
             var red = new System.Windows.Media.SolidColorBrush(
                 System.Windows.Media.Color.FromRgb(0xD6, 0x45, 0x45));
@@ -2317,7 +2469,7 @@ public partial class MainWindow : Window
                 Button.ForegroundProperty, "MutedBrush");
             NowHeartPath.Fill = System.Windows.Media.Brushes.Transparent;
         }
-        NowHeartButton.ToolTip = _current?.IsLiked == true
+        NowHeartButton.ToolTip = DisplayTrack?.IsLiked == true
             ? "從「讚好過的歌曲」移除" : "加入「讚好過的歌曲」";
     }
 
@@ -2525,30 +2677,34 @@ public partial class MainWindow : Window
         _queueDirty = false;
         // 照舊版接下來播放：正在播放嗰首去返第一首個位置，
         // 後面就係實際接住播嘅次序（其後第 1 首、第 2 首…）。
+        // 切歌預備期間以新歌做第一行：清單同撳下一首同時換，
+        // 唔等背景開檔完成先郁（音訊 _current 嗰陣仲係舊歌）。
+        var displayCurrent = DisplayTrack;
         List<Track> order = new();
-        if (_current != null) order.Add(_current);
+        if (displayCurrent != null) order.Add(displayCurrent);
         var manual = _manualQueue.Distinct()
-            .Where(t => t != _current).ToList();
+            .Where(t => t != displayCurrent).ToList();
         if (IsInstantShuffle)
         {
             // 成份即時隨機清單俾用戶睇後面啲歌隨機得啱唔啱：
-            // 手動佇列優先，之後就係逐首即時抽定嘅清單，
-            // 實際下一首同顯示第一首（其後第 1 首）一致。
+            // 手動佇列優先，之後係逐首即時抽嘅清單，每次切歌
+            // 重新抽過。手動下一首撳嗰刻先抽，唔跟清單第一首；
+            // 自動播完先用第一首（預載 deck 嗰首）。
             order.AddRange(manual);
-            order.AddRange(EnsureInstantUpcoming());
+            order.AddRange(EnsureInstantUpcoming(forTrack: displayCurrent));
         }
         else
         {
             var active = ActiveOrder();
             var following = new List<Track>();
             int idx = -1;
-            if (_current != null)
+            if (displayCurrent != null)
                 idx = _shuffle && _repeatMode == 1
                     && _shufflePos >= 0
                     && _shufflePos < active.Count
-                    && active[_shufflePos] == _current
+                    && active[_shufflePos] == displayCurrent
                     ? _shufflePos
-                    : active.IndexOf(_current);
+                    : active.IndexOf(displayCurrent);
             if (idx >= 0)
             {
                 following.AddRange(active.Skip(idx + 1));
@@ -2560,7 +2716,7 @@ public partial class MainWindow : Window
             else
             {
                 following.AddRange(active
-                    .Where(t => t != _current));
+                    .Where(t => t != displayCurrent));
             }
             order.AddRange(manual);
             order.AddRange(following
@@ -2592,9 +2748,9 @@ public partial class MainWindow : Window
         }
         // 位置/副題照舊版：第一行正在播放，之後其後第 N 首。
         // 次序冇變嗰陣都要更新，免目前歌換咗副題仲係舊嘅。
-        bool headIsCurrent = _current != null
+        bool headIsCurrent = displayCurrent != null
             && _queueItems.Count > 0
-            && _queueItems[0].Track == _current;
+            && _queueItems[0].Track == displayCurrent;
         for (int i = 0; i < _queueItems.Count; i++)
         {
             int rank = headIsCurrent ? i : i + 1;
@@ -2619,11 +2775,11 @@ public partial class MainWindow : Window
             (_manualQueue.Count > 0
                 ? $"手動佇列 {_manualQueue.Count} 首優先 · " : "")
             + (_repeatMode == 2 && _shuffle
-                ? "單首循環中（手動下一首跟隨機清單）"
+                ? "單首循環中（手動下一首即時隨機）"
                 : _repeatMode == 2 ? "單首循環中"
                 : _shuffle && _repeatMode == 1
                     ? "隨機播放清單（全部循環）"
-                : _shuffle ? "隨機播放清單（下一首即時隨機）"
+                : _shuffle ? "隨機播放（下一首撳嗰刻即時抽）"
                 : "清單佇列")
             + $" · {order.Count:N0} 首";
         if (_fullscreen && _fsPane == "queue" && currentItem != null && scrollToCurrent)
@@ -2697,8 +2853,16 @@ public partial class MainWindow : Window
     {
         if (_seekPreparing)
         {
-            // 背景預備緊 seek 管線：記低意願，換入嗰陣照做，唔好誤觸切歌
+            // 背景預備緊管線：記低意願，換入嗰陣照做，唔好誤觸切歌。
+            // 切歌期間舊歌仲播緊，撳暫停即刻停舊歌、撳播放即刻
+            // 繼續，唔好畫面停咗聲音照行。
             _pendingAutoplay = !_pendingAutoplay;
+            if (_preparingTrack != null && _preparingTrack != _current
+                && _output != null)
+            {
+                if (_pendingAutoplay) _output.Play();
+                else _output.Pause();
+            }
             SyncPlayState(_pendingAutoplay);
             return;
         }
@@ -2897,6 +3061,11 @@ public partial class MainWindow : Window
                 CurrentRelSecs(), CurrentRelDuration(), _smtcCoverPath);
         }
         if (_reader == null || _current == null) return;
+        // 切歌預備期間畫面已係新歌、舊歌播到換入先停：
+        // 唔好用舊歌位置更新進度/歌詞，唔好 crossfade/結尾
+        // 保底搶住自動切走用戶撳嗰首。
+        if (_seekPreparing && _preparingTrack != null
+            && _preparingTrack != _current) return;
         // 成功播過 10 秒：提早停重試窗口使命完成，清走佢，
         // 唔好 60 秒內單首循環/再出事嗰陣殺咗正常重試。
         if (_retryTrack == _current
@@ -3468,7 +3637,7 @@ public partial class MainWindow : Window
         EffectiveEndAbsSecs(out string endSource);
         _lastCrossfadeDiag =
             $"設定 {crossfade:0} 秒，觸發剩餘 {remaining:0.00} 秒，" +
-            $"ramp {effectiveCrossfade / speed:0.00} 秒（牆鐘），" +
+            $"ramp {effectiveCrossfade / speed:0.00} 秒（牆鐘，Spotify 式平滑 S 曲線一升一跌），" +
             $"結尾跟{endSource}，速度 {speed:0.00}×";
         SwapToNext(next, wantFade: crossfade > 0, remaining, speed,
             fadeMusicSecs: effectiveCrossfade);

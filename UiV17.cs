@@ -1290,18 +1290,21 @@ public partial class MainWindow
     // ---------- 格式標籤（右面板） ----------
     private void UpdateFormatPill()
     {
-        if (_current == null)
+        var display = DisplayTrack;
+        if (display == null)
         {
             PanelFormatText.Text = "—";
             PanelLyricsStateText.Text = "歌詞";
             return;
         }
-        string ext = Path.GetExtension(_current.RealPath)
+        string ext = Path.GetExtension(display.RealPath)
             .TrimStart('.').ToUpperInvariant();
         string detail = "";
         try
         {
-            if (_reader != null)
+            // 切歌預備期間 _reader 仲係舊歌，唔好將舊格式
+            // detail 套落新歌；換入完成 Finish 會再更新。
+            if (_reader != null && display == _current)
             {
                 var fmt = _reader.WaveFormat;
                 detail = $" · {fmt.SampleRate / 1000.0:0.#} kHz";
@@ -1486,18 +1489,22 @@ public partial class MainWindow
         // preview 嘅入場起點（右邊內容由分頁方向滑入）。
         var outgoingMetaFrom = CaptureFsState(outgoingMeta);
         var outgoingSideFrom = CaptureFsState(outgoingSide);
+        // 下面歌名/工具只細幅滑入加淡入：之前橫移 120px，
+        // 封面下面成行字（尤其偏移膠囊）會伸入右邊歌詞區、
+        // 右邊望落俾切走一截。封面本身先係主 motion，
+        // 文字跟方向輕輕入就夠，唔好同封面搶。
         var incomingMetaFrom = incomingWasVisible
             ? CaptureFsState(incomingMeta)
             : new FsElementState(0,
-                pane == "cover" ? -120
-                : prevPane == "cover" ? 120 : dir * 18,
+                pane == "cover" ? -28
+                : prevPane == "cover" ? 28 : dir * 18,
                 8);
         var incomingSideFrom = incomingWasVisible
             ? CaptureFsState(incomingSide)
             : new FsElementState(0, dir * 46, 0);
         var outgoingMetaTo = new FsElementState(0,
-            prevPane == "cover" ? -120
-            : pane == "cover" ? 120 : -dir * 18,
+            prevPane == "cover" ? -28
+            : pane == "cover" ? 28 : -dir * 18,
             6);
         var outgoingSideTo = new FsElementState(0, -dir * 46, 0);
         var incomingTo = new FsElementState(1, 0, 0);

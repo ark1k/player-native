@@ -272,8 +272,9 @@ public partial class MainWindow
     // ---------- 正在播放面板 / 全螢幕同步 ----------
     private void SyncNowPlayingPanel(bool animate = true)
     {
-        string title = _current?.Title ?? "未播放";
-        string sub = _current?.Subtitle ?? "";
+        var display = DisplayTrack;
+        string title = display?.Title ?? "未播放";
+        string sub = display?.Subtitle ?? "";
         PanelTitleText.Text = title;
         PanelArtistText.Text = sub;
         FsTitleText.Text = title;
@@ -281,21 +282,21 @@ public partial class MainWindow
         FsLyricsTitleText.Text = title;
         FsLyricsArtistText.Text = sub;
         FsQueueTitleText.Text = title;
-        if (_current == null)
+        if (display == null)
         {
             _largeCoverTrack = null;
             _largeCoverGen++;
             ClearLargeCoverImages();
         }
-        else if (_largeCoverTrack != _current)
+        else if (_largeCoverTrack != display)
         {
             // 切歌即刻清走上一首大封面出返冇封面佔位，唔好等
             // 新封面解碼完先換：新歌冇封面嗰陣舊圖會一直留低
             // （截圖右欄仲係上一首封面、清單同底欄已係音符）。
             ClearLargeCoverImages();
-            _ = LoadLargeCoverAsync(_current);
+            _ = LoadLargeCoverAsync(display);
         }
-        if (animate && _current != null)
+        if (animate && display != null)
         {
             // 歌名/歌手一齊輕升淡入，唔淨歌名郁歌手硬跳；
             // 大封面等解碼好先淡入，底欄細封面縮圖即刻有，
@@ -330,7 +331,7 @@ public partial class MainWindow
         FsLyricsCoverImage.Source = null;
         FsQueueCoverImage.Source = null;
         FsTransitionCoverImage.Source = null;
-        XpNowCoverImage.Source = _current?.CoverThumb;
+        XpNowCoverImage.Source = DisplayTrack?.CoverThumb;
     }
 
     // 大封面：原來源解碼 860px（全螢幕 430 顯示嘅 2 倍），
@@ -378,7 +379,7 @@ public partial class MainWindow
         catch { bmp = null; }
         // 世代過期（已切歌/釘選失效重載）唔好覆寫新嗰次結果，
         // 尤其舊載入遲到唔可以清走或者蓋返新封面。
-        if (gen != _largeCoverGen || _current != track) return;
+        if (gen != _largeCoverGen || DisplayTrack != track) return;
         if (bmp == null)
         {
             // 呢首真係冇封面（連同專輯 donor 都冇）：各處出返

@@ -1948,14 +1948,14 @@ public partial class MainWindow
 
     private void RefreshLyricsOffsetLabel()
     {
-        double offset = _current == null
-            ? 0 : LyricsExtra.GetLyricsOffset(_current);
+        double offset = DisplayTrack == null
+            ? 0 : LyricsExtra.GetLyricsOffset(DisplayTrack);
         // 全螢幕膠囊中間照舊版顯示秒數，設定頁保留毫秒講法
         if (FsLyricsOffsetValue != null)
             FsLyricsOffsetValue.Text = offset.ToString("0.0",
                 System.Globalization.CultureInfo.InvariantCulture) + " 秒";
         if (_lyricsOffsetLabel == null) return;
-        _lyricsOffsetLabel.Text = _current == null
+        _lyricsOffsetLabel.Text = DisplayTrack == null
             ? "目前歌曲偏移：未播放"
             : $"目前歌曲偏移：{offset * 1000:+0;-0;0} 毫秒";
     }

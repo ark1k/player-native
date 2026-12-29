@@ -7,6 +7,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using NAudio.Wave;
 
 
@@ -20,7 +21,13 @@ namespace MusicPlayerNative.Flac
         private readonly Stream _stream;
         private readonly WaveFormat _waveFormat;
         private readonly FlacMetadataStreamInfo _streamInfo;
-        private readonly FlacPreScan _scan;
+        // Frame index 背景掃：開檔唔再同步掃晒成個檔先出聲
+        // （隨機抽中未預載嘅 FLAC 嗰陣，prescan 就係撳下一首
+        // 之後嗰段 delay）。掃描用另一個檔案 handle，唔同播緊
+        // 嗰條 stream 爭位置；掃完先一次過 publish。未掃完
+        // 照順序解碼播，seek 先等佢完成（見 Position setter）。
+        private volatile FlacPreScan _scan;
+        private readonly ManualResetEventSlim _scanReady = new(true);
 
         private readonly object _bufferLock = new object();
 
@@ -69,7 +76,7 @@ namespace MusicPlayerNative.Flac
         /// <param name="fileName">Filename which of a flac file which should be decoded.</param>
         public FlacFile(string fileName)
             : this(File.OpenRead(fileName), FlacPreScanMode.Default, null,
-                CacheKeyFor(fileName))
+                CacheKeyFor(fileName), fileName)
         {
             _closeStream = true;
         }
@@ -120,7 +127,7 @@ namespace MusicPlayerNative.Flac
         /// </param>
         public FlacFile(Stream stream, FlacPreScanMode scanFlag,
             Action<FlacPreScanFinishedEventArgs> onscanFinished,
-            string? cacheKey = null)
+            string? cacheKey = null, string? fileName = null)
         {
             if (stream == null)
                 throw new ArgumentNullException();
@@ -164,38 +171,72 @@ namespace MusicPlayerNative.Flac
             //prescan stream（有快取就唔掃）
             if (scanFlag != FlacPreScanMode.None)
             {
-                var scan = new FlacPreScan(stream, flacOffset);
-                bool cached = false;
+                FlacPreScan cachedScan = null;
                 if (cacheKey != null)
                 {
                     lock (ScanCacheLock)
                     {
                         if (ScanCache.TryGetValue(cacheKey, out var hit))
                         {
-                            scan.UseCached(hit.Frames, hit.TotalSamples);
-                            cached = true;
+                            cachedScan = new FlacPreScan(stream, flacOffset);
+                            cachedScan.UseCached(hit.Frames, hit.TotalSamples);
                         }
                     }
                 }
-                if (!cached)
+                if (cachedScan != null)
                 {
-                    scan.ScanFinished += (s, e) =>
-                    {
-                        onscanFinished?.Invoke(e);
-                    };
-                    scan.ScanStream(_streamInfo, scanFlag);
-                    if (cacheKey != null && scan.Frames != null)
-                    {
-                        lock (ScanCacheLock)
-                        {
-                            ScanCache.Remove(cacheKey);
-                            ScanCache[cacheKey] = (scan.Frames, scan.TotalSamples);
-                            while (ScanCache.Count > 24)
-                                ScanCache.Remove(ScanCache.Keys.First());
-                        }
-                    }
+                    _scan = cachedScan;
                 }
-                _scan = scan;
+                else if (fileName != null)
+                {
+                    // 背景掃 frame index，開檔即刻返去播：掃描開
+                    // 第二個 handle 讀同一檔案，唔郁播緊嗰條
+                    // stream 嘅位置。掃完入快取再 publish，
+                    // 之後 seek/結尾判定先用 index。
+                    _scanReady.Reset();
+                    var streamInfo = _streamInfo;
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try
+                        {
+                            using var scanStream = File.OpenRead(fileName);
+                            var scan = new FlacPreScan(scanStream, flacOffset);
+                            scan.ScanFinished += (s, e) =>
+                                onscanFinished?.Invoke(e);
+                            scan.ScanStream(streamInfo,
+                                FlacPreScanMode.Default);
+                            if (cacheKey != null && scan.Frames != null)
+                            {
+                                lock (ScanCacheLock)
+                                {
+                                    ScanCache.Remove(cacheKey);
+                                    ScanCache[cacheKey] =
+                                        (scan.Frames, scan.TotalSamples);
+                                    while (ScanCache.Count > 24)
+                                        ScanCache.Remove(
+                                            ScanCache.Keys.First());
+                                }
+                            }
+                            _scan = scan;
+                        }
+                        catch
+                        {
+                            // 掃唔到照順序播；seek 嗰陣冇 index
+                            // 就唔跳（Position setter 會等完先知）。
+                        }
+                        finally { _scanReady.Set(); }
+                    });
+                }
+                else
+                {
+                    // 冇檔案路徑（外部 stream）：冇第二個 handle
+                    // 可以背景掃，照舊同步掃完先返。
+                    var scan = new FlacPreScan(stream, flacOffset);
+                    scan.ScanFinished += (s, e) =>
+                        onscanFinished?.Invoke(e);
+                    scan.ScanStream(_streamInfo, scanFlag);
+                    _scan = scan;
+                }
             }
         }
 
@@ -254,12 +295,18 @@ namespace MusicPlayerNative.Flac
 
                     while (!frame.NextFrame())
                     {
-                        if (CanSeek) //go to next frame
+                        var scan = _scan;
+                        if (scan?.Frames == null)
                         {
-                            if (++_frameIndex >= _scan.Frames.Count)
-                                return read;
-                            _stream.Position = _scan.Frames[_frameIndex].StreamOffset;
+                            // Frame index 未掃完/掃唔到：順序解碼
+                            // 去到壞 frame/EOF 就停，唔好喺度
+                            // 無限 loop 等 index。
+                            return read;
                         }
+                        //go to next frame
+                        if (++_frameIndex >= scan.Frames.Count)
+                            return read;
+                        _stream.Position = scan.Frames[_frameIndex].StreamOffset;
                     }
                     _frameIndex++;
 
@@ -303,19 +350,25 @@ private long _position;
         {
             get
             {
-                if (!CanSeek || _disposed)
+                if (_disposed)
                     return 0;
 
                 lock (_bufferLock)
                 {
-return _position;
+                    // Frame index 未掃完都照報順序解碼位置，
+                    // 進度/結尾判定唔使等 prescan。
+                    return _position;
                 }
             }
             set
             {
                 CheckForDisposed();
 
-                if (!CanSeek)
+                // Seek 要 frame index：未掃完就等背景掃描完成
+                // 先跳（正常播放唔經呢度，唔受影響；用戶啱啱
+                // 切歌即刻拉進度先會等埋嗰少少）。
+                _scanReady.Wait();
+                if (!CanSeek || _scan.Frames == null)
                     return;
                 lock (_bufferLock)
                 {
@@ -374,19 +427,18 @@ _position = _scan.Frames[i].SampleOffset * WaveFormat.BlockAlign;
             {
                 if (_disposed)
                     return 0;
-                if (CanSeek)
-                {
-                    // STREAMINFO 嘅 total samples 係編碼器寫死嘅
-                    // 精確總長（0 = 未知先退回 prescan）。prescan
-                    // 係掃 sync pattern 搵 frame header 加總，
-                    // 漏掃 frame 嗰陣總長會短幾秒，攞嚟計結尾
-                    // 觸發淡入淡出即係提早幾秒 cut 走尾巴。
-                    long totalSamples = _streamInfo.TotalSamples > 0
-                        ? _streamInfo.TotalSamples
-                        : _scan.TotalSamples;
-                    return totalSamples * WaveFormat.BlockAlign;
-                }
-                return -1;
+                // STREAMINFO 嘅 total samples 係編碼器寫死嘅
+                // 精確總長（0 = 未知先退回 prescan）。prescan
+                // 係掃 sync pattern 搵 frame header 加總，
+                // 漏掃 frame 嗰陣總長會短幾秒，攞嚟計結尾
+                // 觸發淡入淡出即係提早幾秒 cut 走尾巴。Index
+                // 未掃完嗰陣 STREAMINFO 有數就照用，唔使等。
+                long totalSamples = _streamInfo.TotalSamples > 0
+                    ? _streamInfo.TotalSamples
+                    : _scan?.TotalSamples ?? 0;
+                return totalSamples > 0
+                    ? totalSamples * WaveFormat.BlockAlign
+                    : -1;
             }
         }
 

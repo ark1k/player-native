@@ -467,6 +467,9 @@ public partial class MainWindow
 
     public double CurrentSeekFraction()
     {
+        // 切歌預備期間畫面已係新歌由頭計，唔好用舊歌位置。
+        if (_seekPreparing && _preparingTrack != null
+            && _preparingTrack != _current) return 0;
         double dur = CurrentRelDuration();
         return dur > 0 ? Math.Clamp(CurrentRelSecs() / dur, 0, 1) : 0;
     }

@@ -104,9 +104,27 @@ public sealed class FadeGainSampleProvider : ISampleProvider
     // ramp 行完未（舊 deck 可以安全停未）：冇 ramp 行緊都算完。
     public bool FadeComplete => !_fadeActive;
 
-    // 開始等功率 ramp：fadeIn 由 0 上去 1（sin），fadeOut 由
-    // 1 落去 0（cos），時長係輸出秒數（牆鐘，變速已由呼叫方
-    // 除速度換算）。逐幀喺 Read 入面推進，唔經 UI 線程。
+    // 開始 Spotify 式平滑 ramp：fadeIn 由 0 上去 1、fadeOut
+    // 由 1 落去 0，兩邊一升一跌而且增益加埋恆等 1，時長係
+    // 輸出秒數（牆鐘，變速已由呼叫方除速度換算）。逐幀喺
+    // Read 入面推進，唔經 UI 線程。
+    //
+    // Curve 研究後唔用純直線，亦唔返去等功率：
+    // - 等功率 sin/cos 新歌一入升得太快（10% 已 0.156、25%
+    //   已 0.383），舊歌嗰陣仲貼住全音量（0.988／0.924），
+    //   聽落兩首一齊大聲疊住脹，新歌似突然插入嚟。
+    // - 純直線 p／1-p 雖然係 Spotify 嗰種一升一跌、中間各
+    //   一半輕輕沉一沉，但斜率喺開始同結束會由 0 突然跳去
+    //   1/時長、再突然停，長淡入淡出容易聽到「有人開始擰
+    //   音量掣」同尾段收得唔自然；人耳對音量又係對數感受，
+    //   直線尾段跌落靜音嗰下尤其明顯。
+    // - 而家用 raised-cosine（Hann）S 曲線做互補 pair：
+    //   淡入 0.5(1-cos(pi p))、淡出 1-淡入。頭尾斜率都係
+    //   0，慢慢起、慢慢收；中間斜率最高約 1.57/時長，換歌
+    //   主要喺中段完成。10%／25%／50% 新歌增益約
+    //   0.024／0.146／0.500，舊歌約 0.976／0.854／0.500，
+    //   保留 Spotify 式中間輕沉同慢慢換過去，唔好「修正」
+    //   返做等功率令兩首同時太響。
     public void StartFade(bool fadeIn, double durationSecs)
     {
         int sampleRate = Math.Max(1, _source.WaveFormat.SampleRate);
@@ -120,6 +138,17 @@ public sealed class FadeGainSampleProvider : ISampleProvider
     }
 
     public WaveFormat WaveFormat => _source.WaveFormat;
+
+    // Raised-cosine S 曲線：進度 p（0–1）嗰陣淡入係
+    // 0.5(1-cos(pi p))、淡出係佢嘅互補，兩邊加埋永遠係 1，
+    // 頭尾斜率為 0 所以入場同收尾都 smooth。唔好改返純直線
+    // （頭尾斜率突然跳）或者 sin/cos 等功率（新歌入得太快、
+    // 兩首同時太響），原因見 StartFade 上面。
+    private float FadeGainAt(double p)
+    {
+        double smooth = 0.5 * (1.0 - Math.Cos(Math.PI * p));
+        return _fadeIn ? (float)smooth : (float)(1.0 - smooth);
+    }
 
     public int Read(float[] buffer, int offset, int count)
     {
@@ -161,9 +190,7 @@ public sealed class FadeGainSampleProvider : ISampleProvider
             }
             double p = Math.Clamp(
                 (double)_fadeDoneFrames / total, 0, 1);
-            float gain = _fadeIn
-                ? (float)Math.Sin(p * Math.PI / 2)
-                : (float)Math.Cos(p * Math.PI / 2);
+            float gain = FadeGainAt(p);
             int idx = offset + f * channels;
             for (int c = 0; c < channels; c++)
                 buffer[idx + c] *= gain;
@@ -187,9 +214,7 @@ public sealed class FadeGainSampleProvider : ISampleProvider
         if (_fadeActive && leftover < offset + read)
         {
             double p = Math.Clamp((double)_fadeDoneFrames / total, 0, 1);
-            float gain = _fadeIn
-                ? (float)Math.Sin(p * Math.PI / 2)
-                : (float)Math.Cos(p * Math.PI / 2);
+            float gain = FadeGainAt(p);
             for (int i = leftover; i < offset + read; i++)
                 buffer[i] *= gain;
         }

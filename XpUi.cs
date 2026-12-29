@@ -761,13 +761,14 @@ public partial class MainWindow
     {
         int gen = ++_playerAccentGen;
         Color baseAccent = BasePlayerAccent();
-        bool follow = _current != null
+        var display = DisplayTrack;
+        bool follow = display != null
             && ((_fullscreen && CoverAccentEnabled)
                 || PaletteAccentEnabled);
         BitmapSource? cover = follow
             ? (FsCoverImage.Source as BitmapSource
                ?? PanelCoverImage.Source as BitmapSource
-               ?? _current!.CoverThumb)
+               ?? display!.CoverThumb)
             : null;
         if (!follow || cover == null)
         {
@@ -776,8 +777,8 @@ public partial class MainWindow
             return;
         }
         bool dark = _uiVersion == 2 || Appearance.IsDarkTheme(_theme);
-        string key = AccentCacheKey(_current!, cover, dark);
-        string trackPath = _current!.Path;
+        string key = AccentCacheKey(display!, cover, dark);
+        string trackPath = display!.Path;
         if (TryGetAccent(key, out Color? cached))
         {
             ApplyPlayerAccent(cached ?? baseAccent);
@@ -798,7 +799,7 @@ public partial class MainWindow
             {
                 StoreAccent(key, accent);
                 if (gen == _playerAccentGen
-                    && _current?.Path == trackPath
+                    && DisplayTrack?.Path == trackPath
                     && ((_fullscreen && CoverAccentEnabled)
                         || PaletteAccentEnabled))
                 {
