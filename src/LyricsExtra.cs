@@ -198,6 +198,37 @@ public static class LyricsExtra
         return null;
     }
 
+    /// <summary>
+    /// 中央快取係咪線上搵返嚟嘅純文字（有 online 標記、標記
+    /// 路徑相符、冇同步時間戳）。呢種快取唔應該鎖死首歌：
+    /// 搜尋邏輯改好之後再播，要自動上網試升級做同步版，
+    /// 搵到先換、搵唔到保留純文字。編輯版/手放檔/同名檔/
+    /// 內嵌純文字唔喺呢度，唔會俾自動升級掂。
+    /// </summary>
+    public static bool HasPlainOnlineCache(Track track)
+    {
+        var paths = new List<string>(EditedCandidatePaths(track));
+        string? byMarker = CentralFileByMarker(track.Path);
+        if (byMarker != null) paths.Add(byMarker);
+        foreach (string path in paths.Distinct(
+                     StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (!File.Exists(path)) continue;
+                string raw = ReadTextFile(path);
+                if (ExtractSongPathMarker(raw) != track.Path
+                    || !HasOnlineCacheMarker(raw)) continue;
+                string body = NormalizeLyricsBody(raw);
+                return body.Length > 0
+                    && Regex.Matches(body,
+                        @"\[\d+:\d+(?:[.:]\d+)?\]").Count < 2;
+            }
+            catch { /* 讀唔到當冇 */ }
+        }
+        return false;
+    }
+
     // 舊版中央候選名：歌手 - stem、stem（hash 版靠標記索引）。
     private static IEnumerable<string> LegacyCentralCandidateNames(Track track)
     {

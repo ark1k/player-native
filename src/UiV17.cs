@@ -1439,7 +1439,13 @@ public partial class MainWindow
             ResetFsElement(FsCoverBorderElement(name));
             ResetFsElement(FsMetaElement(name));
             ResetFsElement(FsSideElement(name));
+            Panel.SetZIndex(el, 0);
+            if (FsMetaElement(name).Parent is UIElement metaParent)
+                Panel.SetZIndex(metaParent, 0);
+            if (FsSideElement(name) is UIElement side)
+                Panel.SetZIndex(side, 0);
         }
+        Panel.SetZIndex(FsTransitionCover, 0);
     }
 
     private Rect FsCoverRect(string pane)
@@ -1531,6 +1537,18 @@ public partial class MainWindow
             if (name == prevPane || name == pane)
                 cover.Opacity = 0;
         }
+        // meta 跟封面移入右邊內容區嗰陣要喺歌詞/序列文字
+        // 上面，唔係俾 ListBox 蓋住望落 cut 邊：入場 pane
+        // 最高、出場次之，pane 入面 meta 父層蓋過 ListBox，
+        // 共用封面再喺全部上面。Finish 全部還原 0。
+        Panel.SetZIndex(outgoingPane, 1);
+        Panel.SetZIndex(incomingPane, 2);
+        Panel.SetZIndex(FsTransitionCover, 3);
+        foreach (var meta in new[] { outgoingMeta, incomingMeta })
+            if (meta.Parent is UIElement metaParent
+                && metaParent != outgoingPane
+                && metaParent != incomingPane)
+                Panel.SetZIndex(metaParent, 1);
         outgoingPane.IsHitTestVisible = false;
         // 入場內容未淡到一半之前唔接點擊，免撳中睇唔到嘅
         // 歌詞工具/接下來播放「＋」；分頁掣唔喺呢度，照撳得。
@@ -1539,11 +1557,13 @@ public partial class MainWindow
         ApplyFsState(outgoingSide, outgoingSideFrom);
         ApplyFsState(incomingSide, incomingSideFrom);
 
+        // 窄窗/大縮放嗰陣封面頁 meta 唔好闊過 host，
+        // 停定嗰下先唔會跳去左邊俾窗邊切。
+        FsCoverMeta.MaxWidth = Math.Min(760,
+            Math.Max(0, FsPaneHost.ActualWidth));
         FsPaneHost.UpdateLayout();
         Rect toRect = FsCoverRect(pane);
         Rect outgoingCoverDest = FsCoverRect(prevPane);
-        Rect outgoingMetaDest = FsMetaRect(prevPane);
-        Rect incomingMetaDest = FsMetaRect(pane);
         if (!wasTransitioning) fromRect = FsCoverRect(prevPane);
         if (fromRect.IsEmpty || toRect.IsEmpty
             || fromRect.Width <= 0 || fromRect.Height <= 0
@@ -1682,9 +1702,17 @@ public partial class MainWindow
                 (t - (incomingWasVisible ? 0 : 0.25)) / 0.75);
             ApplyFsState(incomingSide, LerpFsState(
                 incomingSideFrom, incomingTo, sideEase));
-            void PlaceMetaUnderCover(FrameworkElement meta,
-                Rect metaDest, Rect coverDest, double opacity)
+            void PlaceMetaUnderCover(string metaPane,
+                FrameworkElement meta, Rect coverDest, double opacity)
             {
+                // 逐幀重度 meta 版面位（扣返當刻 transform），
+                // 唔用開頭凍結 snapshot：轉歌/resize/縮放令
+                // 版面變咗嗰陣，凍結 dest 會令 meta 真移出界。
+                Rect live = FsMetaRect(metaPane);
+                var tt = EnsureFsTranslate(meta);
+                Rect metaDest = live.IsEmpty ? Rect.Empty
+                    : new Rect(live.X - tt.X, live.Y - tt.Y,
+                        live.Width, live.Height);
                 if (metaDest.IsEmpty || coverDest.IsEmpty)
                 {
                     ApplyFsState(meta,
@@ -1701,11 +1729,13 @@ public partial class MainWindow
                 ApplyFsState(meta, new FsElementState(opacity,
                     visualX - metaDest.X, visualY - metaDest.Y));
             }
-            PlaceMetaUnderCover(outgoingMeta, outgoingMetaDest,
-                outgoingCoverDest,
+            Rect liveOutgoingCover = FsCoverRect(prevPane);
+            PlaceMetaUnderCover(prevPane, outgoingMeta,
+                liveOutgoingCover.IsEmpty
+                    ? outgoingCoverDest : liveOutgoingCover,
                 outgoingMetaFrom.Opacity * (1 - outgoingEase));
-            PlaceMetaUnderCover(incomingMeta, incomingMetaDest,
-                toRect,
+            PlaceMetaUnderCover(pane, incomingMeta,
+                liveTo,
                 incomingMetaOpacityFrom
                     + (1 - incomingMetaOpacityFrom) * metaEase);
             if (t >= 0.6)

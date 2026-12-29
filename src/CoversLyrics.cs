@@ -1249,6 +1249,10 @@ public partial class MainWindow
     // 編輯/匯出前要核對路徑，唔係會攞上一首詞覆寫目前首。
     private string? _currentLyricsRawPath;
     private int _lyricsLoadGen; // 清除歌詞後令未返嘅載入失效
+    // 今次開程式已經自動試升級過嘅純文字線上快取（路徑）：
+    // 每首每 session 試一次，搵唔到同步唔好每次播都再搜。
+    private readonly HashSet<string> _plainCacheUpgradeTried =
+        new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.CancellationTokenSource? _lyricsLoadCts;
 
     // 取消進行中線上搜尋（切歌/清除/新載入）：舊搜尋唔好繼續
@@ -1318,21 +1322,47 @@ public partial class MainWindow
         string? text = localText;
         bool localPlainOnly = !string.IsNullOrWhiteSpace(text)
             && !HasSyncedTimestamps(text);
-        bool hasEdited = forceOnlineSearch
-            && LyricsExtra.TryReadEditedLyrics(track) != null;
+        bool hasEdited = LyricsExtra.TryReadEditedLyrics(track) != null;
+        // 純文字線上快取自動升級：之前搜尋邏輯搵唔到同步版
+        // 寫低嘅純文字快取，唔好令首歌永久出純文字——再播
+        // 嗰陣自動上網試一次（每 session 一次），搵到同步先
+        // 換、搵唔到保留純文字。編輯版唔掂。
+        bool upgradePlainCache = localPlainOnly && !hasEdited
+            && !forceOnlineSearch
+            && _plainCacheUpgradeTried.Add(track.Path)
+            && await System.Threading.Tasks.Task.Run(
+                () => LyricsExtra.HasPlainOnlineCache(track));
+        if (DisplayTrack != track || loadGen != _lyricsLoadGen) return;
         // 親手重新搜尋：本地已有同步詞（可能係錯詞）都照上網，
         // 唔好 no-op；編輯版優先保留，唔搜尋唔覆蓋。
         if ((string.IsNullOrWhiteSpace(text)
+                || upgradePlainCache
                 || (forceOnlineSearch && !hasEdited))
             && AppSettings.Get("onlineLyrics") != "0")
         {
             // 本地冇先上網：來源次序同嚴格配對跟舊版（OnlineLyrics），
             // 搜尋期間顯示狀態，搵到快取去中央歌詞資料夾，下次本地讀。
-            _lyricLines = new List<LyricLine>
-                { new() { Text = "線上搜尋歌詞中…" } };
-            _lyricLinesTrackPath = null;
-            LyricsList.ItemsSource = _lyricLines;
-            FsLyricsList.ItemsSource = _lyricLines;
+            // 自動升級嗰陣本地已有純文字，唔好遮住佢顯示搜尋中。
+            if (upgradePlainCache)
+            {
+                // 先顯示本地純文字，背景升級搵到同步先換。
+                var plainParsed = await System.Threading.Tasks.Task.Run(
+                    () => ParseLyrics(text));
+                if (DisplayTrack != track
+                    || loadGen != _lyricsLoadGen) return;
+                _lyricLines = plainParsed;
+                _lyricLinesTrackPath = track.Path;
+                LyricsList.ItemsSource = _lyricLines;
+                FsLyricsList.ItemsSource = _lyricLines;
+            }
+            else
+            {
+                _lyricLines = new List<LyricLine>
+                    { new() { Text = "線上搜尋歌詞中…" } };
+                _lyricLinesTrackPath = null;
+                LyricsList.ItemsSource = _lyricLines;
+                FsLyricsList.ItemsSource = _lyricLines;
+            }
             try
             {
                 var (online, source, _, cacheable) =

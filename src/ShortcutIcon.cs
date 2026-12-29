@@ -815,6 +815,27 @@ public static class ShortcutIcon
                     || IsUnderDir(targetPath, installRoot);
                 ours |= nameMatch && targetPath.Length == 0;
                 if (!ours) return (false, false, "");
+                // 開出面嗰個：安裝根目錄有 Velopack stub 嗰陣，
+                // 舊捷徑仲指住 current 入面主 exe 就改指 stub
+                // （入口路徑更新前後不變，唔使入 current 搵）。
+                // stub 唔存在（靜默更新未補建）就唔郁，照舊開
+                // current；行一次 Setup 先會有 stub。
+                bool retargeted = false;
+                string stub = installRoot.Length > 0
+                    ? Path.Combine(installRoot,
+                        "MusicPlayerNative.exe") : "";
+                if (stub.Length > 0 && File.Exists(stub)
+                    && IsUnderDir(targetPath, exeDir)
+                    && !string.Equals(targetPath, stub,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    if (link.SetPath(stub) == 0)
+                    {
+                        link.SetWorkingDirectory(installRoot);
+                        targetPath = stub;
+                        retargeted = true;
+                    }
+                }
                 // 清除自訂圖標：指返目標 exe（而家 exe 有靚 default
                 // icon），只還原之前俾我哋改過嘅，用戶手改唔洗走。
                 string location = iconFile ?? targetPath;
@@ -823,7 +844,7 @@ public static class ShortcutIcon
                 var current = new StringBuilder(1024);
                 link.GetIconLocation(current, current.Capacity,
                     out int index);
-                if (iconFile == null
+                if (!retargeted && iconFile == null
                     && !current.ToString().Contains(
                         @"\Music Player Native\icons\custom-icon-",
                         StringComparison.OrdinalIgnoreCase))
@@ -834,7 +855,8 @@ public static class ShortcutIcon
                     if (forceReextract) ForceExplorerReextract(lnkPath);
                     return (true, true, $"already default target={targetPath}");
                 }
-                if (index == 0 && string.Equals(current.ToString(),
+                if (!retargeted && index == 0
+                    && string.Equals(current.ToString(),
                         location, StringComparison.OrdinalIgnoreCase)
                     && File.Exists(location))
                 {

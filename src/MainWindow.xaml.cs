@@ -2118,7 +2118,14 @@ public partial class MainWindow : Window
             EnsureEndlessShuffleQueue();
             return;
         }
-        BuildShuffleQueue(track);
+        // 唔喺凍結序列入面：插入目前位置，唔好成份重新洗牌
+        // 打散用戶認可咗嘅次序；之後照沿原序列行。
+        int insertAt = _shufflePos >= 0
+            ? Math.Min(_shufflePos + 1, _shuffleQueue.Count) : 0;
+        _shuffleQueue.Insert(insertAt, track);
+        if (!_shuffleBase.Contains(track)) _shuffleBase.Add(track);
+        _shufflePos = insertAt;
+        SetShuffleSingleRound();
     }
 
     // 新增至佇列：循環+隨機先插入已洗好 playlist 目前
@@ -2229,6 +2236,18 @@ public partial class MainWindow : Window
     private void RepeatButton_Click(object sender, RoutedEventArgs e)
     {
         int wasRepeatMode = _repeatMode;
+        // 開循環之前先影低畫面顯示緊嗰份即時隨機序列：用戶
+        // 望到啱先撳循環，循環要跟嗰份，唔係跟開隨機嗰陣
+        // 另外洗好、從來冇顯示過嘅 playlist。改模式之後
+        // EnsureInstantUpcoming 就唔再補齊，所以要喺度 snapshot。
+        Track? freezeOwner = null;
+        List<Track>? freezeSeen = null;
+        if (_shuffle && wasRepeatMode == 0)
+        {
+            freezeOwner = DisplayTrack ?? _current;
+            freezeSeen = EnsureInstantUpcoming(
+                forTrack: freezeOwner).ToList();
+        }
         _repeatMode = (_repeatMode + 1) % 3;
         AppSettings.SetDouble("repeatMode", _repeatMode);
         InvalidateGaplessPreload(); // 循環規則變咗，下一首可能唔同
@@ -2240,19 +2259,53 @@ public partial class MainWindow : Window
             ClearInstantUpcoming();
         if (_shuffle)
         {
-            if (_shuffleQueue.Count == 0
-                || (_current != null
-                    && !_shuffleQueue.Contains(_current)))
+            bool frozeSeen = false;
+            if (wasRepeatMode == 0 && _repeatMode > 0
+                && freezeSeen is { Count: > 0 })
+            {
+                // 將顯示緊嘅序列凍結成循環 playlist：即時清單
+                // 有放回抽取會有重複/漏歌，去重保留首次出現
+                // 次序（用戶望到嘅相對次序唔變），漏咗嘅按舊
+                // playlist 次序補喺尾，全部循環先播得齊。
+                var pool = InstantPool(out _);
+                var seq = new List<Track>();
+                var inSeq = new HashSet<Track>();
+                if (freezeOwner != null && !freezeOwner.IsMissing)
+                {
+                    seq.Add(freezeOwner);
+                    inSeq.Add(freezeOwner);
+                }
+                foreach (var t in freezeSeen)
+                    if (!t.IsMissing && inSeq.Add(t)) seq.Add(t);
+                foreach (var t in _shuffleQueue)
+                    if (!t.IsMissing && pool.Contains(t)
+                        && inSeq.Add(t)) seq.Add(t);
+                foreach (var t in pool)
+                    if (inSeq.Add(t)) seq.Add(t);
+                if (seq.Count > 0)
+                {
+                    _shuffleQueue = seq;
+                    _shufflePos = freezeOwner != null ? 0 : -1;
+                    _manualShuffleTracks.Clear();
+                    SetShuffleSingleRound();
+                    frozeSeen = true;
+                }
+            }
+            if (!frozeSeen
+                && (_shuffleQueue.Count == 0
+                    || (_current != null
+                        && !_shuffleQueue.Contains(_current))))
             {
                 if (_queue.Count == 0) _queue = new List<Track>(_all);
                 BuildShuffleQueue(_current);
             }
             if (wasRepeatMode == 0 && _repeatMode > 0)
             {
-                // 中途開循環：捨棄舊預接輪次，沿已洗好
-                // playlist 本輪次序行，唔重新洗牌。即時模式
-                // 排入嘅手動佇列插入目前位置之後跟住播。
-                TruncateShuffleToCurrentRound();
+                // 中途開循環：沿凍結咗嘅顯示序列行；冇序列可
+                // 凍結先沿已洗好 playlist 本輪次序，唔重新
+                // 洗牌。即時模式排入嘅手動佇列插入目前位置
+                // 之後跟住播（面板本身都係手動行先）。
+                if (!frozeSeen) TruncateShuffleToCurrentRound();
                 if (_manualQueue.Count > 0)
                 {
                     var manual = new List<Track>(_manualQueue);
@@ -3486,10 +3539,11 @@ public partial class MainWindow : Window
         _navOrder = order;
         PageTitleText.Text = title;
         ApplyFilter();
-        // 切清單後播放次序跟新清單；開住隨機就即刻按新清單洗牌，
-        // 下一首仍然隨機，唔好跟返舊清單順序。
+        // 切清單後播放次序跟新清單；成員真係唔同先按新清單
+        // 洗牌。全部歌曲↔專輯分組/歌手呢啲同一批歌嘅切換
+        // 唔好打散已凍結嘅循環序列。
         _queue = NavTracks();
-        if (_shuffle)
+        if (_shuffle && !SameTrackSet(_queue, _shuffleBase))
             BuildShuffleQueue(_current != null && _queue.Contains(_current)
                 ? _current : null);
         InvalidateGaplessPreload();
