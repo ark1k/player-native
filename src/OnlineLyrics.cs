@@ -13,7 +13,8 @@ namespace MusicPlayerNative;
 // 來源次序（完整歌名搵到即停，唔多發請求，唔俾原版搶走已啱嘅詞）：
 //   LRCLIB：1 完整歌名+歌手（有 emoji 照帶）→ 1.1 清潔核心名淨查
 //           （延後模式，見下；冇 emoji 核心名嗰次查詢就係呢步）
-//           → 1.5 冇 emoji 歌名+歌手 → 2 拆歌手逐段（完整查詢失敗後）
+//           → 1.5 冇 emoji 歌名+歌手 → 1.6 羅馬拼音歌手+清潔歌名
+//           （舊版決定性一步，提早行，見下）→ 2 拆歌手逐段
 //           → 3 淨歌名
 //           → 4 剝括號歌名 → 5 清潔後綴歌名（空格/黐住 cover 名、Ver、feat.，
 //             只喺清楚可分先剝）→ 5.5 清潔歌名+feat. 歌手（同步版可能
@@ -84,20 +85,25 @@ public static class OnlineLyrics
     /// 唔係入錯一次就永久毒快取。RateLimited：LRCLIB 429 重試後
     /// 仍失敗、搜尋未行完，呼叫方唔好當「試過搵唔到」記低。</summary>
     public static async Task<(string? Text, string Source, string Diagnostics, bool Cacheable, bool RateLimited)> SearchWithDiagnosticsAsync(
-        Track track, CancellationToken cancellationToken = default)
+        Track track, CancellationToken cancellationToken = default,
+        bool updateDiagnostics = true)
     {
         var ctx = new SearchContext(track);
-        int diagGen = System.Threading.Interlocked.Increment(
-            ref _diagnosticsGen);
+        // 預載下一首唔寫診斷：之前預載搜尋遲開始就覆寫目前歌
+        // 診斷，用戶截設定頁睇到嘅係下一首嘅搜尋，查唔到目前
+        // 首點解出純文字。診斷淨留目前歌/親手重新搜尋嗰次。
+        int diagGen = updateDiagnostics
+            ? System.Threading.Interlocked.Increment(
+                ref _diagnosticsGen)
+            : -1;
         try
         {
             await RunChainAsync(ctx, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            // 並發搜尋（目前歌+預載下一首）唔好俾遲返嘅舊搜尋
-            // 覆寫新搜尋診斷：淨係最近開始嗰次先寫 LastDiagnostics。
-            if (diagGen == System.Threading.Volatile.Read(
+            if (updateDiagnostics
+                && diagGen == System.Threading.Volatile.Read(
                     ref _diagnosticsGen))
                 LastDiagnostics = ctx.DiagnosticsText();
         }
@@ -139,7 +145,7 @@ public static class OnlineLyrics
         if (artist.Length > 0 && cleaned.Length > 0
             && !cleaned.Equals(title, StringComparison.OrdinalIgnoreCase))
         {
-            if (await LrclibStepAsync(ctx, "LRCLIB 清潔歌名淨查(提早)", cleaned, "", durationGate: true, ct, deferOnly: true).ConfigureAwait(false)) return;
+            if (await LrclibStepAsync(ctx, "LRCLIB 清潔歌名淨查(提早)", cleaned, "", durationGate: true, ct, deferOnly: true, decisive: true).ConfigureAwait(false)) return;
         }
 
         // 1.5) 冇 emoji 歌名再查一次：同一首歌可以一邊登記帶
@@ -150,6 +156,25 @@ public static class OnlineLyrics
             && !noEmojiTitle.Equals(title, StringComparison.OrdinalIgnoreCase))
         {
             if (await LrclibStepAsync(ctx, "LRCLIB 冇emoji歌名+歌手", noEmojiTitle, artist, durationGate: artist.Length == 0, ct).ConfigureAwait(false)) return;
+        }
+
+        // 1.6) 羅馬拼音歌手 + 清潔歌名（舊版決定性一步，提早行）：
+        //    有 emoji 嗰首舊版就係靠呢步搵到動態——歌手假名段
+        //    轉拼音（吉本おじさん → ojisan）配清潔核心名查，來源
+        //    淨返以拼音歌手登記嘅同步版，冇純文字正確版同佢爭，
+        //    唔使靠後備池證據門檻贏純文字。之前呢步排到成條鏈
+        //    第八個查詢，前面一俾限流（429 終止餘下 LRCLIB 步）
+        //    或者中途取消，永遠行唔到呢步，掉返轉冇 emoji 嗰首
+        //    第三步淨歌名就召回同步版、早早收尾，所以一邊得
+        //    一邊唔得。而家提早到鏈頭，延後模式入池：
+        //    證據夠強即收尾，唔搶後面歌手啱嘅版本；限流嗰陣
+        //    呢步係決定性後備，照試一次（見 LrclibStepAsync
+        //    decisive），唔俾前面嘅 429 殺走。冇假名歌手跳過，
+        //    後面第 8 步拼音歌名試法照舊。
+        string romajiArtistEarly = RomajiArtistName(artist);
+        if (romajiArtistEarly.Length > 0 && cleaned.Length > 0)
+        {
+            if (await LrclibStepAsync(ctx, "LRCLIB 拼音歌手(提早)", cleaned, romajiArtistEarly, durationGate: true, ct, deferOnly: true, decisive: true).ConfigureAwait(false)) return;
         }
 
         // 2) 歌手標籤合併兩種寫法（原文名 / 拼音名等）：完整查詢失敗先逐段查，
@@ -258,7 +283,7 @@ public static class OnlineLyrics
                 tries.Add(rTitle);
             foreach (string t in tries)
             {
-                if (await LrclibStepAsync(ctx, "LRCLIB 拼音歌手", t, romajiArtist, durationGate: true, ct).ConfigureAwait(false)) return;
+                if (await LrclibStepAsync(ctx, "LRCLIB 拼音歌手", t, romajiArtist, durationGate: true, ct, decisive: true).ConfigureAwait(false)) return;
             }
         }
 
@@ -275,28 +300,37 @@ public static class OnlineLyrics
     private static async Task<bool> LrclibStepAsync(
         SearchContext ctx, string step, string trackName, string artistName, bool durationGate, CancellationToken ct,
         double gateSeconds = 5, bool freeQuery = false,
-        bool deferOnly = false)
+        bool deferOnly = false, bool decisive = false)
     {
-        if (ctx.LrclibRateLimited)
+        // 429 唔再終止成條鏈：之前一步限流，餘下 LRCLIB 步
+        // 全部跳過，舊版靠嚟搵到動態嘅拼音歌手步排喺後面
+        // 永遠行唔到，成首歌永久純文字。舊版冇呢個終止，
+        // 每步照試，限流過咗後面步就成功。而家非決定性步
+        // 限流後跳過（唔轟炸），決定性步（清潔名淨查、拼音
+        // 歌手）照試一次，節流隊列同 429 退避照舊把關。
+        if (ctx.LrclibRateLimited && !decisive)
         {
             if (!ctx.LrclibRateLimitLogged)
             {
                 ctx.LrclibRateLimitLogged = true;
-                ctx.Log("LRCLIB 已限流（429 重試後仍失敗），餘下 LRCLIB 步驟跳過，唔再發請求");
+                ctx.Log("LRCLIB 已限流（429 重試後仍失敗），非決定性步驟跳過，決定性後備照試");
             }
             return false;
         }
-        // 同一查詢唔重複發（提早延後查過嘅淨查、拼音步重複
-        // 試法等）：請求越少，俾 429 限流嘅機會越細。提早步
-        // 延後入池嘅候選同後面正常步同一查詢結果一樣，後備
-        // 池同每步後嘅強證據收尾已經處理到，唔使再查一次。
+        if (ctx.LrclibRateLimited && decisive)
+            ctx.Log($"{step}：之前已限流，決定性後備照試一次");
+        // 同一查詢成功過唔重複發（提早延後查過嘅淨查、拼音步
+        // 重複試法等）：請求越少，俾 429 限流嘅機會越細。
+        // 標記要成功先記：之前發請求之前就標記，提早決定性
+        // 查詢一逾時/失敗，後面同一個查詢俾去重跳過，成條
+        // 鏈冇第二次機會，永久純文字。
         string queryKey = (freeQuery ? "q|" : "f|")
             + trackName + "|" + artistName + "|"
             + (durationGate ? gateSeconds.ToString(
                 CultureInfo.InvariantCulture) : "nogate");
-        if (!ctx.TryMarkQuery(queryKey))
+        if (ctx.IsQueryDone(queryKey))
         {
-            ctx.Log($"{step}「{trackName}」：同一查詢已查過，跳過");
+            ctx.Log($"{step}「{trackName}」：同一查詢已成功查過，跳過");
             return false;
         }
         string url = freeQuery
@@ -313,6 +347,7 @@ public static class OnlineLyrics
             string json = await GetLrclibStringAsync(url, ct,
                 msg => ctx.Log($"{step}：{msg}")).ConfigureAwait(false);
             results = ParseLrclibResults(json);
+            ctx.MarkQueryDone(queryKey);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
@@ -791,8 +826,10 @@ public static class OnlineLyrics
         private (string Text, string Source, double? Dd, double Quality, bool CanBeatPlain, bool Cacheable, double TitleRatio, double? Coverage)? _deferredSynced;
         private readonly HashSet<string> _triedQueries = new();
 
-        // 同一查詢只發一次（見 LrclibStepAsync）。
-        public bool TryMarkQuery(string key) => _triedQueries.Add(key);
+        // 同一查詢成功過只發一次；失敗唔標記，後面同查詢
+        // 仲有機會再試（見 LrclibStepAsync）。
+        public bool IsQueryDone(string key) => _triedQueries.Contains(key);
+        public void MarkQueryDone(string key) => _triedQueries.Add(key);
 
         // 延後同步已經夠證據贏純文字後備（核心名全等、時長差
         // ≤5 秒、覆蓋 ≥85%）：唔使再行餘下查詢先顯示，免中途

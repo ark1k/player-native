@@ -1264,6 +1264,12 @@ public partial class MainWindow
     // 請求俾 LRCLIB 限流，決定性查詢一俾 429 就出純文字。
     private int _lyricsOnlineSearchCount;
     private System.Threading.CancellationTokenSource? _lyricsLoadCts;
+    // 親手重新搜尋進行中嘅歌路徑：之後任何一次非強制載入
+    // （XP 切 pane、開迷你窗、掂設定開關、切歌返嚟）唔好
+    // 取消佢——之前入口無條件取消，搜尋俾打斷、純文字顯示
+    // 返出嚟、狀態列永久停喺「重新搜尋歌詞中…」，明明鏈
+    // 本身搵到同步都出純文字。
+    private string? _forceLyricsSearchPath;
 
     // 取消進行中線上搜尋（切歌/清除/新載入）：舊搜尋唔好繼續
     // 發請求同寫快取，跳歌快嗰陣唔好疊成堆搜尋。
@@ -1287,6 +1293,34 @@ public partial class MainWindow
     // 搵唔到/得純文字就保留本地，唔降級。編輯版優先，唔覆蓋。
     private async System.Threading.Tasks.Task LoadLyricsAsync(
         Track track, bool forceOnlineSearch = false)
+    {
+        // 同一首歌親手重新搜尋進行中：非強制載入直接讓路，
+        // 唔取消搜尋、唔顯示返本地純文字遮住結果。
+        if (!forceOnlineSearch
+            && _forceLyricsSearchPath != null
+            && string.Equals(_forceLyricsSearchPath, track.Path,
+                StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!forceOnlineSearch)
+        {
+            await LoadLyricsCoreAsync(track, false);
+            return;
+        }
+        _forceLyricsSearchPath = track.Path;
+        try
+        {
+            await LoadLyricsCoreAsync(track, true);
+        }
+        finally
+        {
+            if (string.Equals(_forceLyricsSearchPath, track.Path,
+                    StringComparison.OrdinalIgnoreCase))
+                _forceLyricsSearchPath = null;
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadLyricsCoreAsync(
+        Track track, bool forceOnlineSearch)
     {
         // 新載入取消舊搜尋（包括面板收起淨記 pending 嗰種切歌）
         _lyricsLoadCts?.Cancel();
@@ -1432,12 +1466,19 @@ public partial class MainWindow
                 if (DisplayTrack != track || loadGen != _lyricsLoadGen
                     || loadCts.IsCancellationRequested)
                 {
-                    // 已切歌唔顯示，但搵到嘅同步版照寫快取，
-                    // 唔好成份結果丟棄，下次播又由零搜過。
-                    if (searchFoundSynced && cacheable
-                        && AppSettings.Get("lyricsCache") != "0")
-                        _ = System.Threading.Tasks.Task.Run(
-                            () => CacheOnlineLyrics(track, online!));
+                    // 已切歌唔顯示，但搵到嘅同步版照入預載槽同
+                    // 寫快取，唔好成份結果丟棄，下次播又由零搜
+                    // 過。弱證據（cacheable=false）唔寫中央快取，
+                    // 但預載槽照入，切返嚟即刻顯示同步版。
+                    if (searchFoundSynced)
+                    {
+                        LyricsExtra.SetPreloadedLyrics(
+                            track, online!, source);
+                        if (cacheable
+                            && AppSettings.Get("lyricsCache") != "0")
+                            _ = System.Threading.Tasks.Task.Run(
+                                () => CacheOnlineLyrics(track, online!));
+                    }
                     return;
                 }
                 // 本地已有純文字嗰陣，線上搵到同步先換；本地已有
@@ -1471,7 +1512,15 @@ public partial class MainWindow
                     // 親手重新搜尋仍然照搜。限流未行完唔記。
                     _plainCacheUpgradeTried.Add(track.Path);
             }
-            catch (OperationCanceledException) { return; }
+            catch (OperationCanceledException)
+            {
+                // 親手重新搜尋俾取消又冇新載入接手嗰陣，狀態列
+                // 唔好永久停喺「重新搜尋歌詞中…」。
+                if (forceOnlineSearch && DisplayTrack == track
+                    && loadGen == _lyricsLoadGen)
+                    StatusText.Text = "重新搜尋已取消，保留目前歌詞";
+                return;
+            }
             catch { /* 線上失敗照顯示找不到 */ }
             finally
             {

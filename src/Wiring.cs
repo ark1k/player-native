@@ -345,8 +345,11 @@ public partial class MainWindow
     // 編輯版保留：有編輯版嗰陣讀取次序第一位仍然係佢，狀態列講明。
     private void ResearchCurrentLyrics()
     {
-        if (_current == null) { StatusText.Text = "未播放歌曲"; return; }
-        var track = _current;
+        // 目標用畫面顯示緊嗰首：切歌預備期間 _current 仲係舊歌，
+        // 用舊歌做目標會俾 LoadLyricsAsync 嘅 DisplayTrack guard
+        // 截走，搜尋根本冇開始、狀態列停喺「重新搜尋歌詞中…」。
+        var track = DisplayTrack ?? _current;
+        if (track == null) { StatusText.Text = "未播放歌曲"; return; }
         // 線上歌詞熄咗：唔好刪快取/解除清除記號之後又搜唔到，
         // 白白唔見咗原本嗰份詞。
         if (AppSettings.Get("onlineLyrics") == "0")
