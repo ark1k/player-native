@@ -48,6 +48,10 @@ public partial class MainWindow
     // 會覆寫真檔。記低，Save 之前重試合併，成功先准寫。
     private bool _nativeLibraryLoadFailed;
     private bool _nativePlaylistsLoadFailed;
+    // overlay 損壞（已備份 .bak、合併當冇）：合併畫面唔完整，
+    // 呢次唔定格，免將殘缺狀態定格分家。
+    private bool _nativeLibraryCorrupt;
+    private bool _nativePlaylistsCorrupt;
 
     // 快照次序用 baseline（自訂次序本體），唔用 _all：排序
     // 方式開住嗰陣 _all 係排序後次序，存入快照重開就洗走
@@ -115,6 +119,7 @@ public partial class MainWindow
 
     private bool SaveNativeLibrary()
     {
+        if (_libraryMigrated) return SaveFrozenLibrary();
         if (_nativeLibraryLoadFailed)
         {
             MergeNativeLibrary(); // 重試讀+合併，成功先准寫
@@ -138,6 +143,7 @@ public partial class MainWindow
 
     private bool SaveNativePlaylists()
     {
+        if (_libraryMigrated) return SaveFrozenLibrary();
         if (_nativePlaylistsLoadFailed)
         {
             MergeNativeLibrary();
@@ -168,7 +174,9 @@ public partial class MainWindow
         if (isLibrary ? _nativeLibraryLoadFailed
                       : _nativePlaylistsLoadFailed)
         {
-            MergeNativeLibrary();
+            // 定格後 loadFailed 即定格檔讀唔到，唔可以 merge
+            // overlay 入嚟，更加唔可以覆寫定格檔。
+            if (!_libraryMigrated) MergeNativeLibrary();
             if (isLibrary ? _nativeLibraryLoadFailed
                           : _nativePlaylistsLoadFailed)
             {
@@ -217,7 +225,13 @@ public partial class MainWindow
         }
     }
 
-    private void SaveNativeLibraryInBackground() =>
+    private void SaveNativeLibraryInBackground()
+    {
+        if (_libraryMigrated)
+        {
+            SaveFrozenLibraryInBackground();
+            return;
+        }
         QueueNativeSaveInBackground(
             () => new
             {
@@ -232,8 +246,15 @@ public partial class MainWindow
                     _pinnedCoverCleared.OrderBy(p => p).ToArray(),
             },
             NativeLibraryPath, isLibrary: true);
+    }
 
-    private void SaveNativePlaylistsInBackground() =>
+    private void SaveNativePlaylistsInBackground()
+    {
+        if (_libraryMigrated)
+        {
+            SaveFrozenLibraryInBackground();
+            return;
+        }
         QueueNativeSaveInBackground(
             () => new
             {
@@ -245,6 +266,7 @@ public partial class MainWindow
                     _deletedPlaylistIds.OrderBy(p => p).ToArray(),
             },
             NativePlaylistsPath, isLibrary: false);
+    }
 
     // 閂程式前等背景存檔寫完（同讚好 flush 一樣），唔好刷新完
     // 即閂就唔見指紋/變更。
@@ -485,6 +507,7 @@ public partial class MainWindow
             // 原生檔壞就用 DB 底，唔好成個音樂庫開唔到；殘檔備份
             // .bak，之後 Save 覆寫原檔都仲救得返。
             _nativeLibraryLoadFailed = false;
+            _nativeLibraryCorrupt = true;
             BackupCorruptJson(NativeLibraryPath);
         }
         try
@@ -542,6 +565,7 @@ public partial class MainWindow
         {
             // 同上：壞檔唔阻開程式，殘檔備份 .bak 先俾 Save 覆寫
             _nativePlaylistsLoadFailed = false;
+            _nativePlaylistsCorrupt = true;
             BackupCorruptJson(NativePlaylistsPath);
         }
         _byPath = null;

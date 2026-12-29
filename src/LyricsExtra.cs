@@ -33,10 +33,11 @@ public static class LyricsExtra
 {
     // ---------- 路徑 ----------
 
-    /// <summary>中央歌詞資料夾（同 CoversLyrics.ReadLyricsText 一致）。</summary>
-    public static string CentralLyricsDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "Music Player", "lyrics");
+    /// <summary>中央歌詞資料夾：定格前共用舊版嗰份，定格成功後
+    /// 改讀寫原生自己嗰份（定格時已 fill-missing 複製過去）。</summary>
+    public static string CentralLyricsDir => LibraryMigration.IsMigrated
+        ? LibraryMigration.NativeLyricsDir
+        : LibraryMigration.LegacyLyricsDir;
 
     /// <summary>原生版自己嘅資料夾（偏移檔放呢度，唔掂舊版 DB）。</summary>
     public static string NativeDataDir => Path.Combine(
@@ -256,6 +257,7 @@ public static class LyricsExtra
     private static readonly object _centralIndexLock = new();
     private static Dictionary<string, string>? _centralMarkerIndex;
     private static DateTime _centralIndexDirTime;
+    private static string _centralIndexDir = "";
 
     private static string? CentralFileByMarker(string trackPath)
     {
@@ -265,8 +267,10 @@ public static class LyricsExtra
             DateTime dirTime = Directory.GetLastWriteTimeUtc(CentralLyricsDir);
             lock (_centralIndexLock)
             {
+                // 定格切換資料夾嗰陣索引要跟住換，唔好用舊夾索引。
                 if (_centralMarkerIndex == null
-                    || dirTime != _centralIndexDirTime)
+                    || dirTime != _centralIndexDirTime
+                    || _centralIndexDir != CentralLyricsDir)
                 {
                     var index = new Dictionary<string, string>(
                         StringComparer.OrdinalIgnoreCase);
@@ -279,6 +283,7 @@ public static class LyricsExtra
                     }
                     _centralMarkerIndex = index;
                     _centralIndexDirTime = dirTime;
+                    _centralIndexDir = CentralLyricsDir;
                 }
                 return _centralMarkerIndex.TryGetValue(trackPath, out var hit)
                     ? hit : null;
@@ -783,10 +788,35 @@ public static class LyricsExtra
         {
             if (LoadOffsetsLocked().TryGetValue(track.Path, out double saved))
                 return saved;
+            // 定格後分家：唔再讀舊 DB，生效偏移定格時已補入 TSV，
+            // TSV 冇記錄即係 0（Track.LyricsOffset 係舊約定原值，
+            // 定格後唔再用，免正負號反轉）。
+            if (LibraryMigration.IsMigrated) return 0;
             if (TryGetLegacyOffsetLocked(track.Path, out double legacy))
                 return NormalizeLyricsOffset(-legacy);
         }
         return NormalizeLyricsOffset(-(track.LyricsOffset ?? 0));
+    }
+
+    /// <summary>定格時將每首目前生效偏移（原生約定）fill-missing
+    /// 補入 TSV：已有記錄跟原生，冇先補；0 唔使寫（冇記錄即 0）。
+    /// 寫唔到回 false，定格唔切換。</summary>
+    public static bool FillMissingOffsets(
+        IEnumerable<(string Path, double Offset)> effective)
+    {
+        lock (_offsetLock)
+        {
+            var offsets = LoadOffsetsLocked();
+            bool changed = false;
+            foreach (var (path, offset) in effective)
+            {
+                double value = NormalizeLyricsOffset(offset);
+                if (value == 0 || offsets.ContainsKey(path)) continue;
+                offsets[path] = value;
+                changed = true;
+            }
+            return !changed || PersistOffsetsLocked();
+        }
     }
 
     // 舊 DB 有呢首歌先回 true（值可以係 0 = 舊版冇偏移／已重設）。
@@ -953,7 +983,7 @@ public static class LyricsExtra
         return dict;
     }
 
-    private static void PersistOffsetsLocked()
+    private static bool PersistOffsetsLocked()
     {
         try
         {
@@ -963,8 +993,9 @@ public static class LyricsExtra
                 kv.Key + "\t" + kv.Value.ToString(
                     CultureInfo.InvariantCulture)));
             File.Move(tmp, OffsetFilePath, overwrite: true);
+            return true;
         }
-        catch { /* 存唔到唔阻播放，下次再試 */ }
+        catch { return false; /* 存唔到唔阻播放，下次再試 */ }
     }
 
     // ---------- 簡體轉繁體（顯示用） ----------

@@ -1141,6 +1141,12 @@ public partial class MainWindow
 
     private void SaveCustomOrder()
     {
+        // 定格後次序存入定格檔（baseline 次序），order.txt 唔再寫。
+        if (_libraryMigrated)
+        {
+            SaveFrozenLibraryInBackground();
+            return;
+        }
         try
         {
             string path = System.IO.Path.Combine(

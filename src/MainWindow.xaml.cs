@@ -558,63 +558,112 @@ public partial class MainWindow : Window
     {
         // DB 讀取+千幾次 File.Exists 喺背景做，開程式唔凍結介面
         StatusText.Text = "載入音樂庫中…";
-        string dbPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "Music Player", "library.db");
-        (List<Track> Tracks, List<(string Id, string Name, List<string> Paths)> Playlists) data
-            = (new List<Track>(),
-               new List<(string Id, string Name, List<string> Paths)>());
         string? loadNote = null;
-        if (!File.Exists(dbPath))
+        string? migrationNote = null;
+        _libraryMigrated = LibraryMigration.IsMigrated;
+        if (_libraryMigrated)
         {
-            // 冇舊 DB 都要載原生自己嘅音樂庫/清單（舊版直接 return，
-            // 原生加嘅歌同清單成批唔見）。
-            loadNote = "未找到舊版音樂庫，只載入原生音樂庫";
+            // 已定格分家：只讀定格檔，完全唔讀舊 DB/overlay。
+            var likedPaths = await LoadFrozenLibraryAsync();
+            if (likedPaths == null)
+            {
+                loadNote = "音樂庫定格檔讀取失敗，已暫停存檔，"
+                    + "請檢查資料夾後重新開啟";
+                InitLikedFromFrozen(new List<string>());
+            }
+            else
+            {
+                // 讚好先初始化：CUE 變換入面會存檔，定格檔捕捉
+                // 嗰陣 _likedOrder 要已經係定格嗰份，唔好寫空。
+                InitLikedFromFrozen(likedPaths);
+                bool cueChanged = ApplyCueLibraryTransforms();
+                _byPath = null;
+                CaptureSortBaseline();
+                ApplySavedSortMode();
+                // 變換可能換咗 Track 物件，讚好旗標跟返新物件。
+                InitLikedFromFrozen(_likedOrder);
+                if (cueChanged) SaveFrozenLibrary();
+            }
         }
         else
         {
-            try
+            string dbPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Music Player", "library.db");
+            (List<Track> Tracks, List<(string Id, string Name, List<string> Paths)> Playlists) data
+                = (new List<Track>(),
+                   new List<(string Id, string Name, List<string> Paths)>());
+            bool dbReadFailed = false;
+            if (!File.Exists(dbPath))
             {
-                data = await System.Threading.Tasks.Task.Run(() =>
-                {
-                    try { return ReadTracks(dbPath, readOnly: true); }
-                    catch
-                    {
-                        // WAL 只讀失敗：複製一份去暫存再讀，原檔完全唔掂
-                        string copyDir = Path.Combine(Path.GetTempPath(), "MusicPlayerNative");
-                        Directory.CreateDirectory(copyDir);
-                        string copyPath = Path.Combine(copyDir, "library-copy.db");
-                        File.Copy(dbPath, copyPath, overwrite: true);
-                        foreach (string suffix in new[] { "-wal", "-shm" })
-                        {
-                            string side = dbPath + suffix;
-                            if (File.Exists(side)) File.Copy(side, copyPath + suffix, overwrite: true);
-                            else if (File.Exists(copyPath + suffix)) File.Delete(copyPath + suffix);
-                        }
-                        return ReadTracks(copyPath, readOnly: false);
-                    }
-                });
+                // 冇舊 DB 都要載原生自己嘅音樂庫/清單（舊版直接 return，
+                // 原生加嘅歌同清單成批唔見）。
+                loadNote = "未找到舊版音樂庫，只載入原生音樂庫";
             }
-            catch (Exception ex)
+            else
             {
-                loadNote = $"讀取舊版音樂庫失敗（{ex.Message}），只載入原生音樂庫";
+                try
+                {
+                    data = await System.Threading.Tasks.Task.Run(() =>
+                    {
+                        try { return ReadTracks(dbPath, readOnly: true); }
+                        catch
+                        {
+                            // WAL 只讀失敗：複製一份去暫存再讀，原檔完全唔掂
+                            string copyDir = Path.Combine(Path.GetTempPath(), "MusicPlayerNative");
+                            Directory.CreateDirectory(copyDir);
+                            string copyPath = Path.Combine(copyDir, "library-copy.db");
+                            File.Copy(dbPath, copyPath, overwrite: true);
+                            foreach (string suffix in new[] { "-wal", "-shm" })
+                            {
+                                string side = dbPath + suffix;
+                                if (File.Exists(side)) File.Copy(side, copyPath + suffix, overwrite: true);
+                                else if (File.Exists(copyPath + suffix)) File.Delete(copyPath + suffix);
+                            }
+                            return ReadTracks(copyPath, readOnly: false);
+                        }
+                    });
+                }
+                catch (Exception ex)
+                {
+                    dbReadFailed = true;
+                    loadNote = $"讀取舊版音樂庫失敗（{ex.Message}），只載入原生音樂庫";
+                }
+            }
+            _all.Clear();
+            _all.AddRange(data.Tracks);
+            // 次序關鍵：先放 DB 清單、再 merge 原生 overlay。舊版 merge 完
+            // 先 _playlists.Clear()+DB，自己存嘅清單俾自己清走。
+            _playlists.Clear();
+            _playlists.AddRange(data.Playlists);
+            MergeNativeLibrary();
+            // CUE 開關套用喺現有庫：舊整檔自動拆 / 總開關熄收返整檔。
+            bool cueChanged = ApplyCueLibraryTransforms();
+            if (cueChanged) SaveNativeLibrary();
+            _byPath = null;
+            ApplySavedOrder();
+            CaptureSortBaseline();
+            ApplySavedSortMode(); // 排序方式重開套用（舊版冇人叫）
+            InitLiked();
+            // 定格合併畫面：合併唔完整（舊 DB 讀唔到/overlay 損壞
+            // 或暫時讀唔到）就唔定格，免將殘缺畫面定格分家。
+            if (dbReadFailed || _nativeLibraryLoadFailed
+                || _nativePlaylistsLoadFailed
+                || _nativeLibraryCorrupt || _nativePlaylistsCorrupt)
+            {
+                migrationNote = "音樂庫搬移未完成，仍可繼續使用，"
+                    + "下次開啟將再試";
+            }
+            else
+            {
+                StatusText.Text = "正在搬移音樂庫…";
+                await System.Windows.Threading.Dispatcher.Yield(
+                    System.Windows.Threading.DispatcherPriority.Background);
+                migrationNote = await TryFreezeMergedLibraryAsync()
+                    ? "音樂庫搬移完成"
+                    : "音樂庫搬移未完成，仍可繼續使用，下次開啟將再試";
             }
         }
-        _all.Clear();
-        _all.AddRange(data.Tracks);
-        // 次序關鍵：先放 DB 清單、再 merge 原生 overlay。舊版 merge 完
-        // 先 _playlists.Clear()+DB，自己存嘅清單俾自己清走。
-        _playlists.Clear();
-        _playlists.AddRange(data.Playlists);
-        MergeNativeLibrary();
-        // CUE 開關套用喺現有庫：舊整檔自動拆 / 總開關熄收返整檔。
-        bool cueChanged = ApplyCueLibraryTransforms();
-        if (cueChanged) SaveNativeLibrary();
-        _byPath = null;
-        ApplySavedOrder();
-        CaptureSortBaseline();
-        ApplySavedSortMode(); // 排序方式重開套用（舊版冇人叫）
-        InitLiked();
         _queue = new List<Track>(NavTracks());
         // 隨機狀態記低咗就要重建已洗好 playlist 同隨機跟邊批
         // 歌，唔好重開後跌返順序清單。載入完即重建。
@@ -624,7 +673,9 @@ public partial class MainWindow : Window
         ApplyFilter();
         UpdateNavSelection();
         _libraryLoaded = true;
-        if (loadNote != null && _all.Count == 0)
+        if (migrationNote != null)
+            StatusText.Text = migrationNote;
+        else if (loadNote != null && _all.Count == 0)
             StatusText.Text = loadNote;
         StartEmbeddedCueScan();
         // 自動掃描開關開咗先啟動掃已知資料夾（預設關，跟舊版）。
@@ -2523,6 +2574,12 @@ public partial class MainWindow : Window
     private void SaveLikedFiles()
     {
         if (!_likedInitialized) return; // 未載入就寫會用空集合蓋走舊檔
+        if (_libraryMigrated)
+        {
+            // 定格後讚好存入定格檔，liked-*.txt 唔再寫。
+            SaveFrozenLibraryInBackground();
+            return;
+        }
         string[] added = _likedAdded.ToArray();
         string[] removed = _likedRemoved.ToArray();
         string[] order = _likedOrder.ToArray();
