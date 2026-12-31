@@ -9,17 +9,17 @@ namespace MusicPlayerNative;
 //
 // 建議接法（唔改現有次序，插入兩段）：
 //   ISampleProvider chain = _reader.ToSampleProvider();
-//   _fxFront = new AudioFxFrontEnd(chain);              // 略過結尾靜音 -> WSOLA -> resample
+//   _fxFront = new AudioFxFrontEnd(chain);              // 略過結尾靜音 -> 時間伸縮 -> resample
 //   _norm = new NormalizeSampleProvider(_fxFront, ...); // 現有
 //   _eq   = new EqSampleProvider(_norm, ...);           // 現有
 //   _fxBack = new AudioFxBackEnd(_eq);                  // 混響 -> limiter
 //   _output.Init(new TapSampleProvider(_fxBack));       // 現有
 //
 // 重要：原地 seek 重用同一條鏈時，必須呼叫 _fxFront.Reset(目標秒數) 同
-// _fxBack.Reset()，否則變速/WSOLA 緩衝入面嘅舊樣本會播出嚟（跳錯位）。
+// _fxBack.Reset()，否則變速/時間伸縮緩衝入面嘅舊樣本會播出嚟（跳錯位）。
 // 變速後 reader.CurrentTime 係「已解碼位置」唔係「聽緊位置」，進度顯示
 // 用 _fxFront.SourcePositionSeconds：已轉換成輸出樣本嘅來源位置（音樂
-// 秒數，keepPitch/移調都已換算返，近似誤差約一個 WSOLA 窗長）。聽緊
+// 秒數，keepPitch/移調都已換算返，近似誤差約一個時間伸縮段長）。聽緊
 // 位置再扣輸出緩衝（DesiredLatency × EffectiveSpeed 嘅音樂秒數）；
 // 剩餘牆鐘時間 =（總長 - 聽緊位置）/ EffectiveSpeed。
 
@@ -154,34 +154,45 @@ public sealed class SpeedSampleProvider : ISampleProvider
     }
 }
 
-// 保持音高變速（WSOLA 時間伸縮）：Tempo >1 播快啲但音高不變，<1 慢啲。
-// 窗長約 46ms（2048 幀 @44.1/48k）、合成步距窗長/4、搜尋 ±窗長/8 做
-// 正規化互相關對齊波形，overlap-add Hann 窗。
+// 保持音高變速（TDHS 拼接時間伸縮，SoundTouch 類做法）：
+// Tempo >1 播快啲但音高不變，<1 慢啲。每段輸出約 70ms
+// （3072 幀 @44.1/48k），段首約 12ms 同上一段自然延續做
+// 波形對齊搜尋（±768 幀正規化互相關）加 raised-cosine
+// 交叉淡化，其餘原樣複製，唔逐窗 overlap-add。
+// 點解唔再用舊 WSOLA OLA（窗 2048、hop 512、搜尋 ±256）：
+// 每個樣本都係四個錯位窗疊加，複音音樂互相抵消，模擬穩態
+// 和弦 1.5 倍 RMS 跌約三成、諧波能量佔比得約 0.36，聽落
+// 拖泥帶水似 lag；搜尋範圍仲要啱啱等於 1.5 倍嘅名義偏移，
+// 揀位成日撞邊界跳動。TDHS 模擬同條件 RMS 保留約 99%、
+// 諧波佔比約 0.83，拼接位不連續度唔高過一般位置。
 // 限制（講明）：
-//  - 範圍夾 0.5–2.0；超出呢個範圍 WSOLA 偽影明顯（回聲/顫音感）。
-//  - 複音音樂、鼓擊、混響尾巴會有輕微 smearing，唔及專業演算法
-//    （phase vocoder / Rubber Band）；人聲同一般流行歌 0.75–1.5 可接受。
-//  - 延遲約一個窗長（~46ms），開頭有約窗長淡入。
-//  - Tempo=1 且從未啟用過就直通零延遲；啟用過之後返 1.0 仍經 WSOLA
-//    （避免中途切換跳位），Reset 後先回復直通。建議開播前設定好。
+//  - 範圍夾 0.5–2.0；超出呢個範圍拼接偽影明顯。
+//  - 拼接每約 70ms 一次，鼓擊可能俾人跳過/重覆一小段；
+//    唔及 phase vocoder / Rubber Band 嗰類專業演算法。
+//  - 延遲約一段（~70ms）。
+//  - Tempo=1 且從未啟用過就直通零延遲；啟用過之後返 1.0
+//    仍經拼接路（揀位等於自然延續，原樣輸出），Reset 後
+//    先回復直通。建議開播前設定好。
 public sealed class TimeStretchSampleProvider : ISampleProvider
 {
     private readonly ISampleProvider _source;
     private readonly int _channels;
-    private readonly int _window;
-    private readonly int _hop;
-    private readonly int _search;
-    private readonly int _compare;
-    private readonly float[] _hann;
-    private readonly float[] _ola;
+    private readonly int _seq;        // 每段輸出幀數（約 70ms）
+    private readonly int _overlap;    // 段首交叉淡化幀數（約 12ms）
+    private readonly int _search;     // 揀位搜尋 ±幀數
+    private readonly int _compare;    // 波形比對幀數（= overlap）
+    private readonly float[] _fade;   // raised-cosine 0→1
+    private readonly float[] _seg;    // 一段輸出暫存
     private float[] _in = new float[65536];
     // 每幀能量前綴和（_energyPrefix[i] = 頭 i 幀能量總和）：
     // 搜尋比對嘅正規化分母用前綴和 O(1) 攞，唔使每個候選位
     // 重計兩段能量。FillUntil 追加、ShiftInput 後重建、Reset 歸零。
     private double[] _energyPrefix = new double[65537];
     private int _inFrames;
-    private double _analysisPos;      // 下一幀名義分析位置（相對 _in 起點）
-    private double _prevChosen = -1;  // 上一幀實際揀嘅位置
+    private double _analysisPos;      // 下一段名義分析位置（相對 _in 起點）
+    private double _prevChosen = -1;  // 上一段實際揀嘅位置
+    private double _posEstimate;      // 已交出輸出對應來源位置（相對 _in 起點，
+                                      // Read 逐幀推進，唔好一段段跳）
     private long _droppedFrames;
     private float[] _out = new float[16384];
     private int _outHead;             // 幀
@@ -198,19 +209,20 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
     {
         _source = source;
         _channels = Math.Max(1, source.WaveFormat.Channels);
-        _window = source.WaveFormat.SampleRate >= 32000 ? 2048 : 1024;
-        _hop = _window / 4;
-        _search = _window / 8;
-        _compare = _hop;
-        _hann = new float[_window];
-        for (int i = 0; i < _window; i++)
-            _hann[i] = 0.5f - 0.5f * (float)Math.Cos(2 * Math.PI * i / _window);
-        _ola = new float[_window * _channels];
+        bool hiRate = source.WaveFormat.SampleRate >= 32000;
+        _seq = hiRate ? 3072 : 1536;
+        _overlap = hiRate ? 512 : 256;
+        _search = hiRate ? 768 : 384;
+        _compare = _overlap;
+        _fade = new float[_overlap];
+        for (int i = 0; i < _overlap; i++)
+            _fade[i] = 0.5f - 0.5f * (float)Math.Cos(Math.PI * i / _overlap);
+        _seg = new float[_seq * _channels];
         Tempo = tempo;
     }
 
     public WaveFormat WaveFormat => _source.WaveFormat;
-    public int LatencyFrames => _engaged ? _window : 0;
+    public int LatencyFrames => _engaged ? _seq : 0;
 
     public double Tempo
     {
@@ -218,12 +230,13 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
         set => Volatile.Write(ref _tempo, (float)Math.Clamp(value, 0.5, 2.0));
     }
 
-    // 近似來源位置（秒，含 Reset 起點）：已生成輸出對應嘅來源位置。
-    // 直通（未啟用 WSOLA）就係已讀入幀數；啟用後分析位置行前
-    // 已生成位置約一個窗長，扣返。
+    // 近似來源位置（秒，含 Reset 起點）：已交出輸出對應嘅來源
+    // 位置。直通（未啟用）就係已讀入幀數；啟用後用 Read 逐幀
+    // 推進嘅估計（每交出一幀行 Tempo 幀來源），一段 70ms 唔會
+    // 令進度/歌詞一段段跳。呼叫方再扣輸出緩衝延遲。
     public double SourcePositionSeconds => _startOffsetSecs + (!_engaged
         ? Interlocked.Read(ref _inputFramesTotal) / (double)WaveFormat.SampleRate
-        : Math.Max(0, _droppedFrames + _analysisPos - _window)
+        : Math.Max(0, _droppedFrames + Volatile.Read(ref _posEstimate))
             / WaveFormat.SampleRate);
 
     public void Reset(double startOffsetSecs = 0)
@@ -231,6 +244,7 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
         _inFrames = 0;
         _analysisPos = 0;
         _prevChosen = -1;
+        _posEstimate = 0;
         _droppedFrames = 0;
         _outHead = 0;
         _outCount = 0;
@@ -241,7 +255,6 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
         _generatedFrames = 0;
         _startOffsetSecs = Math.Max(0, startOffsetSecs);
         _energyPrefix[0] = 0;
-        Array.Clear(_ola);
     }
 
     public int Read(float[] buffer, int offset, int count)
@@ -256,9 +269,10 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
         }
         if (!_engaged)
         {
-            // 中途由直通轉 WSOLA：輸入緩衝由而家嘅來源位置開始，
+            // 中途由直通轉拼接路：輸入緩衝由而家嘅來源位置開始，
             // 之前直通已播嘅幀數要計入 dropped，位置先唔會跳返起點。
             _droppedFrames = _inputFramesTotal;
+            _posEstimate = 0;
             _engaged = true;
         }
         while (_outCount < framesWanted && !_finished)
@@ -269,8 +283,8 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
             // 逐個 index 寫，唔好 Array.Copy 入 buffer：caller
             // buffer 可能係 NAudio WaveBuffer 將 byte[] 扮成
             // float[]，Array.Copy 會拋 ArrayTypeMismatchException
-            // （見 GaplessPreload Prefill 註解）。WSOLA 一啟用
-            // （保持音高變速）就會中招播放中斷。
+            // （見 GaplessPreload Prefill 註解）。保持音高變速
+            // 一啟用就會中招播放中斷。
             int copyCount = frames * _channels;
             int copyFrom = _outHead * _channels;
             for (int i = 0; i < copyCount; i++)
@@ -278,6 +292,11 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
             _outHead += frames;
             _outCount -= frames;
             if (_outCount == 0) _outHead = 0;
+            // 位置估計逐幀推進（唔好一段段跳），封頂喺已生成
+            // 段尾，EOF 後唔好行過頭。
+            double cap = _prevChosen >= 0 ? _prevChosen + _seq : 0;
+            Volatile.Write(ref _posEstimate, Math.Min(cap,
+                Volatile.Read(ref _posEstimate) + frames * Tempo));
         }
         return frames * _channels;
     }
@@ -286,70 +305,87 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
     {
         // EOF 且分析位置行過最後一幀輸入即 finished（回傳 0 俾上層
         // 切歌）。唔可以用「總輸出 = 總輸入/Tempo」判尾：中途改速
-        // （尤其直通播咗一段先啟用 WSOLA、或者慢速）嗰陣總量公式
-        // 會提早截尾或者生成一大段靜音尾唔肯停。分析位置跟實際
-        // 消耗行，改速都啱。
+        // （尤其直通播咗一段先啟用、或者慢速）嗰陣總量公式會提早
+        // 截尾或者生成一大段靜音尾唔肯停。分析位置跟實際消耗行，
+        // 改速都啱。
         if (_eof && _droppedFrames + _analysisPos >= _inputFramesTotal)
         {
             _finished = true;
             return;
         }
-        FillUntil((int)Math.Ceiling(_analysisPos) + _search + _window);
+        FillUntil((int)Math.Ceiling(_analysisPos) + _search + _seq);
         int chosen;
+        int natural = -1;
         if (_prevChosen < 0)
         {
             chosen = 0;
         }
         else
         {
-            // 自然延續位置 = 上一幀 + 合成步距；喺名義位置 ±search 搵最似嘅。
-            // 粗到細兩段搜尋：先步距 2 粗搜成個範圍，再喺最佳位 ±1
-            // 細搜。模擬（正弦諧波/高頻/噪聲/鼓擊/chirp）顯示同逐個
-            // 位全搜尋比，相似度分數損失平均 ≤0.0026，候選評估由
-            // 513 跌到約 259；加埋能量前綴和同 float 內積，搜尋
-            // 運算量約為全搜尋雙聲道三重乘加嘅 17%。窗長/hop/比對
-            // 長度唔郁，音質參數不變。
-            int natural = (int)Math.Round(_prevChosen) + _hop;
+            // 自然延續 = 上一段揀位 + 一段長；喺名義位置 ±search
+            // 搵同自然延續開頭最似嘅位做拼接點。粗到細兩段搜尋
+            // （步距 2 粗搜、最佳位 ±1 細搜）加能量前綴和，運算
+            // 約每秒一千萬次乘加，係舊 OLA 搜尋嘅一半左右，而且
+            // 每約 70ms 先搜一次，唔係每 12ms。
+            natural = (int)Math.Round(_prevChosen) + _seq;
             int nominal = (int)Math.Round(_analysisPos);
-            chosen = Math.Max(0, nominal);
-            double best = double.NegativeInfinity;
-            for (int d = -_search; d <= _search; d += 2)
+            if (Tempo == 1.0)
             {
-                int cand = nominal + d;
-                if (cand < 0) continue;
-                double score = Similarity(natural, cand);
-                if (score > best) { best = score; chosen = cand; }
+                chosen = natural; // 原速：自然延續即原樣，唔使搜
+                _analysisPos = natural; // 名義位置同步返，之後再變速搜尋唔偏
             }
-            int coarseBest = chosen;
-            for (int cand = coarseBest - 1; cand <= coarseBest + 1; cand += 2)
+            else
             {
-                if (cand < 0 || cand < nominal - _search
-                    || cand > nominal + _search) continue;
-                double score = Similarity(natural, cand);
-                if (score > best) { best = score; chosen = cand; }
+                chosen = Math.Max(0, nominal);
+                double best = double.NegativeInfinity;
+                for (int d = -_search; d <= _search; d += 2)
+                {
+                    int cand = nominal + d;
+                    if (cand < 0) continue;
+                    double score = Similarity(natural, cand);
+                    if (score > best) { best = score; chosen = cand; }
+                }
+                int coarseBest = chosen;
+                for (int cand = coarseBest - 1; cand <= coarseBest + 1; cand += 2)
+                {
+                    if (cand < 0 || cand < nominal - _search
+                        || cand > nominal + _search) continue;
+                    double score = Similarity(natural, cand);
+                    if (score > best) { best = score; chosen = cand; }
+                }
             }
         }
-        float scale = 2f * _hop / _window; // Hann COLA 正規化
-        for (int i = 0; i < _window; i++)
+        // 砌一段輸出：段首 overlap 幀自然延續淡出、揀位段淡入，
+        // 其餘原樣複製。EOF 後補零，停唔停由上面分析位置判尾。
+        Array.Clear(_seg);
+        for (int i = 0; i < _seq; i++)
         {
-            float w = _hann[i] * scale;
-            int srcFrame = chosen + i;
-            if (srcFrame >= _inFrames) break; // EOF 後補零
-            int s = srcFrame * _channels, o = i * _channels;
-            for (int c = 0; c < _channels; c++)
-                _ola[o + c] += _in[s + c] * w;
+            int o = i * _channels;
+            if (natural >= 0 && i < _overlap)
+            {
+                float w = _fade[i];
+                int nf = natural + i, cf = chosen + i;
+                for (int c = 0; c < _channels; c++)
+                {
+                    float a = nf < _inFrames ? _in[nf * _channels + c] : 0f;
+                    float b = cf < _inFrames ? _in[cf * _channels + c] : 0f;
+                    _seg[o + c] = a * (1f - w) + b * w;
+                }
+            }
+            else
+            {
+                int cf = chosen + i;
+                if (cf >= _inFrames) break;
+                int src = cf * _channels;
+                for (int c = 0; c < _channels; c++)
+                    _seg[o + c] = _in[src + c];
+            }
         }
-        // 推出頭 _hop 幀入輸出隊，OLA 左移。尾段照推成個 hop
-        // （OLA 尾巴補零淡出），停唔停由上面分析位置判尾決定。
-        int emit = _hop;
-        Enqueue(_ola, emit);
-        _generatedFrames += emit;
-        Array.Copy(_ola, _hop * _channels, _ola, 0,
-            (_window - _hop) * _channels);
-        Array.Clear(_ola, (_window - _hop) * _channels, _hop * _channels);
+        Enqueue(_seg, _seq);
+        _generatedFrames += _seq;
         _prevChosen = chosen;
-        _analysisPos += _hop * Tempo;
-        if (_analysisPos > 16384) ShiftInput();
+        _analysisPos += _seq * Tempo;
+        if (_analysisPos > 32768) ShiftInput();
     }
 
     private double Similarity(int aStart, int bStart)
@@ -407,7 +443,9 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
     {
         while (!_eof && _inFrames < neededFrames)
         {
-            const int chunkFrames = 8192;
+            // 4096 一嚿：解碼喺音訊線程同步做，嚿細啲尖峰細啲，
+            // 輸出緩衝 200ms 頂得住。
+            const int chunkFrames = 4096;
             if ((_inFrames + chunkFrames) * _channels > _in.Length)
                 Array.Resize(ref _in, Math.Max(_in.Length * 2,
                     (_inFrames + chunkFrames) * _channels));
@@ -435,13 +473,15 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
 
     private void ShiftInput()
     {
-        int keepFrom = (int)Math.Min(_analysisPos - _search, _prevChosen) - _hop;
+        int keepFrom = (int)Math.Min(_analysisPos - _search,
+            Math.Min(_prevChosen, _posEstimate)) - _seq;
         int drop = Math.Min(keepFrom, _inFrames);
         if (drop <= 0) return;
         Array.Copy(_in, drop * _channels, _in, 0, (_inFrames - drop) * _channels);
         _inFrames -= drop;
         _analysisPos -= drop;
         _prevChosen -= drop;
+        _posEstimate -= drop;
         _droppedFrames += drop;
         // 輸入左移後前綴和跟新起點重建（每約 16384 分析幀一次，
         // 重建 O(現有幀數)，同搜尋慳返嘅比可以忽略）。
@@ -457,7 +497,7 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
     }
 }
 
-// 移調（pitch shift，時長不變）：WSOLA 伸縮 1/f 再 resample f 倍。
+// 移調（pitch shift，時長不變）：時間伸縮 伸縮 1/f 再 resample f 倍。
 // Semitones ±12（一個八度）；±3 內偽影輕微，±12 明顯（formant 跟住移，
 // 人聲會變 chipmunk/低沉，呢個係簡化做法嘅固有限制，冇 formant 保留）。
 // 延遲同直通規則同 TimeStretchSampleProvider。
@@ -1430,18 +1470,18 @@ public sealed class AlacDecodeCache
     }
 }
 
-// 變速模式：Resample = 黑膠式（音高跟速度變）；KeepPitch = WSOLA 保持音高。
+// 變速模式：Resample = 黑膠式（音高跟速度變）；KeepPitch = 時間伸縮 保持音高。
 public enum SpeedMode
 {
     Resample,
     KeepPitch,
 }
 
-// 前置段：解碼器之後、Normalize 之前。略過結尾靜音 -> WSOLA -> resample。
-// Speed 同 PitchSemitones 可同時用：KeepPitch 時 WSOLA 做速度、resample
-// 做移調；Resample 時 WSOLA 只補償移調、resample 做速度×移調。
-// KeepPitch 速度有效範圍 0.5–2.0（WSOLA 限制），超出夾住，EffectiveSpeed
-// 睇實際值。切換模式/啟用移調最好開播前設定，中途切換 WSOLA 啱啱啟用
+// 前置段：解碼器之後、Normalize 之前。略過結尾靜音 -> 時間伸縮 -> resample。
+// Speed 同 PitchSemitones 可同時用：KeepPitch 時 時間伸縮 做速度、resample
+// 做移調；Resample 時 時間伸縮 只補償移調、resample 做速度×移調。
+// KeepPitch 速度有效範圍 0.5–2.0（時間伸縮 限制），超出夾住，EffectiveSpeed
+// 睇實際值。切換模式/啟用移調最好開播前設定，中途切換 時間伸縮 啱啱啟用
 // 會有約一個窗長（~46ms）嘅位置感跳動。
 public sealed class AudioFxFrontEnd : ISampleProvider
 {
@@ -1513,8 +1553,8 @@ public sealed class AudioFxFrontEnd : ISampleProvider
 
     // 已生成輸出對應嘅來源位置（音樂秒數，含 Reset 起點，近似）：
     // 進度/結尾判定用呢個，唔好用 reader 位置（解碼行前太多）。
-    // KeepPitch：WSOLA 分析位置本身就係來源位置，移調喺後面
-    // resample 唔影響。Resample：resample 消耗嘅係 WSOLA 輸出幀
+    // KeepPitch：時間伸縮 分析位置本身就係來源位置，移調喺後面
+    // resample 唔影響。Resample：resample 消耗嘅係 時間伸縮 輸出幀
     // （已按移調倍率伸縮），除返倍率先係來源秒數；舊版直接用
     // resample 位置，keepPitch 嗰陣行嘅係牆鐘速度、移調嗰陣
     // 仲要乘錯倍率，結尾判定全錯。

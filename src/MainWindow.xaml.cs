@@ -1466,7 +1466,7 @@ public partial class MainWindow : Window
             return false;
         }
         double end = front.AudibleEndSeconds;
-        // 生成位置近似值（WSOLA 窗長/移調換算）容許 50ms 誤差；
+        // 生成位置近似值（時間伸縮段長/移調換算）容許 50ms 誤差；
         // 未到結尾（包括 seek 返轉頭、啱啱切歌）即刻解除監察。
         if (front.SourcePositionSeconds < end - 0.05)
         {
