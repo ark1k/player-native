@@ -182,7 +182,7 @@
                              VerticalAlignment="Center" Margin="6,0,0,0"/>
                     <TextBlock x:Name="TitleBarText" Text="Music Player Native" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    <TextBlock x:Name="TitleBarSubText" Text="v1.0.3" FontSize="11.5"
+                    <TextBlock x:Name="TitleBarSubText" Text="v1.0.4" FontSize="11.5"
                                Margin="10,1,0,0" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">

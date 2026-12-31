@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MusicPlayerNative</AssemblyName>
     <RootNamespace>MusicPlayerNative</RootNamespace>
-    <Version>1.0.3</Version>
+    <Version>1.0.4</Version>
     <Product>Music Player Native</Product>
     <Company>Music Player</Company>
     <!-- 靚 default icon：exe/捷徑/工作列唔再空白藍格 -->
@@ -34,5 +34,10 @@
   </ItemGroup>
   <ItemGroup>
     <Resource Include="app.ico" />
+    <!-- 第三方版權聲明跟安裝檔入程式資料夾（repo 根目錄同一份） -->
+    <Content Include="..\THIRD-PARTY-NOTICES.txt" Link="THIRD-PARTY-NOTICES.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
   </ItemGroup>
 </Project>

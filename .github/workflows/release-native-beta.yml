@@ -50,6 +50,26 @@ jobs:
           dotnet publish src/MusicPlayerNative.csproj -c Release -r win-x64
           --self-contained true -p:PublishSingleFile=false -o publish
 
+      # Signalsmith Stretch native DLL（MIT，聲明見
+      # THIRD-PARTY-NOTICES.txt）：編譯入 publish，Velopack
+      # 打包同自動更新一齊帶。載入唔到程式退返 TDHS 後備。
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build signalsmith_bridge.dll
+        shell: pwsh
+        run: |
+          cl /nologo /O2 /EHsc /std:c++17 /LD `
+            /I third-party/signalsmith-linear/include `
+            native/signalsmith_bridge.cpp `
+            /Fe:publish/signalsmith_bridge.dll
+          if (-not (Test-Path publish/signalsmith_bridge.dll)) {
+            throw "signalsmith_bridge.dll not produced"
+          }
+          Copy-Item THIRD-PARTY-NOTICES.txt publish/THIRD-PARTY-NOTICES.txt -Force
+          Get-Item publish/signalsmith_bridge.dll, publish/THIRD-PARTY-NOTICES.txt
+
       - name: Install Velopack CLI
         shell: pwsh
         run: |

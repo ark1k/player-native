@@ -173,7 +173,7 @@ public sealed class SpeedSampleProvider : ISampleProvider
 //  - Tempo=1 且從未啟用過就直通零延遲；啟用過之後返 1.0
 //    仍經拼接路（揀位等於自然延續，原樣輸出），Reset 後
 //    先回復直通。建議開播前設定好。
-public sealed class TimeStretchSampleProvider : ISampleProvider
+public sealed class TdhsTimeStretchSampleProvider : ISampleProvider
 {
     private readonly ISampleProvider _source;
     private readonly int _channels;
@@ -205,7 +205,7 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
     private float _tempo = 1f;
     private double _startOffsetSecs;  // Reset 起點（檔案絕對秒數）
 
-    public TimeStretchSampleProvider(ISampleProvider source, double tempo = 1.0)
+    public TdhsTimeStretchSampleProvider(ISampleProvider source, double tempo = 1.0)
     {
         _source = source;
         _channels = Math.Max(1, source.WaveFormat.Channels);
@@ -500,7 +500,7 @@ public sealed class TimeStretchSampleProvider : ISampleProvider
 // 移調（pitch shift，時長不變）：時間伸縮 伸縮 1/f 再 resample f 倍。
 // Semitones ±12（一個八度）；±3 內偽影輕微，±12 明顯（formant 跟住移，
 // 人聲會變 chipmunk/低沉，呢個係簡化做法嘅固有限制，冇 formant 保留）。
-// 延遲同直通規則同 TimeStretchSampleProvider。
+// 延遲同直通規則同時間伸縮提供者。
 public sealed class PitchShiftSampleProvider : ISampleProvider
 {
     private readonly ISampleProvider _source;
