@@ -3243,7 +3243,7 @@ public partial class MainWindow : Window
                 $"計時器 tick：平均 {(_tickCount > 0 ? _tickTotalMs / _tickCount : 0):0.0} ms，最長 {_tickMaxMs:0.0} ms\n" +
                 $"封面載入中：{CoverLoadingCount}，可見歌曲：{_visible.Count}，音樂庫：{_all.Count}\n" +
                 MemoryDiagLine() + "\n" +
-                $"媒體鍵：系統分派 {(_smtcOk ? "已註冊" : "未註冊")}（播放中才回應，無全域 hook），最近 {_lastMediaKeyDiag}" +
+                $"媒體鍵：系統分派 {(_smtcOk ? "已註冊" : "未註冊")}（暫停後仍可由系統派回，無全域 hook），最近 {_lastMediaKeyDiag}" +
                 (!_smtcOk && _smtc.LastError.Length > 0
                     ? $"，失敗原因：{_smtc.LastError}" : "") + "\n" +
                 $"最近封面：{(_lastCoverDiagTrack == null ? "未右鍵查看" : $"{_lastCoverDiagTrack.Title}：{_lastCoverDiagTrack.CoverDiag}")}\n" +
@@ -3267,8 +3267,8 @@ public partial class MainWindow : Window
         if (++_smtcTick >= 150) // SMTC timeline 約每 5 秒同步（系統自己推算位置）
         {
             _smtcTick = 0;
-            // 無歌都要 Update：暫停／清走歌曲嗰陣
-            // 要停用工作階段，將媒體鍵放返俾其他程式。
+            // 無歌都要 Update：清走歌曲嗰陣要停用工作階段；
+            // 暫停就保持啟用標 Paused，等系統派 play 返嚟 resume。
             _smtc.Update(_current,
                 _output?.PlaybackState == PlaybackState.Playing,
                 CurrentRelSecs(), CurrentRelDuration(), _smtcCoverPath);

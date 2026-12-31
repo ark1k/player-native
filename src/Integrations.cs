@@ -89,8 +89,9 @@ public partial class MainWindow
         bool smtcOk = _smtc.Init(hwnd);
         _smtcOk = smtcOk;
         // 唔用全域鍵盤 hook 搶媒體鍵：背景交俾 Windows SMTC 按
-        // 目前播放工作階段分派，工作階段淨係播放中先啟用
-        // （見 SmtcControls），唔會搶其他程式嘅媒體鍵。註冊
+        // 目前播放工作階段分派，有歌載入住保持啟用、暫停標
+        // Paused（見 SmtcControls），其他程式播歌系統會派俾嗰邊，
+        // 唔會搶其他程式嘅媒體鍵。註冊
         // 結果/失敗原因只入設定→診斷，唔寫狀態列蓋住首數
         // （InitIntegrations 延後背景做，寫狀態列會贏過載入
         // 完成嗰下嘅首數）。

@@ -7,8 +7,10 @@ using Windows.Storage.Streams;
 namespace MusicPlayerNative;
 
 // Windows SMTC 媒體鍵：系統按目前播放工作階段分派，唔全域搶鍵。
-// 工作階段淨係播放中先啟用；暫停、未播過、無歌嗰陣即停用，
-// 將媒體鍵放返俾其他程式，返嚟再播先重新啟用，唔霸住系統。
+// 跟一般媒體程式 default：有歌載入住就保持工作階段啟用，暫停
+// 標記 Paused 唔關閉，背景撳 play 系統會派返嚟 resume；去其他
+// 程式播歌，嗰邊成為最近活躍工作階段，系統仲裁鍵歸嗰邊，唔使
+// 我哋做任何嘢。無歌、退出先停用兼標 Closed，唔留殭屍工作階段。
 // 桌面程式要經 ISystemMediaTransportControlsInterop::GetForWindow(hwnd)
 // 攞 controls（GetForCurrentView 只限 UWP）。失敗靜默，唔阻啟動。
 public sealed class SmtcControls
@@ -91,8 +93,8 @@ public sealed class SmtcControls
             finally { WindowsDeleteString(hstr); }
 
             var c = _controls!;
-            // 開程式唔好即刻啟用工作階段霸住媒體鍵：未播歌之前停用，
-            // 等真係播放（Update playing=true）先啟用俾系統分派。
+            // 開程式未有歌載入之前停用；有歌之後 Update 會啟用，
+            // 暫停都保持啟用標 Paused，等系統派 play 返嚟 resume。
             _sessionEnabled = true; // 令 SetSessionEnabled 真係寫入停用狀態
             SetSessionEnabled(c, false);
             c.ButtonPressed += (_, args) =>
@@ -150,13 +152,13 @@ public sealed class SmtcControls
         if (c == null) return;
         try
         {
-            if (track == null || !playing)
+            if (track == null)
             {
-                // 淨係播緊先回應：暫停／無歌即停用工作階段，媒體鍵
-                // 交返系統派俾其他 media；返嚟再播 Update 會重新啟用。
+                // 無歌先停用兼標 Closed，唔留殭屍工作階段；有歌
+                // 暫停住唔行呢度，落去保持啟用標 Paused。
                 SetSessionEnabled(c, false);
                 _lastPlaying = null;
-                if (track == null) _lastMetaKey = "";
+                _lastMetaKey = "";
                 return;
             }
             SetSessionEnabled(c, true);
@@ -207,10 +209,14 @@ public sealed class SmtcControls
                 };
                 c.UpdateTimelineProperties(props);
             }
-            if (_lastPlaying != true)
+            if (_lastPlaying != playing)
             {
-                _lastPlaying = true;
-                c.PlaybackStatus = MediaPlaybackStatus.Playing;
+                _lastPlaying = playing;
+                // 暫停標 Paused 唔關閉：系統記住最近活躍工作階段，
+                // 背景撳 play 派返嚟 resume；其他程式播歌會接管。
+                c.PlaybackStatus = playing
+                    ? MediaPlaybackStatus.Playing
+                    : MediaPlaybackStatus.Paused;
             }
         }
         catch { /* SMTC 更新失敗唔阻播放 */ }
